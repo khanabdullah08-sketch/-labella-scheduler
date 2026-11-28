@@ -56,7 +56,7 @@
     "openMin": 660,
     "closeMin": 1470,
     "slotStep": 30,
-    "bufferMins": 5,
+    "bufferMins": 0,
     "leadMins": 30,
     "holdMinutes": 7,
     "bookingDays": 7,

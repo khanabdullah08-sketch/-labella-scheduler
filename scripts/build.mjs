@@ -65,8 +65,9 @@ function validate(t, catalog) {
     need(get(t, 'labels.' + k), `labels.${k} is required`);
   for (const k of ['currencySymbol', 'numberLocale', 'countryCode', 'dialCode', 'phonePattern', 'phoneError', 'phoneErrorStaff'])
     need(get(t, 'locale.' + k), `locale.${k} is required`);
-  for (const k of ['slotStep', 'bufferMins', 'leadMins', 'holdMinutes', 'bookingDays', 'therapistMax'])
+  for (const k of ['slotStep', 'leadMins', 'holdMinutes', 'bookingDays', 'therapistMax'])
     need(Number.isInteger(get(t, 'rules.' + k)) && get(t, 'rules.' + k) > 0, `rules.${k} must be a positive integer`);
+  need(Number.isInteger(get(t, 'rules.bufferMins')) && get(t, 'rules.bufferMins') >= 0, 'rules.bufferMins must be a non-negative integer (0 = back-to-back rooms allowed)');
   if (t.rules && t.rules.digitalGstPercent !== undefined)
     need(typeof t.rules.digitalGstPercent === 'number' && t.rules.digitalGstPercent >= 0 && t.rules.digitalGstPercent <= 100,
       'rules.digitalGstPercent must be a number 0-100');
