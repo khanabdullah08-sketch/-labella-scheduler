@@ -62,6 +62,16 @@ async function loadLiveCatalog() {
     try {
         const { data, error } = await sb.rpc('get_catalog', { p_slug: TENANT });
         if (error || !data || !data.menus || typeof data.menus !== 'object') return false;
+        // Update branch hours from live API response
+        if (data.branches && Array.isArray(data.branches)) {
+            for (const branch of data.branches) {
+                const loc = LOCATIONS.find(l => l.id === branch.id);
+                if (loc) {
+                    if (branch.open_min != null) loc.openMin = Number(branch.open_min);
+                    if (branch.close_min != null) loc.closeMin = Number(branch.close_min);
+                }
+            }
+        }
         const live = {};
         for (const [code, list] of Object.entries(data.menus)) {
             live[code] = (Array.isArray(list) ? list : [])
@@ -782,12 +792,15 @@ async function mpSaveHours(locId, btn) {
     });
     btn.disabled = false; btn.innerText = 'Save Hours';
     if (error) { alert('Could not save: ' + error.message); return; }
-    if (data && data !== 'ok') { alert('Could not save: ' + data); return; }
+    // Accept both 'ok' string and { status: 'ok' } object as success
+    const isSuccess = data === 'ok' || (data && typeof data === 'object' && data.status === 'ok');
+    if (!isSuccess) { alert('Could not save: ' + data); return; }
     /* Patch the in-memory branch so openOf()/closeOf() reflects the new hours immediately. */
     const loc = LOCATIONS.find(l => l.id === locId);
     if (loc) { loc.openMin = openMin; loc.closeMin = closeMin; }
     alert('Hours saved for ' + (loc ? loc.name : locId) + '.');
     await loadLiveCatalog();     // refresh time slots on booking page
+    dvGrid();                    // update Room View grid with new hours immediately
 }
 
 /** Read menus, treatments and durations (including switched-off ones) straight from the tables. */
