@@ -6,7 +6,7 @@
   "timezone": "Asia/Kolkata",
   "defaultMenu": "def",
 
-  "features": { "addons": true, "roomAssign": true, "adjustSession": true },
+  "features": { "addons": true, "roomAssign": true, "adjustSession": true, "memberships": false },
 
   "brand": {
     "name": "La Bella Luxè Wellness",

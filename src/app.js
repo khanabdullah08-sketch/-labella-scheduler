@@ -18,7 +18,7 @@ const V2 = CFG.backend === 'v2';
 const TENANT = CFG.tenant;
 
 /* Optional staff-console features, switched per client in tenant.json ("features"). Anything missing = off. */
-const FEATURES = Object.assign({ addons: false, roomAssign: false, adjustSession: false }, CFG.features || {});
+const FEATURES = Object.assign({ addons: false, roomAssign: false, adjustSession: false, memberships: false }, CFG.features || {});
 const ADDON_MAX = 100000;                    // same limit as the database (bookings.addon_amt)
 const DUR_MIN = 15, DUR_MAX = 240;           // custom session length limits (adjust_session)
 
@@ -564,6 +564,16 @@ function dvInitPickers() {
     const nm = nowMins();
     document.getElementById('aTime').value = pad2(Math.floor(nm / 60)) + ':' + pad2(nm % 60);
     document.getElementById('aAddonWrap').classList[FEATURES.addons ? 'remove' : 'add']('hidden');
+    // Part 2: hide Membership/GC payment option when memberships feature is off
+    if (!FEATURES.memberships) {
+        document.querySelectorAll('#aPayMethod option[value="membership"]').forEach(o => o.remove());
+        // Hide the entire Memberships & Gift Certificates panel from the staff screen
+        const mbrSec = document.getElementById('mbrSection');
+        if (mbrSec) mbrSec.classList.add('hidden');
+        // Hide the membership redemption row in the walk-in booking form
+        const mbrRow = document.getElementById('aMembershipRow');
+        if (mbrRow) mbrRow.classList.add('hidden');
+    }
 
     document.getElementById('aLoc').onchange  = () => { dvFillSrv(); aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
     document.getElementById('aSrv').onchange  = () => { aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
@@ -701,45 +711,71 @@ function dvTab(which) {
 }
 
 /* ---- Branch Operating Hours Editor ---- */
-/** Render one row per branch with open/close time pickers. */
+/** Render one row per branch with open/close time pickers.
+ *  Supports post-midnight closing times (closeMin >= 1440):
+ *  the input shows (closeMin - 1440) and a 'Next day' checkbox is auto-checked. */
 function mpHoursRender() {
     const box = document.getElementById('mpHoursBody');
     if (!box || !MP.canEdit) return;
-    /* Helper: convert total-minutes integer (0–1470) to HH:MM string for <input type="time"> */
+    /* Values >= 1440 are wrapped: 1440 -> 00:00, 1470 -> 00:30. */
     const toHHMM = m => {
         if (m == null) return '';
-        const h = Math.floor(m / 60) % 24, mm = m % 60;
+        const w = m >= 1440 ? m - 1440 : m;
+        const h = Math.floor(w / 60) % 24, mm = w % 60;
         return String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
     };
     box.innerHTML = LOCATIONS.map(loc => {
-        const ov = toHHMM(loc.openMin != null ? loc.openMin : RULES.openMin);
-        const cv = toHHMM(loc.closeMin != null ? loc.closeMin : RULES.closeMin);
+        const rawOpen  = loc.openMin  != null ? loc.openMin  : RULES.openMin;
+        const rawClose = loc.closeMin != null ? loc.closeMin : RULES.closeMin;
+        const ov = toHHMM(rawOpen), cv = toHHMM(rawClose);
+        const isMN = rawClose >= 1440;
+        const lid = esc(loc.id);
         return `<div class="flex flex-wrap items-center gap-3 py-2 border-b border-sand-100 last:border-0">
             <span class="font-semibold text-brand-900 w-40 shrink-0">${esc(loc.name)}</span>
             <label class="flex items-center gap-1">Open
-                <input type="time" id="mpHoOpen_${esc(loc.id)}" value="${ov}" step="1800"
+                <input type="time" id="mpHoOpen_${lid}" value="${ov}" step="1800"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
             <label class="flex items-center gap-1">Close
-                <input type="time" id="mpHoClose_${esc(loc.id)}" value="${cv}" step="1800"
+                <input type="time" id="mpHoClose_${lid}" value="${cv}" step="1800"
+                       oninput="mpHoursAutoMidnight('${lid}')"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
-            <button onclick="mpSaveHours('${esc(loc.id)}', this)"
+            <label class="flex items-center gap-1 text-xs font-semibold text-indigo-800"
+                   title="Check when the branch closes after midnight (e.g. 12:00 AM)">
+                <input type="checkbox" id="mpHoMidnight_${lid}" ${isMN ? 'checked' : ''}
+                       class="accent-indigo-700"> Next day (past midnight)
+            </label>
+            <button onclick="mpSaveHours('${lid}', this)"
                     class="px-3 py-1.5 bg-emerald-700 text-white font-bold rounded-lg text-xs">Save Hours</button>
         </div>`;
     }).join('') || '<div class="text-sand-800">No branches found.</div>';
 }
+/** Auto-check 'Next day' checkbox when user picks a close time <= open time. */
+function mpHoursAutoMidnight(locId) {
+    const ov = document.getElementById('mpHoOpen_'     + locId)?.value;
+    const cv = document.getElementById('mpHoClose_'    + locId)?.value;
+    const cb = document.getElementById('mpHoMidnight_' + locId);
+    if (!ov || !cv || !cb) return;
+    const toM = v => { const [h, m] = v.split(':').map(Number); return h * 60 + m; };
+    if (toM(cv) <= toM(ov)) cb.checked = true;
+}
 
-/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min). */
+/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min).
+ *  When 'Next day (past midnight)' is checked, 1440 is added so
+ *  00:00 saves as 1440 and 00:30 saves as 1470. */
 async function mpSaveHours(locId, btn) {
     if (!MP.canEdit) return;
     const toMins = v => { if (!v) return null; const [h, m] = v.split(':').map(Number); return h * 60 + m; };
     const openVal  = document.getElementById('mpHoOpen_'  + locId)?.value;
     const closeVal = document.getElementById('mpHoClose_' + locId)?.value;
     const openMin  = toMins(openVal);
-    const closeMin = toMins(closeVal);
+    let   closeMin = toMins(closeVal);
     if (openMin == null || closeMin == null) { alert('Enter both opening and closing times.'); return; }
-    if (closeMin <= openMin) { alert('Closing time must be after opening time.'); return; }
+    // Apply next-day offset: checkbox checked OR auto-detect (close <= open, small value)
+    const mnCb = document.getElementById('mpHoMidnight_' + locId);
+    if (mnCb ? mnCb.checked : (closeMin <= openMin && closeMin <= 30)) closeMin += 1440;
+    if (closeMin <= openMin) { alert('Closing time must be after opening time (or tick "Next day").'); return; }
     btn.disabled = true; btn.innerText = 'Saving…';
     const { data, error } = await sb.rpc('manager_update_branch_hours', {
         p_branch_id: locId, p_open_min: openMin, p_close_min: closeMin
@@ -1060,6 +1096,16 @@ async function dvLoad() {
         return;
     }
     DV.rows = (data || []).sort((a, b) => a.start_min - b.start_min);
+    // Part 1: pre-fetch id->name so therapist_id_2 names are always
+    // resolved in dvGrid/dvList (no raw UUID ever shown).
+    if (V2) {
+        const thQ = DV.branch === 'all'
+            ? sb.from('therapists').select('id,name')
+            : sb.from('therapists').select('id,name').eq('loc_id', DV.branch);
+        const { data: thData } = await thQ;
+        BRANCH_THERAPISTS = {};
+        (thData || []).forEach(t => { BRANCH_THERAPISTS[t.id] = t.name; });
+    }
     dvKpi(); dvGrid(); dvList(); thLoad(); expLoad();
 }
 
@@ -1123,13 +1169,15 @@ function dvGrid() {
         /* a booking with no room yet is shown in its own "Unassigned" column (never guessed as Room 1) */
         const inSession = x => isToday && x.start_min <= n && x.end_min > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
-        /* resolve therapist name(s) for a booking: "Eva" or "Eva + Priya" */
+        /* resolve therapist name(s): 'Eva' or 'Eva + Priya'
+           BRANCH_THERAPISTS loaded first in dvLoad(); TH.roster as fallback. */
+        const resolveThName = (tid, fb) =>
+            (tid && BRANCH_THERAPISTS[tid])
+            || (tid && TH.roster.find(r => r.therapist_id === tid)?.name)
+            || fb || '';
         const therNames = b => {
-            const t1 = b.therapist_name ? esc(b.therapist_name) : '';
-            const t2name = b.therapist_id_2
-                ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '')
-                : '';
-            const t2 = t2name ? esc(t2name) : '';
+            const t1 = esc(resolveThName(b.therapist_id, b.therapist_name));
+            const t2 = b.therapist_id_2 ? esc(resolveThName(b.therapist_id_2, '')) : '';
             if (t1 && t2) return t1 + ' + ' + t2;
             return t1 || t2;
         };
@@ -1204,7 +1252,7 @@ function dvList() {
             <div class="text-xs text-sand-800">${esc(b.loc_name)} · ${b.duration} mins · ${money(b.price)}${b.addon_amt ? ' + ' + money(b.addon_amt) + ' add-on' : ''}${b.discount_amt ? ' − ' + money(b.discount_amt) + ' disc' : ''} = <strong>${money(netTotal)}</strong>${gstAmt > 0 ? ` + GST ${money(gstAmt)} = <strong class="text-emerald-800">${money(grandTotal)}</strong>` : ''}${b.notes && b.notes !== 'None' ? ' · ' + esc(b.notes) : ''}</div>
             ${b.addon_text ? `<div class="text-xs text-indigo-800 font-semibold">Add-on: ${esc(b.addon_text)}${b.addon_amt ? ' · ' + money(b.addon_amt) : ''}</div>` : ''}
             ${b.discount_text ? `<div class="text-xs text-rose-700 font-semibold">Discount: ${esc(b.discount_text)} · -${money(b.discount_amt)}</div>` : ''}
-            ${b.therapist_id_2 ? `<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ${esc(TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)}</div>` : ''}
+            ${b.therapist_id_2 ? `<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ${esc(BRANCH_THERAPISTS[b.therapist_id_2] || TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)}</div>` : ''}
             ${b.orig_service_name ? `<div class="text-xs text-amber-800 font-semibold">Changed from: ${esc(b.orig_service_name)} on ${esc(b.orig_date || b.date)} @ ${b.orig_start_min != null ? minsToText(b.orig_start_min) : '—'} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` :
               (b.orig_duration ? `<div class="text-xs text-amber-800 font-semibold">Changed from ${b.orig_duration} min · ${money(b.orig_price)} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` : '')}
             <div class="mt-2 flex flex-wrap gap-2 no-print">
@@ -1371,7 +1419,7 @@ function dvCsv() {
             : c === 'net_total'   ? nt
             : c === 'gst_amt'     ? (r.gst_amt || 0)
             : c === 'grand_total' ? gt
-            : c === 'therapist_2' ? (r.therapist_id_2 ? (TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
+            : c === 'therapist_2' ? (r.therapist_id_2 ? (BRANCH_THERAPISTS[r.therapist_id_2] || TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
             : r[c])).join(',');
     }).join('\n');
     const link = document.createElement('a');
@@ -1385,6 +1433,7 @@ function dvCsv() {
    ============================================================ */
 /* TH_MAX comes from the tenant config block at the top of this file. */
 let TH = { date: null, loc: null, roster: [], bookings: [], cands: [] };
+let BRANCH_THERAPISTS = {}; // id->name, pre-fetched in dvLoad() for v2
 let aTherTimer = null;
 
 function thShowAdd() { document.getElementById('thAdd').classList.toggle('hidden'); }
@@ -1444,6 +1493,8 @@ async function thLoad() {
     document.getElementById('tLoc').value = DV.branch;
     thLoadDir();
     thRenderGrid();
+    // Part 1: re-render booking cards + room view now that TH.roster is populated
+    dvList(); dvGrid();
 }
 
 function thStatus(r) {
@@ -1900,7 +1951,11 @@ function dvBillingToggle(id, btn) {
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
     const pmLabels = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
-    const pmOpts = ['pending','cash','upi','upi2','card','membership'].map(pm =>
+    // Part 2: exclude Membership/GC when flag is off
+    const pmKeys = FEATURES.memberships
+        ? ['pending','cash','upi','upi2','card','membership']
+        : ['pending','cash','upi','upi2','card'];
+    const pmOpts = pmKeys.map(pm =>
         `<option value="${pm}"${(b.payment_method || 'pending') === pm ? ' selected' : ''}>${pmLabels[pm] || pm}</option>`
     ).join('');
 
@@ -2190,7 +2245,7 @@ async function aLookupClientByCode(code) {
         html += '<div class="text-sand-800 italic">No profile on file for this code.</div>';
     }
 
-    if (mbrs.length) {
+    if (FEATURES.memberships && mbrs.length) {
         html += '<div class="mt-2 font-semibold text-brand-800">Active Memberships / GC:</div>';
         html += mbrs.map(m => {
             const cls = m.kind === 'membership' ? 'bg-indigo-50 border-indigo-200' : 'bg-emerald-50 border-emerald-200';
@@ -2203,7 +2258,7 @@ async function aLookupClientByCode(code) {
     }
     body.innerHTML = html;
 
-    if (mbrList) {
+    if (mbrList && FEATURES.memberships) {
         mbrList.innerHTML = mbrs.length
             ? mbrs.map(m => `<div class="flex flex-wrap items-center justify-between gap-2 py-1 border-b border-sand-100 last:border-0">
                 <span class="font-bold">${esc(m.code)}</span>

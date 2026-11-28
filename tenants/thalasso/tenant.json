@@ -6,7 +6,7 @@
   "timezone": "Asia/Kolkata",
   "defaultMenu": "standard",
 
-  "features": { "addons": true, "roomAssign": true, "adjustSession": true },
+  "features": { "addons": true, "roomAssign": true, "adjustSession": true, "memberships": true },
 
   "brand": {
     "name": "Thalasso Luxe",
