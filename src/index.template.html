@@ -271,6 +271,29 @@
                             <option value="card">Payment: Card</option>
                             <option value="membership">Payment: Membership / GC</option>
                         </select>
+                        <!-- Split payment toggle (Fix #4) -->
+                        <label class="flex items-center gap-1.5 text-[11px] font-semibold text-violet-800 cursor-pointer">
+                            <input type="checkbox" id="aSplitToggle" onchange="aSplitToggleChange(); aGstRefresh();">
+                            + Split payment (2 modes)
+                        </label>
+                        <div id="aSplitRow" class="hidden space-y-1">
+                            <div class="flex gap-1 items-center">
+                                <span class="text-[10px] text-sand-800 w-10 shrink-0">Mode 1:</span>
+                                <span class="text-[10px] text-sand-800">{{locale.currencySymbol}}</span>
+                                <input id="aSplitAmt1" type="number" min="1" step="1" inputmode="numeric" placeholder="Amount 1" oninput="aSplitAmt1Change(); aGstRefresh();" class="flex-1 p-1.5 border border-sand-200 rounded-lg text-[11px]">
+                            </div>
+                            <div class="flex gap-1 items-center">
+                                <span class="text-[10px] text-sand-800 w-10 shrink-0">Mode 2:</span>
+                                <select id="aSplitMode" onchange="aGstRefresh();" class="flex-1 p-1.5 border border-sand-200 rounded-lg text-[11px]">
+                                    <option value="cash">Cash</option>
+                                    <option value="upi">UPI</option>
+                                    <option value="upi2">UPI 2</option>
+                                    <option value="card">Card</option>
+                                    <option value="membership">Membership / GC</option>
+                                </select>
+                                <span id="aSplitAmt2Label" class="text-[10px] text-sand-800 whitespace-nowrap"></span>
+                            </div>
+                        </div>
                         <div id="aGstPreview" class="hidden text-[11px] text-emerald-800 font-semibold px-1"></div>
                     </div>
                     <div id="aAddonWrap" class="contents">

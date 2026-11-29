@@ -99,6 +99,60 @@ function minsToText(m) {
 }
 const money = n => CFG.locale.currencySymbol + (Number(n) || 0).toLocaleString(CFG.locale.numberLocale);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ============================================================
+   SPLIT-PAYMENT HELPERS
+   Storage: dominant non-cash mode stored in payment_method (RPC-safe).
+   Full split breakdown encoded as [[SP:mode1:amt1:mode2:amt2]] appended
+   to the notes column — no schema change needed, fully backward-compat.
+   ============================================================ */
+const CASH_MODES = ['cash', 'membership', 'pending'];
+const PM_LABELS = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
+const pmShort = m => PM_LABELS[m] || (m ? m.charAt(0).toUpperCase() + m.slice(1) : '?');
+/* Parse [[SP:mode1:amt1:mode2:amt2]] from a notes string */
+function parseSplitFromNotes(notes) {
+    const m = String(notes || '').match(/\[\[SP:(\w+):(\d+):(\w+):(\d+)\]\]/);
+    if (!m) return null;
+    return [{ mode: m[1], amt: Number(m[2]) }, { mode: m[3], amt: Number(m[4]) }];
+}
+/* Strip the [[SP:...]] marker before showing notes to users */
+const stripSplitNote = notes => String(notes || '').replace(/\s*\[\[SP:[^\]]+\]\]/g, '').replace(/^\s*\|\s*/, '').trim();
+/* Return the dominant (first non-cash, or first) mode for a split booking */
+function splitDominantMode(mode1, mode2) {
+    if (!CASH_MODES.includes(mode1)) return mode1;
+    if (!CASH_MODES.includes(mode2 || '')) return mode2;
+    return mode1 || 'cash';
+}
+/* Amount subject to GST (non-cash portion of payment) */
+function pmNonCashAmt(pm, totalNet, splitData) {
+    if (splitData) {
+        return splitData.filter(p => !CASH_MODES.includes(p.mode)).reduce((s, p) => s + p.amt, 0);
+    }
+    return CASH_MODES.includes(pm || 'pending') ? 0 : totalNet;
+}
+/* Correctly computed GST for a booking row — honours split-payment non-cash-only rule */
+function computeGstAmt(b) {
+    if (!GST_PCT) return b.gst_amt || 0;
+    const split = parseSplitFromNotes(b.notes);
+    const net = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+    const nc = pmNonCashAmt(b.payment_method || 'pending', net, split);
+    return Math.round(Math.min(nc, net) * GST_PCT / 100);
+}
+/* Build the [[SP:...]] notes suffix and validate */
+function buildSplitPayload(pm1, raw1, pm2, raw2, totalNet, requireBothAmts) {
+    const a1 = Math.round(Number(raw1) || 0);
+    const a2 = requireBothAmts ? Math.round(Number(raw2) || 0) : (totalNet - a1);
+    if (a1 <= 0) return { err: 'Enter a valid amount for Mode 1.' };
+    if (a1 >= totalNet && requireBothAmts) return { err: 'Mode 1 amount must be less than the total.' };
+    if (a2 <= 0) return { err: 'Mode 2 amount cannot be zero — reduce Mode 1 amount.' };
+    if (a1 + a2 !== totalNet) return { err: 'Mode 1 + Mode 2 must equal the booking total (' + money(totalNet) + ').' };
+    if (pm1 === pm2) return { err: 'Mode 1 and Mode 2 must be different payment modes.' };
+    const noteTag = ' [[SP:' + pm1 + ':' + a1 + ':' + pm2 + ':' + a2 + ']]';
+    const dominant = splitDominantMode(pm1, pm2);
+    return { noteTag, dominant, a1, a2, err: null };
+}
+
+
 const capOf = id => ROOMS[id] || 4;
 const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 const PHONE_CORE = CFG.locale.phonePattern;   // e.g. [6-9]\d{9}
@@ -1121,17 +1175,27 @@ async function dvLoad() {
         return;
     }
     DV.rows = (data || []).sort((a, b) => a.start_min - b.start_min);
-    dvKpi(); dvGrid(); dvList(); thLoad(); expLoad();
+    /* FIX #1: thLoad() MUST run before dvGrid()/dvList() so therapist_id_2
+       can be resolved to a name. Run expenses in parallel since it doesn't
+       depend on TH.roster. */
+    await thLoad();
+    dvKpi(); dvGrid(); dvList(); expLoad();
 }
 
 function dvKpi() {
-    const live = DV.rows.filter(b => b.status === 'confirmed');
-    const addons   = live.reduce((s, b) => s + (b.addon_amt    || 0), 0);
-    const discounts= live.reduce((s, b) => s + (b.discount_amt || 0), 0);
-    const gross    = live.reduce((s, b) => s + (b.price || 0) + (b.addon_amt || 0), 0);
+    const live    = DV.rows.filter(b => b.status === 'confirmed');
+    /* FIX #3: NET REVENUE only counts bookings with a confirmed payment mode.
+       Bookings with 'pending' (or no payment) are excluded from revenue totals. */
+    const paid    = live.filter(b => b.payment_method && b.payment_method !== 'pending');
+    const pendingB= live.filter(b => !b.payment_method || b.payment_method === 'pending');
+    const addons   = paid.reduce((s, b) => s + (b.addon_amt    || 0), 0);
+    const discounts= paid.reduce((s, b) => s + (b.discount_amt || 0), 0);
+    const gross    = paid.reduce((s, b) => s + (b.price || 0) + (b.addon_amt || 0), 0);
     const netRev   = gross - discounts;
-    const gstTotal = live.reduce((s, b) => s + (b.gst_amt || 0), 0);
+    /* FIX #5: use computeGstAmt so GST is computed on non-cash portion only */
+    const gstTotal = paid.reduce((s, b) => s + computeGstAmt(b), 0);
     const grandTotal = netRev + gstTotal;
+    const pendingAmt = pendingB.reduce((s, b) => s + Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0)), 0);
     const isToday  = DV.date === ymdLocal(new Date());
     const n        = nowMins();
     const busy     = live.filter(b => {
@@ -1143,17 +1207,19 @@ function dvKpi() {
         const c = live.filter(b => b.payment_method === pm).length;
         return c ? (pm === 'upi2' ? 'UPI2' : pm.charAt(0).toUpperCase() + pm.slice(1)) + ' ' + c : '';
     }).filter(Boolean).join(' · ') || 'All pending';
-    const card = (a, b, c) => `<div class="bg-white border border-sand-200 rounded-xl p-3">
+    const kCard = (a, b, c) => `<div class="bg-white border border-sand-200 rounded-xl p-3">
         <div class="text-[10px] uppercase tracking-wide text-sand-800">${a}</div>
         <div class="text-xl font-extrabold text-brand-900">${b}</div>
         <div class="text-[10px] text-sand-800">${c}</div></div>`;
+    const revSub = (pendingAmt > 0 ? (money(pendingAmt) + ' pending unpaid · ') : '') +
+                   (addons ? 'incl. ' + money(addons) + ' add-ons' : 'paid bookings only');
     document.getElementById('dvKpi').innerHTML =
-        card('Bookings', live.length, (DV.rows.length - live.length) + ' cancelled / no-show') +
-        card('Net Revenue', money(netRev), addons ? 'incl. ' + money(addons) + ' add-ons' : 'expected for the day') +
-        card('Discounts', discounts ? '-' + money(discounts) : '—', discounts ? 'applied today' : 'none today') +
-        card('Payment Modes', pmBreak.split(' · ')[0] || '—', pmBreak) +
-        (GST_PCT > 0 ? card('GST + Grand Total', money(grandTotal), '+' + money(gstTotal) + ' GST (' + GST_PCT + '%)') : '') +
-        card('In session now', isToday ? busy + ' / ' + total : '—', isToday ? 'rooms occupied' : 'not today');
+        kCard('Bookings', live.length, (DV.rows.length - live.length) + ' cancelled / no-show') +
+        kCard('Net Revenue', money(netRev), revSub) +
+        kCard('Discounts', discounts ? '-' + money(discounts) : '—', discounts ? 'applied today' : 'none today') +
+        kCard('Payment Modes', pmBreak.split(' · ')[0] || '—', pmBreak) +
+        (GST_PCT > 0 ? kCard('GST + Grand Total', money(grandTotal), '+' + money(gstTotal) + ' GST (' + GST_PCT + '%)') : '') +
+        kCard('In session now', isToday ? busy + ' / ' + total : '—', isToday ? 'rooms occupied' : 'not today');
 }
 
 function dvGrid() {
@@ -1181,10 +1247,11 @@ function dvGrid() {
         }).join('');
     } else {
         const k = capOf(DV.branch);
-        /* a booking with no room yet is shown in its own "Unassigned" column (never guessed as Room 1) */
-        const inSession = x => isToday && x.start_min <= n && x.end_min > n;
+        /* a booking with no room yet is shown in its own "Unassigned" column */
+        const inSession = x => isToday && x.start_min <= n && (x.actual_end_min || x.end_min) > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
-        /* resolve therapist name(s) for a booking: "Eva" or "Eva + Priya" */
+        const isPending = x => !x.payment_method || x.payment_method === 'pending';
+        /* FIX #1/#2: resolve therapist names using TH.roster (now pre-loaded) */
         const therNames = b => {
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
             const t2name = b.therapist_id_2
@@ -1194,39 +1261,96 @@ function dvGrid() {
             if (t1 && t2) return t1 + ' + ' + t2;
             return t1 || t2;
         };
-        head = Array.from({ length: k }, (_, i) => {
+        /* FIX #2: Unassigned column is FIRST (right after Time) */
+        const unHead = `<th class="px-2 py-1.5 font-bold text-amber-800">Unassigned</th>`;
+        const roomHeads = Array.from({ length: k }, (_, i) => {
             const busy = live.some(x => x.room_no === i + 1 && inSession(x));
             return `<th class="px-2 py-1.5 font-bold text-brand-900">Room ${i + 1}` +
                 (isToday ? `<div class="text-[10px] font-semibold ${busy ? 'text-rose-700' : 'text-emerald-700'}">${busy ? 'Busy' : 'Free'}</div>` : '') + '</th>';
-        }).join('') + '<th class="px-2 py-1.5 font-bold text-amber-800">Unassigned</th>';
+        }).join('');
+        head = unHead + roomHeads;
 
         body = times.map(t => {
             const rowCls = isToday && n >= t && n < t + SLOT_STEP ? 'bg-amber-50' : '';
-            const hit = x => x.start_min < t + SLOT_STEP && x.end_min > t;
+            const hit = x => x.start_min < t + SLOT_STEP && (x.actual_end_min || x.end_min) > t;
             const starts = x => x.start_min >= t && x.start_min < t + SLOT_STEP;
-            const roomCells = Array.from({ length: k }, (_, i) => {
-                const b = live.find(x => x.room_no === i + 1 && hit(x));
-                if (!b) return '<td class="px-2 py-1 border-t border-l border-sand-100 bg-white"></td>';
-                const cls = inSession(b) ? 'bg-rose-100 text-rose-900' : 'bg-emerald-100 text-emerald-900';
-                const tn = therNames(b);
-                return `<td class="px-2 py-1 border-t border-l border-sand-100 ${cls}">` +
-                    (starts(b) ? `<div class="font-bold leading-tight">${minsToText(b.start_min)} ${first(b)}</div>
-                                  <div class="leading-tight">${esc(String(b.service_name || '').slice(0, 20))}</div>
-                                  ${tn ? `<div class="text-[10px] leading-tight opacity-80">${tn}</div>` : ''}` : '') + '</td>';
-            }).join('');
+            /* FIX #2: Unassigned cell — click opens inline room picker */
             const un = live.filter(x => !x.room_no && hit(x));
-            const unCell = `<td class="px-2 py-1 border-t border-l border-sand-100 ${un.length ? 'bg-amber-100 text-amber-900 font-semibold' : 'bg-white'}">` +
+            const unCell = `<td class="px-1 py-1 border-t border-l border-sand-100 ${un.length ? 'bg-amber-100 text-amber-900' : 'bg-white'}" style="min-width:70px">` +
                 un.filter(starts).map(x => {
                     const tn = therNames(x);
-                    return `<div class="leading-tight">${minsToText(x.start_min)} ${first(x)}${tn ? ' · ' + tn : ''}</div>`;
+                    const dur = x.duration ? x.duration + 'm' : '';
+                    const pend = isPending(x) ? '<span class="inline-block px-1 py-0 bg-rose-200 text-rose-900 rounded text-[9px] font-bold ml-0.5">PENDING</span>' : '';
+                    return `<div class="leading-tight cursor-pointer hover:bg-amber-200 rounded px-0.5" onclick="dvOpenRoomPicker('${x.id}',this)" title="Click to assign room">` +
+                        `<span class="font-bold">${minsToText(x.start_min)}</span> ${first(x)}` +
+                        (dur ? `<span class="text-[9px] ml-0.5 opacity-70">${esc(dur)}</span>` : '') +
+                        pend + (tn ? `<div class="text-[9px] opacity-70">${tn}</div>` : '') + `</div>`;
                 }).join('') + '</td>';
-            return `<tr class="${rowCls}"><td class="px-2 py-1 text-sand-800 whitespace-nowrap border-t border-sand-100">${minsToText(t)}</td>${roomCells}${unCell}</tr>`;
+            /* FIX #2: Assigned room cells — click jumps to booking card */
+            const roomCells = Array.from({ length: k }, (_, i) => {
+                const b = live.find(x => x.room_no === i + 1 && hit(x));
+                if (!b) return '<td class="px-1 py-1 border-t border-l border-sand-100 bg-white" style="min-width:70px"></td>';
+                const cls = inSession(b) ? 'bg-rose-100 text-rose-900' : 'bg-emerald-100 text-emerald-900';
+                const tn = therNames(b);
+                const dur = b.duration ? b.duration + 'm' : '';
+                const pend = isPending(b) ? '<span class="inline-block px-1 py-0 bg-rose-200 text-rose-900 rounded text-[9px] font-bold ml-0.5">PENDING</span>' : '';
+                return `<td class="px-1 py-1 border-t border-l border-sand-100 ${cls} cursor-pointer hover:opacity-80" style="min-width:70px" onclick="dvJumpToBooking('${b.id}')" title="Click to open billing">` +
+                    (starts(b) ? `<div class="font-bold leading-tight">${minsToText(b.start_min)} ${first(b)}` +
+                        (dur ? `<span class="text-[9px] ml-0.5 opacity-70">${esc(dur)}</span>` : '') + pend + `</div>` +
+                        `<div class="leading-tight text-[10px]">${esc(String(b.service_name || '').slice(0, 18))}</div>` +
+                        (tn ? `<div class="text-[9px] leading-tight opacity-80">${tn}</div>` : '') : '') + '</td>';
+            }).join('');
+            return `<tr class="${rowCls}"><td class="px-2 py-1 text-sand-800 whitespace-nowrap border-t border-sand-100">${minsToText(t)}</td>${unCell}${roomCells}</tr>`;
         }).join('');
     }
 
     document.getElementById('dvGrid').innerHTML = `<table class="border-collapse w-full">
         <thead><tr class="bg-sand-100"><th class="px-2 py-1.5 text-left text-sand-800">Time</th>${head}</tr></thead>
         <tbody>${body}</tbody></table>`;
+}
+
+/* FIX #2: Click on Unassigned block → inline room-picker popover */
+function dvOpenRoomPicker(id, el) {
+    document.querySelectorAll('.dv-room-picker').forEach(p => p.remove());
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const k = capOf(b.loc_id);
+    const opts = Array.from({ length: k }, (_, i) => {
+        const r = i + 1;
+        const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed'
+            && x.room_no === r && x.start_min < b.end_min && x.end_min > b.start_min);
+        const label = 'Room ' + r + (clash ? ' — busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min) : ' — FREE');
+        const dis = clash ? ' opacity-40 cursor-not-allowed' : ' hover:bg-amber-200 cursor-pointer';
+        return `<div class="px-3 py-1.5 text-xs font-semibold${dis}" ${clash ? '' : `onclick="dvAssignRoomFromGrid('${b.id}',${r},this.closest('.dv-room-picker'))"`}>${esc(label)}</div>`;
+    }).join('');
+    const picker = document.createElement('div');
+    picker.className = 'dv-room-picker absolute z-50 bg-white border border-amber-300 rounded-xl shadow-lg py-1 min-w-max text-left';
+    picker.style.cssText = 'top:100%;left:0;margin-top:2px';
+    picker.innerHTML = `<div class="px-3 py-1 text-[10px] font-bold text-amber-800 uppercase tracking-wide border-b border-amber-100">Assign Room — ${esc(b.name)}</div>` +
+        opts + `<div class="px-3 py-1.5 text-xs text-sand-800 hover:bg-sand-100 cursor-pointer border-t border-sand-100 mt-1" onclick="this.closest('.dv-room-picker').remove()">Cancel</div>`;
+    el.style.position = 'relative';
+    el.appendChild(picker);
+    setTimeout(() => document.addEventListener('click', function _c(e) {
+        if (!picker.contains(e.target) && !el.contains(e.target)) { picker.remove(); document.removeEventListener('click', _c); }
+    }), 10);
+}
+async function dvAssignRoomFromGrid(id, room, pickerEl) {
+    if (pickerEl) pickerEl.remove();
+    const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
+    if (error) alert('Could not assign: ' + error.message);
+    else if (data === 'busy') alert('That room is already in use during this session.');
+    else if (data !== 'ok') alert('Not assigned: ' + data);
+    dvLoad();
+}
+
+/* FIX #2: Click on assigned room block → jump to booking card + open billing section */
+function dvJumpToBooking(id) {
+    const cardEl = document.getElementById('bk-' + id);
+    if (!cardEl) return;
+    cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    cardEl.classList.add('ring-2', 'ring-amber-400', 'ring-offset-1');
+    setTimeout(() => cardEl.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-1'), 2200);
+    const billingBtn = cardEl.querySelector('[data-billing-toggle]');
+    if (billingBtn && !cardEl.querySelector('.billing-panel')) billingBtn.click();
 }
 
 function dvList() {
@@ -1242,44 +1366,64 @@ function dvList() {
                                              : 'bg-emerald-100 text-emerald-800';
         const pmCls = { cash: 'bg-teal-100 text-teal-800', upi: 'bg-cyan-100 text-cyan-800',
                         upi2: 'bg-cyan-200 text-cyan-900', card: 'bg-sky-100 text-sky-800',
-                        membership: 'bg-indigo-100 text-indigo-800', pending: 'bg-sand-100 text-sand-800' };
+                        membership: 'bg-indigo-100 text-indigo-800', pending: 'bg-amber-100 text-amber-900' };
         const pm = b.payment_method || 'pending';
         const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
-        const gstAmt   = b.gst_amt || 0;
+        /* FIX #5: use computeGstAmt for non-cash-only GST */
+        const gstAmt   = computeGstAmt(b);
         const grandTotal = netTotal + gstAmt;
         const endedEarly = b.ended_early_at && b.actual_end_min;
         const effEnd = endedEarly ? b.actual_end_min : b.end_min;
-        return `<div class="bg-white border border-sand-200 rounded-xl p-3 ${dead ? 'opacity-55' : ''}">
-            <div class="flex flex-wrap items-center gap-2 text-xs">
-                <span class="font-extrabold text-brand-900">${minsToText(b.start_min)}–${minsToText(effEnd)}${endedEarly ? ' <span class="text-rose-600 font-normal text-[10px]">(ended early)</span>' : ''}</span>
-                <span class="px-2 py-0.5 rounded-full ${tag} font-semibold">${esc(b.status)}</span>
-                ${endedEarly ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold text-[10px]">Ended early at ${minsToText(b.actual_end_min)}</span>` : ''}
-                ${b.therapist_requested ? '<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold text-[10px]">Requested therapist</span>' : ''}
-                <span class="px-2 py-0.5 rounded-full bg-sand-100 text-sand-800">${esc(b.source)}</span>
-                <span class="px-2 py-0.5 rounded-full ${b.room_no ? 'bg-sand-100 text-sand-800 font-semibold' : 'bg-amber-100 text-amber-800'}">${b.room_no ? 'Room ' + b.room_no : 'no room'}</span>
-                <span class="px-2 py-0.5 rounded-full ${b.therapist_name ? 'bg-indigo-100 text-indigo-800 font-semibold' : 'bg-amber-100 text-amber-800'}">${b.therapist_name ? esc(b.therapist_name) : 'no therapist'}</span>
-                <span class="px-2 py-0.5 rounded-full ${pmCls[pm] || 'bg-sand-100 text-sand-800'} font-semibold">${pm.charAt(0).toUpperCase() + pm.slice(1)}</span>
-                <span class="ml-auto font-mono text-sand-800">${esc(b.ref || '--')}</span>
-            </div>
-            <div class="mt-1 text-sm font-bold text-brand-900">${esc(b.name)} · ${esc(b.service_name)}</div>
-            <div class="text-xs text-sand-800">${esc(b.loc_name)} · ${b.duration} mins · ${money(b.price)}${b.addon_amt ? ' + ' + money(b.addon_amt) + ' add-on' : ''}${b.discount_amt ? ' − ' + money(b.discount_amt) + ' disc' : ''} = <strong>${money(netTotal)}</strong>${gstAmt > 0 ? ` + GST ${money(gstAmt)} = <strong class="text-emerald-800">${money(grandTotal)}</strong>` : ''}${b.notes && b.notes !== 'None' ? ' · ' + esc(b.notes) : ''}</div>
-            ${b.addon_text ? `<div class="text-xs text-indigo-800 font-semibold">Add-on: ${esc(b.addon_text)}${b.addon_amt ? ' · ' + money(b.addon_amt) : ''}</div>` : ''}
-            ${b.discount_text ? `<div class="text-xs text-rose-700 font-semibold">Discount: ${esc(b.discount_text)} · -${money(b.discount_amt)}</div>` : ''}
-            ${b.therapist_id_2 ? `<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ${esc(TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)}</div>` : ''}
-            ${b.orig_service_name ? `<div class="text-xs text-amber-800 font-semibold">Changed from: ${esc(b.orig_service_name)} on ${esc(b.orig_date || b.date)} @ ${b.orig_start_min != null ? minsToText(b.orig_start_min) : '—'} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` :
-              (b.orig_duration ? `<div class="text-xs text-amber-800 font-semibold">Changed from ${b.orig_duration} min · ${money(b.orig_price)} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` : '')}
-            <div class="mt-2 flex flex-wrap gap-2 no-print">
-                <a href="tel:${CFG.locale.dialCode}${esc(b.phone)}" class="px-2.5 py-1 bg-brand-100 text-brand-800 rounded-lg text-[11px] font-semibold">Call</a>
-                <a href="https://wa.me/${CFG.locale.countryCode}${esc(b.phone)}" target="_blank" class="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[11px] font-semibold">WhatsApp</a>
-                ${dead ? '' : `<button onclick="dvAssign('${b.id}')" class="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold">${b.therapist_name ? 'Change therapist' : 'Assign therapist'}</button>`}
-                ${dead ? '' : `<button onclick="dvAssign2('${b.id}')" class="px-2.5 py-1 bg-purple-100 text-purple-800 rounded-lg text-[11px] font-semibold">${b.therapist_id_2 ? 'Change 2nd therapist' : 'Assign 2nd therapist'}</button>`}
-                ${dead || !FEATURES.roomAssign ? '' : dvRoomSelect(b)}
-                ${dead || !FEATURES.adjustSession ? '' : `<button onclick="dvDurToggle('${b.id}', this)" class="px-2.5 py-1 bg-violet-100 text-violet-800 rounded-lg text-[11px] font-semibold">Change duration</button>`}
-                ${dead ? '' : `<button onclick="dvRescheduleToggle('${b.id}', this)" class="px-2.5 py-1 bg-orange-100 text-orange-800 rounded-lg text-[11px] font-semibold">Change Therapy / Time</button>`}
-                ${dead ? '' : `<button onclick="dvBillingToggle('${b.id}', this)" class="px-2.5 py-1 bg-teal-100 text-teal-800 rounded-lg text-[11px] font-semibold">Billing / Payment</button>`}
-                ${dead ? '' : `<button onclick="dvMark('${b.id}','noshow')" class="px-2.5 py-1 bg-amber-100 text-amber-800 rounded-lg text-[11px] font-semibold">No-show</button>`}
-                ${dead || endedEarly ? '' : `<button onclick="dvEndTherapy('${b.id}')" class="px-2.5 py-1 bg-rose-100 text-rose-800 rounded-lg text-[11px] font-semibold">End Therapy</button>`}
-            </div></div>`;
+        /* FIX #1: resolve 2nd therapist name from TH.roster (always pre-loaded now) */
+        const th2name = b.therapist_id_2
+            ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)
+            : '';
+        /* FIX #4: detect split payment from notes */
+        const splitData = parseSplitFromNotes(b.notes);
+        const pmBadge = splitData
+            ? esc(pmShort(splitData[0].mode) + ' ' + money(splitData[0].amt) + ' + ' + pmShort(splitData[1].mode) + ' ' + money(splitData[1].amt))
+            : esc(pm.charAt(0).toUpperCase() + pm.slice(1));
+        const pmBadgeCls = splitData ? 'bg-violet-100 text-violet-900' : (pmCls[pm] || 'bg-sand-100 text-sand-800');
+        const displayNotes = stripSplitNote(b.notes);
+        return (
+            '<div id="bk-' + b.id + '" class="bg-white border border-sand-200 rounded-xl p-3 transition-shadow' + (dead ? ' opacity-55' : '') + '">' +
+            '<div class="flex flex-wrap items-center gap-2 text-xs">' +
+            '<span class="font-extrabold text-brand-900">' + minsToText(b.start_min) + '–' + minsToText(effEnd) + (endedEarly ? ' <span class="text-rose-600 font-normal text-[10px]">(ended early)</span>' : '') + '</span>' +
+            '<span class="px-2 py-0.5 rounded-full ' + tag + ' font-semibold">' + esc(b.status) + '</span>' +
+            (endedEarly ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold text-[10px]">Ended early at ' + minsToText(b.actual_end_min) + '</span>' : '') +
+            (b.therapist_requested ? '<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold text-[10px]">Requested therapist</span>' : '') +
+            '<span class="px-2 py-0.5 rounded-full bg-sand-100 text-sand-800">' + esc(b.source) + '</span>' +
+            '<span class="px-2 py-0.5 rounded-full ' + (b.room_no ? 'bg-sand-100 text-sand-800 font-semibold' : 'bg-amber-100 text-amber-800') + '">' + (b.room_no ? 'Room ' + b.room_no : 'no room') + '</span>' +
+            '<span class="px-2 py-0.5 rounded-full ' + (b.therapist_name ? 'bg-indigo-100 text-indigo-800 font-semibold' : 'bg-amber-100 text-amber-800') + '">' + (b.therapist_name ? esc(b.therapist_name) : 'no therapist') + '</span>' +
+            '<span class="px-2 py-0.5 rounded-full ' + pmBadgeCls + ' font-semibold">' + pmBadge + '</span>' +
+            (pm === 'pending' ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">PENDING</span>' : '') +
+            '<span class="ml-auto font-mono text-sand-800">' + esc(b.ref || '--') + '</span>' +
+            '</div>' +
+            '<div class="mt-1 text-sm font-bold text-brand-900">' + esc(b.name) + ' · ' + esc(b.service_name) + '</div>' +
+            '<div class="text-xs text-sand-800">' + esc(b.loc_name) + ' · ' + b.duration + ' mins · ' + money(b.price) +
+                (b.addon_amt ? ' + ' + money(b.addon_amt) + ' add-on' : '') +
+                (b.discount_amt ? ' − ' + money(b.discount_amt) + ' disc' : '') +
+                ' = <strong>' + money(netTotal) + '</strong>' +
+                (gstAmt > 0 ? ' + GST ' + money(gstAmt) + ' = <strong class="text-emerald-800">' + money(grandTotal) + '</strong>' : '') +
+                (displayNotes && displayNotes !== 'None' ? ' · ' + esc(displayNotes) : '') + '</div>' +
+            (b.addon_text ? '<div class="text-xs text-indigo-800 font-semibold">Add-on: ' + esc(b.addon_text) + (b.addon_amt ? ' · ' + money(b.addon_amt) : '') + '</div>' : '') +
+            (b.discount_text ? '<div class="text-xs text-rose-700 font-semibold">Discount: ' + esc(b.discount_text) + ' · -' + money(b.discount_amt) + '</div>' : '') +
+            (th2name ? '<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ' + esc(th2name) + '</div>' : '') +
+            (b.orig_service_name ? '<div class="text-xs text-amber-800 font-semibold">Changed from: ' + esc(b.orig_service_name) + ' on ' + esc(b.orig_date || b.date) + ' @ ' + (b.orig_start_min != null ? minsToText(b.orig_start_min) : '—') + ' · by ' + esc(b.adjusted_by || 'staff') + ' at ' + (b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—') + '</div>' :
+              (b.orig_duration ? '<div class="text-xs text-amber-800 font-semibold">Changed from ' + b.orig_duration + ' min · ' + money(b.orig_price) + ' · by ' + esc(b.adjusted_by || 'staff') + ' at ' + (b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—') + '</div>' : '')) +
+            '<div class="mt-2 flex flex-wrap gap-2 no-print">' +
+            '<a href="tel:' + CFG.locale.dialCode + esc(b.phone) + '" class="px-2.5 py-1 bg-brand-100 text-brand-800 rounded-lg text-[11px] font-semibold">Call</a>' +
+            '<a href="https://wa.me/' + CFG.locale.countryCode + esc(b.phone) + '" target="_blank" class="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[11px] font-semibold">WhatsApp</a>' +
+            (dead ? '' : '<button onclick="dvAssign(\'' + b.id + '\')" class="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold">' + (b.therapist_name ? 'Change therapist' : 'Assign therapist') + '</button>') +
+            (dead ? '' : '<button onclick="dvAssign2(\'' + b.id + '\')" class="px-2.5 py-1 bg-purple-100 text-purple-800 rounded-lg text-[11px] font-semibold">' + (b.therapist_id_2 ? 'Change 2nd therapist' : 'Assign 2nd therapist') + '</button>') +
+            (dead || !FEATURES.roomAssign ? '' : dvRoomSelect(b)) +
+            (dead || !FEATURES.adjustSession ? '' : '<button onclick="dvDurToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-violet-100 text-violet-800 rounded-lg text-[11px] font-semibold">Change duration</button>') +
+            (dead ? '' : '<button onclick="dvRescheduleToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-orange-100 text-orange-800 rounded-lg text-[11px] font-semibold">Change Therapy / Time</button>') +
+            (dead ? '' : '<button data-billing-toggle onclick="dvBillingToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-teal-100 text-teal-800 rounded-lg text-[11px] font-semibold">Billing / Payment</button>') +
+            (dead ? '' : '<button onclick="dvMark(\'' + b.id + '\',\'noshow\')" class="px-2.5 py-1 bg-amber-100 text-amber-800 rounded-lg text-[11px] font-semibold">No-show</button>') +
+            (dead || endedEarly ? '' : '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2.5 py-1 bg-rose-100 text-rose-800 rounded-lg text-[11px] font-semibold">End Therapy</button>') +
+            '</div></div>'
+        );
     }).join('');
 }
 
@@ -1324,7 +1468,7 @@ async function dvAddBooking(btn) {
     /* Combine J. Notes and P. Additional Notes into a single notes string (no schema change needed). */
     const notesRaw  = document.getElementById('aNotes').value.trim();
     const addlRaw   = document.getElementById('aAdditionalNotes').value.trim();
-    const notes = [notesRaw, addlRaw].filter(Boolean).join(' | ') || 'None';
+    const baseNotes = [notesRaw, addlRaw].filter(Boolean).join(' | ') || 'None';
     const therId  = document.getElementById('aTher').value || null;
     const ther    = (TH.cands || []).find(c => c.id === therId);
     const ther2Id = document.getElementById('aTher2').value || null;
@@ -1349,6 +1493,13 @@ async function dvAddBooking(btn) {
     if (discAmt < 0) { alert('Discount amount cannot be negative.'); return; }
     if (discText.length > 80) { alert('Discount reason must be 80 characters or less.'); return; }
 
+    /* FIX #4: resolve split payment — appends [[SP:...]] tag to notes */
+    const net = Math.max(0, price + addonAmt - discAmt);
+    const splitPayload = aGetSplitPayload(net, payMethod);
+    if (splitPayload && splitPayload.err) { alert(splitPayload.err); return; }
+    const finalPayMethod = (splitPayload && splitPayload.dominant) || payMethod;
+    const notes = baseNotes + (splitPayload ? splitPayload.noteTag : '');
+
     btn.disabled = true; btn.innerText = 'Saving…';
     let ref = CFG.brand.refPrefix + Math.floor(100000 + Math.random() * 900000);
     let newId = null, hardError = null, full = false;
@@ -1360,7 +1511,7 @@ async function dvAddBooking(btn) {
             p_branch: locId, p_service: srv.id, p_duration: duration, p_date: date, p_start: start,
             p_name: name, p_phone: phone, p_notes: notes, p_source: source,
             p_addon_text: addonText || null, p_addon_amt: addonAmt,
-            p_payment_method: payMethod,
+            p_payment_method: finalPayMethod,
             p_discount_text: discText || null, p_discount_amt: discAmt,
             p_therapist_id_2: ther2Id || null,
             p_therapist_requested: therapistRequested,
@@ -1414,6 +1565,7 @@ async function dvAddBooking(btn) {
     document.getElementById('aDiscText').value = '';
     document.getElementById('aDiscAmt').value  = '';
     document.getElementById('aPayMethod').value= 'pending';
+    aSplitReset();
     document.getElementById('aMembershipRow').classList.add('hidden');
     document.getElementById('aGstPreview').classList.add('hidden');
     document.getElementById('aClientCard').classList.add('hidden');
@@ -1423,21 +1575,30 @@ async function dvAddBooking(btn) {
 }
 
 function dvCsv() {
+    /* FIX #4: added split_payment column; FIX #1: therapist_2 always from TH.roster */
     const cols = ['ref','date','start','end','loc_name','service_name','duration','price',
-                  'addon_text','addon_amt','discount_text','discount_amt','payment_method','net_total',
+                  'addon_text','addon_amt','discount_text','discount_amt','payment_method','split_payment','net_total',
                   'gst_amt','grand_total','client_code',
                   'room_no','therapist_name','therapist_2','therapist_requested','name','phone','status','source','created_by','notes'];
     const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
     const body = DV.rows.map(r => {
         const nt = (r.price || 0) + (r.addon_amt || 0) - (r.discount_amt || 0);
-        const gt = nt + (r.gst_amt || 0);
+        /* FIX #5: use computeGstAmt for GST column too */
+        const gst = computeGstAmt(r);
+        const gt = nt + gst;
+        const splitData = parseSplitFromNotes(r.notes);
+        const splitLabel = splitData
+            ? pmShort(splitData[0].mode) + ' ' + splitData[0].amt + ' + ' + pmShort(splitData[1].mode) + ' ' + splitData[1].amt
+            : '';
         return cols.map(c =>
-            q(c === 'start'       ? minsToText(r.start_min)
-            : c === 'end'         ? minsToText(r.actual_end_min || r.end_min)
-            : c === 'net_total'   ? nt
-            : c === 'gst_amt'     ? (r.gst_amt || 0)
-            : c === 'grand_total' ? gt
-            : c === 'therapist_2' ? (r.therapist_id_2 ? (TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
+            q(c === 'start'         ? minsToText(r.start_min)
+            : c === 'end'           ? minsToText(r.actual_end_min || r.end_min)
+            : c === 'net_total'     ? nt
+            : c === 'gst_amt'       ? gst
+            : c === 'grand_total'   ? gt
+            : c === 'split_payment' ? splitLabel
+            : c === 'therapist_2'   ? (r.therapist_id_2 ? (TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
+            : c === 'notes'         ? stripSplitNote(r.notes)
             : r[c])).join(',');
     }).join('\n');
     const link = document.createElement('a');
@@ -1540,28 +1701,48 @@ function thRenderGrid() {
         const s = thStatus(r);
         const next = TH.bookings.filter(b => b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id).length;
         const endCell = r.shift_end_min === null
-            ? `<span class="text-sand-800">on duty</span>
-               <button onclick="thEndShift('${r.id}')" class="ml-1.5 px-2 py-0.5 rounded bg-brand-100 text-brand-800 font-semibold">End shift</button>`
-            : `<span class="font-semibold">${minsToText(r.shift_end_min)}</span>
-               <button onclick="thReopen('${r.id}')" class="ml-1.5 underline text-sand-800">reopen</button>`;
-        return `<tr class="border-t border-sand-100">
-            <td class="px-2 py-2 font-bold text-brand-900 whitespace-nowrap">${esc(r.name)}
-                <span class="font-normal text-sand-800">· ${next} today</span></td>
-            <td class="px-2 py-2 whitespace-nowrap">${minsToText(r.arrival_min)}</td>
-            <td class="px-2 py-2 whitespace-nowrap">${endCell}</td>
-            <td class="px-2 py-2 whitespace-nowrap">
-                <span class="px-2 py-0.5 rounded-full font-semibold ${s.cls}">${s.label}</span>
-                ${s.sub ? `<span class="text-sand-800 ml-1">${esc(s.sub)}</span>` : ''}
-                <button onclick="thLeave('${r.id}',${r.on_leave ? 'false' : 'true'})" class="ml-2 underline text-sand-800">${r.on_leave ? 'back on duty' : 'mark on leave'}</button>
-                <button onclick="thRemove('${r.id}','${esc(r.name)}')" class="ml-2 underline text-sand-800">remove</button>
-            </td></tr>`;
+            ? '<span class="text-sand-800">on duty</span>' +
+              '<button onclick="thEndShift(\'' + r.id + '\')" class="ml-1.5 px-2 py-0.5 rounded bg-brand-100 text-brand-800 font-semibold">End shift</button>'
+            : '<span class="font-semibold">' + minsToText(r.shift_end_min) + '</span>' +
+              '<button onclick="thReopen(\'' + r.id + '\')" class="ml-1.5 underline text-sand-800">reopen</button>';
+        /* FIX #6: editable arrival time input */
+        const arrHHMM = pad2(Math.floor(r.arrival_min / 60)) + ':' + pad2(r.arrival_min % 60);
+        return '<tr class="border-t border-sand-100">' +
+            '<td class="px-2 py-2 font-bold text-brand-900 whitespace-nowrap">' + esc(r.name) +
+                '<span class="font-normal text-sand-800"> · ' + next + ' today</span></td>' +
+            '<td class="px-2 py-2 whitespace-nowrap">' +
+                '<input type="time" step="300" value="' + arrHHMM + '" ' +
+                    'onchange="thUpdateArrival(\'' + r.id + '\',this.value,this)" ' +
+                    'class="p-1.5 border border-sand-200 rounded-lg text-xs w-24" title="Edit arrival time"></td>' +
+            '<td class="px-2 py-2 whitespace-nowrap">' + endCell + '</td>' +
+            '<td class="px-2 py-2 whitespace-nowrap">' +
+                '<span class="px-2 py-0.5 rounded-full font-semibold ' + s.cls + '">' + s.label + '</span>' +
+                (s.sub ? '<span class="text-sand-800 ml-1">' + esc(s.sub) + '</span>' : '') +
+                '<button onclick="thLeave(\'' + r.id + '\',' + (r.on_leave ? 'false' : 'true') + ')" class="ml-2 underline text-sand-800">' + (r.on_leave ? 'back on duty' : 'mark on leave') + '</button>' +
+                '<button onclick="thRemove(\'' + r.id + '\',\'' + esc(r.name) + '\')" class="ml-2 underline text-sand-800">remove</button>' +
+            '</td></tr>';
     }).join('');
 
-    box.innerHTML = `<table class="border-collapse w-full min-w-max">
-        <thead><tr class="bg-sand-100 text-left text-sand-800">
-            <th class="px-2 py-1.5">Therapist</th><th class="px-2 py-1.5">Arrival Time</th>
-            <th class="px-2 py-1.5">Shift End Time</th><th class="px-2 py-1.5">Status</th>
-        </tr></thead><tbody>${rows}</tbody></table>`;
+    box.innerHTML = '<table class="border-collapse w-full min-w-max">' +
+        '<thead><tr class="bg-sand-100 text-left text-sand-800">' +
+        '<th class="px-2 py-1.5">Therapist</th>' +
+        '<th class="px-2 py-1.5">Arrival Time <span class="font-normal text-[10px]">(editable)</span></th>' +
+        '<th class="px-2 py-1.5">Shift End Time</th><th class="px-2 py-1.5">Status</th>' +
+        '</tr></thead><tbody>' + rows + '</tbody></table>';
+}
+
+/* FIX #6: inline arrival time update from roster grid */
+async function thUpdateArrival(dayId, timeVal, inputEl) {
+    const newMin = textToMins(timeVal);
+    if (newMin === null) { alert('Enter a valid time.'); return; }
+    inputEl.disabled = true;
+    const { error } = await sb.from('therapist_days').update({ arrival_min: newMin }).eq('id', dayId);
+    inputEl.disabled = false;
+    if (error) { alert('Could not update arrival time: ' + error.message); return; }
+    /* Patch in-memory roster so thStatus() reflects new arrival immediately */
+    const r = TH.roster.find(x => x.id === dayId);
+    if (r) r.arrival_min = newMin;
+    aTherRefresh();
 }
 
 async function thSave(btn) {
@@ -1655,29 +1836,38 @@ async function thReopen(dayId) {
 }
 
 /* ---- eligibility for one specific appointment interval ---- */
+/* FIX #7: now also fetches completed booking counts for smart auto-assign */
 async function thCandidates(locId, date, start, dur) {
     const end = start + dur;
-    const [rosterRes, bkRes] = await Promise.all([
+    const [rosterRes, bkRes, doneRes] = await Promise.all([
         sb.from('therapist_days')
           .select('therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)')
           .eq('loc_id', locId).eq('date', date),
         sb.from('bookings')
-          .select('therapist_id,start_min,end_min')
+          .select('therapist_id,therapist_id_2,start_min,end_min')
           .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
-          .eq('status', 'confirmed').not('therapist_id', 'is', null)
+          .eq('status', 'confirmed').not('therapist_id', 'is', null),
+        /* Count completed (ended) bookings today for load-balancing */
+        sb.from('bookings')
+          .select('therapist_id,therapist_id_2')
+          .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
+          .in('status', ['completed', 'ended', 'noshow'])
     ]);
-    const bk = bkRes.data || [];
+    const bk   = bkRes.data  || [];
+    const done = doneRes.data || [];
+    /* Count of completed sessions per therapist_id (primary OR secondary) */
+    const countDone = tid => done.filter(b => b.therapist_id === tid || b.therapist_id_2 === tid).length;
     return (rosterRes.data || []).map(r => {
         let why = '';
         if (r.on_leave)                 why = 'on leave';
         else if (start < r.arrival_min) why = 'arrives ' + minsToText(r.arrival_min);
         else if (r.shift_end_min !== null && end > r.shift_end_min) why = 'shift ended ' + minsToText(r.shift_end_min);
         else {
-            const clash = bk.find(b => b.therapist_id === r.therapist_id && b.start_min < end && b.end_min > start);
+            const clash = bk.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min < end && b.end_min > start);
             if (clash) why = 'busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min);
         }
         return { id: r.therapist_id, name: r.therapists ? r.therapists.name : '—',
-                 arrival: r.arrival_min, seq: r.seq || 0, ok: !why, why: why };
+                 arrival: r.arrival_min, seq: r.seq || 0, done: countDone(r.therapist_id), ok: !why, why: why };
     }).sort((a, b) => a.arrival - b.arrival || a.seq - b.seq);
 }
 
@@ -1717,7 +1907,8 @@ async function aFillTherapists2() {
     }
 }
 
-/* ---- auto-preselect the next therapist by arrival sequence ---- */
+/* ---- auto-preselect the next therapist: fewest completions today, tie-break earliest arrival ---- */
+/* FIX #7 */
 async function aFillTherapists() {
     const sel  = document.getElementById('aTher');
     const note = document.getElementById('aTherNote');
@@ -1733,14 +1924,17 @@ async function aFillTherapists() {
     }
     sel.innerHTML = '<option value="">Checking…</option>';
     TH.cands = await thCandidates(locId, date, start, dur);
-    const free = TH.cands.filter(c => c.ok);
+    /* FIX #7: sort free candidates by fewest completed sessions today, then earliest arrival */
+    const free = TH.cands.filter(c => c.ok)
+        .slice().sort((a, b) => (a.done - b.done) || (a.arrival - b.arrival));
 
     sel.innerHTML = '<option value="">— No therapist —</option>' +
-        TH.cands.map(c => `<option value="${c.id}"${c.ok ? '' : ' disabled'}>${esc(c.name)} · ${minsToText(c.arrival)}${c.ok ? '' : ' — ' + esc(c.why)}</option>`).join('');
+        TH.cands.map(c => '<option value="' + c.id + '"' + (c.ok ? '' : ' disabled') + '>' +
+            esc(c.name) + ' · ' + minsToText(c.arrival) + (c.ok ? ' (' + c.done + ' done)' : ' — ' + esc(c.why)) + '</option>').join('');
 
     if (free.length) {
         sel.value = free[0].id;
-        note.innerText = 'Auto-assigned: ' + free[0].name + ' (next by arrival). Change it if the guest asked for someone.';
+        note.innerText = 'Auto-assigned: ' + free[0].name + ' (' + free[0].done + ' done today, arrived ' + minsToText(free[0].arrival) + '). Change if guest requested someone.';
         note.className = 'text-[11px] text-emerald-700 font-semibold mt-1';
     } else {
         note.innerText = TH.cands.length
@@ -2001,32 +2195,88 @@ function dvBillingToggle(id, btn) {
 
     const pmLabels = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
     const pmOpts = ['pending','cash','upi','upi2','card','membership'].map(pm =>
-        `<option value="${pm}"${(b.payment_method || 'pending') === pm ? ' selected' : ''}>${pmLabels[pm] || pm}</option>`
+        '<option value="' + pm + '"' + ((b.payment_method || 'pending') === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
     ).join('');
+    /* FIX #4: detect existing split payment to pre-fill */
+    const existingSplit = parseSplitFromNotes(b.notes);
+    const splitPm2 = existingSplit ? existingSplit[1].mode : 'cash';
+    const splitA1  = existingSplit ? existingSplit[0].amt  : '';
 
     const curMid = b.membership_id || '';
+    const pmOptsSplit = ['cash','upi','upi2','card','membership'].map(pm =>
+        '<option value="' + pm + '"' + (splitPm2 === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
+    ).join('');
     row.insertAdjacentHTML('afterend',
-        `<div class="billing-panel mt-2 p-2.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2" data-id="${id}">
-            <div class="text-[11px] text-sand-800 font-semibold">Billing / Payment — ${esc(b.name)}</div>
-            <div class="grid sm:grid-cols-2 gap-2 text-xs">
-                <select id="bl-pm-${id}" onchange="blMembershipRowToggle('${id}')" class="p-2 border border-sand-200 rounded-lg">${pmOpts}</select>
-                <div id="bl-gst-${id}" class="text-[11px] text-emerald-800 font-semibold self-center px-1"></div>
-                <input id="bl-addon-${id}" maxlength="80" value="${esc(b.addon_text || '')}" placeholder="Add-on description" class="p-2 border border-sand-200 rounded-lg">
-                <input id="bl-addonamt-${id}" type="number" min="0" max="100000" step="1" inputmode="numeric" value="${b.addon_amt || 0}" placeholder="Add-on ${esc(CFG.locale.currencySymbol)}" class="p-2 border border-sand-200 rounded-lg">
-                <input id="bl-disc-${id}" maxlength="80" value="${esc(b.discount_text || '')}" placeholder="Discount reason" class="p-2 border border-sand-200 rounded-lg">
-                <input id="bl-discamt-${id}" type="number" min="0" max="100000" step="1" inputmode="numeric" value="${b.discount_amt || 0}" placeholder="Discount ${esc(CFG.locale.currencySymbol)}" class="p-2 border border-sand-200 rounded-lg">
-            </div>
-            <div id="bl-mrow-${id}" class="${b.payment_method === 'membership' ? '' : 'hidden'} border border-indigo-200 bg-indigo-50 rounded-lg p-2 space-y-1 text-xs">
-                <div class="font-semibold text-indigo-900">Membership / Gift Certificate</div>
-                <div class="flex gap-2">
-                    <input id="bl-mcode-${id}" value="${esc(b.membership_id ? '(linked: ' + b.membership_id.slice(0,8) + '…)' : '')}" placeholder="Enter M-N or GC-N code" class="flex-1 p-2 border border-sand-200 rounded-lg bg-white">
-                    <button type="button" onclick="blLookupMembership('${id}')" class="px-3 py-1.5 bg-indigo-700 text-white rounded-lg font-bold text-xs">Look up</button>
-                </div>
-                <input type="hidden" id="bl-mid-${id}" value="${esc(curMid)}">
-                <div id="bl-mresult-${id}" class="text-[11px] text-indigo-800"></div>
-            </div>
-            <button onclick="dvBillingSave('${id}', this)" class="w-full py-2 bg-teal-700 text-white rounded-lg font-bold text-xs">Save Billing</button>
-        </div>`);
+        '<div class="billing-panel mt-2 p-2.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2" data-id="' + id + '">' +
+        '<div class="text-[11px] text-sand-800 font-semibold">Billing / Payment — ' + esc(b.name) + '</div>' +
+        '<div class="grid sm:grid-cols-2 gap-2 text-xs">' +
+        '<div class="space-y-1">' +
+        '<select id="bl-pm-' + id + '" onchange="blMembershipRowToggle(\'' + id + '\'); blGstRefresh(\'' + id + '\')" class="w-full p-2 border border-sand-200 rounded-lg">' + pmOpts + '</select>' +
+        '<label class="flex items-center gap-1.5 text-[11px] font-semibold text-violet-800 cursor-pointer">' +
+        '<input type="checkbox" id="bl-split-' + id + '"' + (existingSplit ? ' checked' : '') + ' onchange="blSplitToggle(\'' + id + '\'); blGstRefresh(\'' + id + '\')"> + Split payment</label>' +
+        '<div id="bl-splitrow-' + id + '" class="' + (existingSplit ? '' : 'hidden') + ' space-y-1 text-[11px]">' +
+        '<div class="flex gap-1 items-center">Mode 1: ' + esc(CFG.locale.currencySymbol) +
+        '<input id="bl-sa1-' + id + '" type="number" min="1" step="1" value="' + splitA1 + '" inputmode="numeric" placeholder="Amt 1" oninput="blSplitCalc2(\'' + id + '\'); blGstRefresh(\'' + id + '\')" class="flex-1 p-1 border border-sand-200 rounded text-[11px]"></div>' +
+        '<div class="flex gap-1 items-center">Mode 2: <select id="bl-sm2-' + id + '" onchange="blGstRefresh(\'' + id + '\')" class="flex-1 p-1 border border-sand-200 rounded text-[11px]">' + pmOptsSplit + '</select>' +
+        '<span id="bl-sa2lbl-' + id + '" class="text-[10px] text-sand-800 whitespace-nowrap"></span></div>' +
+        '</div>' +
+        '</div>' +
+        '<div id="bl-gst-' + id + '" class="text-[11px] text-emerald-800 font-semibold self-center px-1"></div>' +
+        '<input id="bl-addon-' + id + '" maxlength="80" value="' + esc(b.addon_text || '') + '" placeholder="Add-on description" class="p-2 border border-sand-200 rounded-lg">' +
+        '<input id="bl-addonamt-' + id + '" type="number" min="0" max="100000" step="1" inputmode="numeric" value="' + (b.addon_amt || 0) + '" placeholder="Add-on ' + esc(CFG.locale.currencySymbol) + '" class="p-2 border border-sand-200 rounded-lg">' +
+        '<input id="bl-disc-' + id + '" maxlength="80" value="' + esc(b.discount_text || '') + '" placeholder="Discount reason" class="p-2 border border-sand-200 rounded-lg">' +
+        '<input id="bl-discamt-' + id + '" type="number" min="0" max="100000" step="1" inputmode="numeric" value="' + (b.discount_amt || 0) + '" placeholder="Discount ' + esc(CFG.locale.currencySymbol) + '" class="p-2 border border-sand-200 rounded-lg">' +
+        '</div>' +
+        '<div id="bl-mrow-' + id + '" class="' + (b.payment_method === 'membership' ? '' : 'hidden') + ' border border-indigo-200 bg-indigo-50 rounded-lg p-2 space-y-1 text-xs">' +
+        '<div class="font-semibold text-indigo-900">Membership / Gift Certificate</div>' +
+        '<div class="flex gap-2">' +
+        '<input id="bl-mcode-' + id + '" value="' + esc(b.membership_id ? '(linked: ' + b.membership_id.slice(0,8) + '…)' : '') + '" placeholder="Enter M-N or GC-N code" class="flex-1 p-2 border border-sand-200 rounded-lg bg-white">' +
+        '<button type="button" onclick="blLookupMembership(\'' + id + '\')" class="px-3 py-1.5 bg-indigo-700 text-white rounded-lg font-bold text-xs">Look up</button>' +
+        '</div>' +
+        '<input type="hidden" id="bl-mid-' + id + '" value="' + esc(curMid) + '">' +
+        '<div id="bl-mresult-' + id + '" class="text-[11px] text-indigo-800"></div>' +
+        '</div>' +
+        '<button onclick="dvBillingSave(\'' + id + '\', this)" class="w-full py-2 bg-teal-700 text-white rounded-lg font-bold text-xs">Save Billing</button>' +
+        '</div>');
+}
+
+/* FIX #4: billing panel split-payment helpers */
+function blSplitToggle(id) {
+    const on  = document.getElementById('bl-split-' + id)?.checked;
+    const row = document.getElementById('bl-splitrow-' + id);
+    if (row) row.classList[on ? 'remove' : 'add']('hidden');
+    if (on) blSplitCalc2(id);
+}
+function blSplitCalc2(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const net = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    const a1  = Math.round(Number(document.getElementById('bl-sa1-' + id)?.value) || 0);
+    const a2  = net - a1;
+    const lbl = document.getElementById('bl-sa2lbl-' + id);
+    if (lbl) lbl.innerText = a2 >= 0 ? (a2 > 0 ? '= ' + money(a2) : '(₹0 remaining)') : '⚠ exceeds total';
+}
+function blGstRefresh(id) {
+    if (!GST_PCT) return;
+    const el  = document.getElementById('bl-gst-' + id); if (!el) return;
+    const b   = DV.rows.find(r => r.id === id); if (!b) return;
+    const pm  = document.getElementById('bl-pm-' + id)?.value || 'pending';
+    const net = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    if (!net) { el.innerText = ''; return; }
+    const splitOn = document.getElementById('bl-split-' + id)?.checked;
+    let nc = 0;
+    if (splitOn) {
+        const pm2 = document.getElementById('bl-sm2-' + id)?.value || 'cash';
+        const a1  = Math.round(Number(document.getElementById('bl-sa1-' + id)?.value) || 0);
+        const a2  = Math.max(0, net - a1);
+        if (!CASH_MODES.includes(pm))  nc += Math.min(a1, net);
+        if (!CASH_MODES.includes(pm2)) nc += Math.min(a2, net);
+        nc = Math.min(nc, net);
+    } else {
+        nc = CASH_MODES.includes(pm) ? 0 : net;
+    }
+    if (nc <= 0) { el.innerText = ''; return; }
+    const gst = Math.round(nc * GST_PCT / 100);
+    el.innerText = '+' + GST_PCT + '% GST on ' + money(nc) + ' = ' + money(gst) + ' → Grand Total ' + money(net + gst);
 }
 
 async function dvBillingSave(id, btn) {
@@ -2039,16 +2289,29 @@ async function dvBillingSave(id, btn) {
     const midEl    = document.getElementById('bl-mid-' + id);
     const membershipId = midEl ? (midEl.value || null) : null;
 
+    /* FIX #4: resolve split payment for billing panel */
+    const splitOn = document.getElementById('bl-split-' + id)?.checked;
+    let finalPm = pm, splitNoteTag = '';
+    if (splitOn) {
+        const pm2 = document.getElementById('bl-sm2-' + id)?.value || 'cash';
+        const a1raw = document.getElementById('bl-sa1-' + id)?.value;
+        const net = Math.max(0, (b.price || 0) + addonAmt - discAmt);
+        const result = buildSplitPayload(pm, a1raw, pm2, null, net, false);
+        if (result.err) { alert(result.err); return; }
+        finalPm = result.dominant;
+        splitNoteTag = result.noteTag;
+    }
+
     if (addonAmt > 0 && !addonTxt) { alert('Describe the add-on, or set amount to 0.'); return; }
     if (addonTxt.length > 80)      { alert('Add-on description max 80 characters.'); return; }
     if (discTxt.length > 80)       { alert('Discount reason max 80 characters.'); return; }
     if (discAmt < 0)               { alert('Discount amount cannot be negative.'); return; }
-    if (pm === 'membership' && !membershipId) { alert('Look up and select a Membership or Gift Certificate first.'); return; }
+    if (finalPm === 'membership' && !membershipId) { alert('Look up and select a Membership or Gift Certificate first.'); return; }
 
     btn.disabled = true; btn.innerText = 'Saving…';
     const { data, error } = await sb.rpc('update_booking_billing', {
         p_booking_id:     id,
-        p_payment_method: pm,
+        p_payment_method: finalPm,
         p_addon_text:     addonTxt || null,
         p_addon_amt:      addonAmt,
         p_discount_text:  discTxt || null,
@@ -2066,8 +2329,18 @@ async function dvBillingSave(id, btn) {
         membership_inactive: 'That membership is no longer active.',
         membership_exhausted: 'No sessions remaining on that membership.',
         no_booking: 'Booking not found or not yours to change.' }[data];
-    if (blMsg) alert(blMsg);
-    else if (data !== 'ok') alert('Unexpected result: ' + data);
+    if (blMsg) { alert(blMsg); return; }
+    else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
+    /* FIX #4: persist split payment tag by patching the notes column directly */
+    if (splitOn) {
+        const cleanedNotes = stripSplitNote(b.notes || '');
+        const newNotes = cleanedNotes + splitNoteTag;
+        await sb.from('bookings').update({ notes: newNotes }).eq('id', id);
+    } else {
+        /* If split was removed, strip any existing tag */
+        const cleaned = stripSplitNote(b.notes || '');
+        if (cleaned !== (b.notes || '')) await sb.from('bookings').update({ notes: cleaned }).eq('id', id);
+    }
     dvLoad();
 }
 
@@ -2208,20 +2481,34 @@ async function dvEndTherapy(id) {
 
 /* ============================================================
    19. GST PREVIEW in walk-in booking form
+   FIX #5: GST is calculated only on the non-cash portion.
    ============================================================ */
 function aGstRefresh() {
     const el = document.getElementById('aGstPreview');
     if (!el || GST_PCT <= 0) return;
     const pm = document.getElementById('aPayMethod').value;
-    if (!['card','upi','upi2'].includes(pm)) { el.classList.add('hidden'); el.innerText = ''; return; }
     const [, , priceStr] = (document.getElementById('aSrv').value || '').split('|');
     const price  = Number(priceStr) || 0;
     const addonAmt = FEATURES.addons ? Math.round(Number(document.getElementById('aAddonAmt').value) || 0) : 0;
     const discAmt  = Math.round(Number(document.getElementById('aDiscAmt').value) || 0);
     const net = Math.max(0, price + addonAmt - discAmt);
-    const gst = Math.round(net * GST_PCT / 100);
     if (!net) { el.classList.add('hidden'); return; }
-    el.innerText = '+' + GST_PCT + '% GST ' + money(gst) + ' → Grand Total ' + money(net + gst);
+    /* FIX #5: determine non-cash portion for split payment UI */
+    const splitOn = document.getElementById('aSplitToggle')?.checked;
+    let ncPortion = 0;
+    if (splitOn) {
+        const pm2 = document.getElementById('aSplitMode')?.value || '';
+        const a1  = Math.round(Number(document.getElementById('aSplitAmt1')?.value) || 0);
+        const a2  = Math.max(0, net - a1);
+        if (!CASH_MODES.includes(pm))  ncPortion += a1;
+        if (!CASH_MODES.includes(pm2)) ncPortion += a2;
+        ncPortion = Math.min(ncPortion, net);
+    } else {
+        ncPortion = CASH_MODES.includes(pm) ? 0 : net;
+    }
+    if (ncPortion <= 0) { el.classList.add('hidden'); el.innerText = ''; return; }
+    const gst = Math.round(ncPortion * GST_PCT / 100);
+    el.innerText = '+' + GST_PCT + '% GST on ' + money(ncPortion) + ' non-cash = ' + money(gst) + ' → Grand Total ' + money(net + gst);
     el.classList.remove('hidden');
 }
 
@@ -2234,6 +2521,48 @@ function aMembershipRowToggle() {
     if (!row) return;
     if (pm === 'membership') row.classList.remove('hidden');
     else row.classList.add('hidden');
+}
+
+/* ============================================================
+   20b. SPLIT PAYMENT UI HELPERS (Fix #4)
+   ============================================================ */
+function aSplitToggleChange() {
+    const on = document.getElementById('aSplitToggle')?.checked;
+    const row = document.getElementById('aSplitRow');
+    if (row) row.classList[on ? 'remove' : 'add']('hidden');
+    if (on) aSplitAmt1Change();
+}
+function aSplitAmt1Change() {
+    const [, , priceStr] = (document.getElementById('aSrv').value || '').split('|');
+    const price  = Number(priceStr) || 0;
+    const addonAmt = FEATURES.addons ? Math.round(Number(document.getElementById('aAddonAmt')?.value) || 0) : 0;
+    const discAmt  = Math.round(Number(document.getElementById('aDiscAmt')?.value) || 0);
+    const net = Math.max(0, price + addonAmt - discAmt);
+    const a1 = Math.round(Number(document.getElementById('aSplitAmt1')?.value) || 0);
+    const a2 = net - a1;
+    const lbl = document.getElementById('aSplitAmt2Label');
+    if (lbl) lbl.innerText = a2 >= 0 ? (a2 > 0 ? '= ' + money(a2) : '(remaining ₹0)') : '⚠ exceeds total';
+}
+/* Reset split UI fields after booking saved */
+function aSplitReset() {
+    const tog = document.getElementById('aSplitToggle');
+    if (tog) tog.checked = false;
+    aSplitToggleChange();
+    const a1 = document.getElementById('aSplitAmt1');
+    if (a1) a1.value = '';
+    const sm = document.getElementById('aSplitMode');
+    if (sm) sm.value = 'cash';
+    const lbl = document.getElementById('aSplitAmt2Label');
+    if (lbl) lbl.innerText = '';
+}
+/* Build the notes suffix + dominant payment method from walk-in form split fields */
+function aGetSplitPayload(net, pm1) {
+    const on = document.getElementById('aSplitToggle')?.checked;
+    if (!on) return { noteTag: '', dominant: pm1 };
+    const pm2 = document.getElementById('aSplitMode')?.value || 'cash';
+    const a1  = Math.round(Number(document.getElementById('aSplitAmt1')?.value) || 0);
+    const result = buildSplitPayload(pm1, a1, pm2, null, net, false);
+    return result;
 }
 
 
