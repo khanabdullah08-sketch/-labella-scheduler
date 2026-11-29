@@ -1913,45 +1913,56 @@ async function dvRescheduleToggle(id, btn) {
             </div>
         </div>`);
 
-    // Get the branch to find menu_id
-    const branch = branchOf(b.loc_id);
-    if (!branch) {
-        const sel = document.getElementById('rs-srv-' + id);
-        if (sel) {
-            sel.innerHTML = '<option disabled>Branch not found</option>';
-            sel.disabled = true;
-        }
-        return;
-    }
-
-    // Query service_options with the booking's branch menu_id
-    const { data: opts, error } = await sb
-        .from('service_options')
-        .select('id, duration_min, price, services!inner(name, sort_order, active, menu_id, tenant_id)')
-        .eq('services.tenant_id', TENANT)
-        .eq('services.menu_id', branch.menu)
-        .eq('services.active', true)
-        .eq('active', true)
-        .order('services(sort_order)', { ascending: true })
-        .order('services(name)', { ascending: true })
-        .order('duration_min', { ascending: true });
+    // Resolve the menu_id UUID for this branch from the DB (branches.code = b.loc_id)
+    const { data: branchRow, error: bErr } = await sb
+        .from('branches')
+        .select('menu_id')
+        .eq('code', b.loc_id)
+        .maybeSingle();
 
     const sel = document.getElementById('rs-srv-' + id);
     if (!sel) return;  // panel was closed while loading
 
-    if (error || !Array.isArray(opts) || opts.length === 0) {
+    if (bErr || !branchRow || !branchRow.menu_id) {
+        console.error('dvRescheduleToggle: could not resolve menu for branch', b.loc_id, bErr);
         sel.innerHTML = '<option disabled>No treatments available</option>';
         sel.disabled = true;
         return;
     }
 
-    // Populate dropdown from query results
-    sel.innerHTML = opts.map(opt => {
+    // Fetch services + options for this menu — mirrors the schema from loadLiveCatalog()
+    // No .eq('active', true) on service_options (that column does not exist in the schema)
+    const { data: svcs, error } = await sb
+        .from('services')
+        .select('id, name, menu_id, service_options(id, duration_min, price)')
+        .eq('menu_id', branchRow.menu_id)
+        .order('name', { ascending: true });
+
+    if (!sel.isConnected) return;  // panel was closed while the two queries were in flight
+
+    if (error) {
+        console.error('dvRescheduleToggle: failed to load treatments', error);
+        sel.innerHTML = '<option disabled>No treatments available</option>';
+        sel.disabled = true;
+        return;
+    }
+
+    // Flatten services → sorted options into a single list
+    const flatOpts = (svcs || []).flatMap(svc =>
+        (svc.service_options || [])
+            .sort((a, b) => a.duration_min - b.duration_min)
+            .map(opt => ({ svc, opt }))
+    );
+
+    if (flatOpts.length === 0) {
+        sel.innerHTML = '<option disabled>No treatments available</option>';
+        sel.disabled = true;
+        return;
+    }
+
+    sel.innerHTML = flatOpts.map(({ svc, opt }) => {
         const isSelected = opt.id === b.service_option_id ? 'selected' : '';
-        const optId = opt.id || '';
-        const srvName = opt.services && opt.services.name ? esc(opt.services.name) : 'Unknown';
-        const duration = opt.duration_min || 0;
-        return `<option value="${optId}" ${isSelected}>${srvName} — ${duration}m — ${money(opt.price)}</option>`;
+        return `<option value="${opt.id}" ${isSelected}>${esc(svc.name)} — ${opt.duration_min}m — ₹${Number(opt.price).toLocaleString('en-IN')}</option>`;
     }).join('');
     sel.disabled = false;
 }
