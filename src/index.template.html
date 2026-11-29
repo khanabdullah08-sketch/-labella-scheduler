@@ -214,32 +214,54 @@
                     <strong class="text-sm text-brand-900">Add a phone / walk-in booking</strong>
                     <button onclick="document.getElementById('dvAdd').classList.add('hidden')" class="text-xs text-sand-800">Hide</button>
                 </div>
-                <div class="grid sm:grid-cols-2 gap-3 text-xs">
-                    <select id="aLoc" class="p-2.5 border border-sand-200 rounded-lg"></select>
-                    <select id="aSrv" class="p-2.5 border border-sand-200 rounded-lg"></select>
-                    <input id="aDate" type="date" class="p-2.5 border border-sand-200 rounded-lg">
-                    <div class="flex items-center gap-2">
+                <!-- Active branch indicator (driven by the top dvBranch dropdown) -->
+                <div id="aBranchLabel" class="text-[11px] font-semibold text-brand-700 bg-brand-50 border border-brand-200 rounded-lg px-3 py-1.5">&nbsp;</div>
+
+                <!-- Row 1: Client Identity — A. Guest Name | B. 10-digit Mobile | C. 4-digit ID -->
+                <div class="grid grid-cols-3 gap-2 text-xs">
+                    <input id="aName" placeholder="A. Guest name" class="p-2.5 border border-sand-200 rounded-lg">
+                    <input id="aPhone" placeholder="B. 10-digit mobile or NA" inputmode="numeric" class="p-2.5 border border-sand-200 rounded-lg">
+                    <input id="aClientCode" maxlength="4" placeholder="C. 4-dig ID" inputmode="numeric" class="p-2.5 border border-sand-200 rounded-lg" title="4-digit client code (auto-fills from phone last 4 digits)">
+                </div>
+
+                <!-- Row 2: Service & Schedule — D. Therapy | E. Time + ends preview | F. Date -->
+                <div class="grid grid-cols-3 gap-2 text-xs">
+                    <select id="aSrv" class="p-2.5 border border-sand-200 rounded-lg">
+                        <option value="">D. Therapy…</option>
+                    </select>
+                    <div class="flex items-center gap-1.5">
                         <input id="aTime" type="time" step="300" class="p-2.5 border border-sand-200 rounded-lg flex-1">
                         <span id="aEnds" class="text-[11px] text-sand-800 whitespace-nowrap">ends --</span>
                     </div>
-                    <input id="aName" placeholder="Guest name" class="p-2.5 border border-sand-200 rounded-lg">
-                    <div class="flex gap-2">
-                        <input id="aPhone" placeholder="10-digit mobile or NA" inputmode="numeric" class="p-2.5 border border-sand-200 rounded-lg flex-1">
-                        <input id="aClientCode" maxlength="4" placeholder="4-dig ID" inputmode="numeric" class="p-2.5 border border-sand-200 rounded-lg w-24" title="4-digit client code (auto-fills from phone last 4 digits)">
-                    </div>
-                    <select id="aSource" class="p-2.5 border border-sand-200 rounded-lg">
-                        <option value="phone">Phone booking</option>
-                        <option value="walkin">Walk-in</option>
-                    </select>
-                    <input id="aNotes" placeholder="Notes (optional)" class="p-2.5 border border-sand-200 rounded-lg">
+                    <input id="aDate" type="date" class="p-2.5 border border-sand-200 rounded-lg">
+                </div>
+
+                <!-- Row 3: Therapists — G. Therapist 1 + requested checkbox | H. Therapist 2 -->
+                <div class="grid sm:grid-cols-2 gap-2 text-xs">
                     <div>
                         <select id="aTher" class="w-full p-2.5 border border-sand-200 rounded-lg"></select>
                         <div id="aTherNote" class="text-[11px] text-sand-800 mt-1">&nbsp;</div>
+                        <label class="flex items-center gap-2 mt-1.5">
+                            <input type="checkbox" id="aTherapistRequested"> &#9745; Client requested this therapist
+                        </label>
                     </div>
                     <div>
                         <select id="aTher2" class="w-full p-2.5 border border-sand-200 rounded-lg"></select>
                         <div id="aTher2Note" class="text-[11px] text-sand-800 mt-1">&nbsp;</div>
                     </div>
+                </div>
+
+                <!-- Row 4: Channel & Notes — I. Source | J. Notes -->
+                <div class="grid sm:grid-cols-2 gap-2 text-xs">
+                    <select id="aSource" class="p-2.5 border border-sand-200 rounded-lg">
+                        <option value="phone">Phone booking</option>
+                        <option value="walkin">Walk-in</option>
+                    </select>
+                    <input id="aNotes" placeholder="J. Notes (optional)" class="p-2.5 border border-sand-200 rounded-lg">
+                </div>
+
+                <!-- Row 5: Payment & Add-ons — K. Payment | L. Add-on text | M. Add-on amount -->
+                <div class="grid grid-cols-3 gap-2 text-xs">
                     <div class="space-y-1">
                         <select id="aPayMethod" class="w-full p-2.5 border border-sand-200 rounded-lg">
                             <option value="pending">Payment: Pending</option>
@@ -251,18 +273,20 @@
                         </select>
                         <div id="aGstPreview" class="hidden text-[11px] text-emerald-800 font-semibold px-1"></div>
                     </div>
-                    <div id="aAddonWrap" class="grid grid-cols-5 gap-2 self-start">
-                        <input id="aAddon" maxlength="80" placeholder="Add-on (e.g. head massage)" class="col-span-3 p-2.5 border border-sand-200 rounded-lg">
-                        <input id="aAddonAmt" type="number" min="0" max="100000" step="1" inputmode="numeric" placeholder="Amt {{locale.currencySymbol}}" class="col-span-2 p-2.5 border border-sand-200 rounded-lg">
+                    <div id="aAddonWrap" class="contents">
+                        <input id="aAddon" maxlength="80" placeholder="L. Add-on (e.g. head massage)" class="p-2.5 border border-sand-200 rounded-lg">
+                        <input id="aAddonAmt" type="number" min="0" max="100000" step="1" inputmode="numeric" placeholder="M. Amt {{locale.currencySymbol}}" class="p-2.5 border border-sand-200 rounded-lg">
                     </div>
-                    <div class="grid grid-cols-5 gap-2 self-start">
-                        <input id="aDiscText" maxlength="80" placeholder="Discount reason (optional)" class="col-span-3 p-2.5 border border-sand-200 rounded-lg">
-                        <input id="aDiscAmt" type="number" min="0" max="100000" step="1" inputmode="numeric" placeholder="Disc {{locale.currencySymbol}}" class="col-span-2 p-2.5 border border-sand-200 rounded-lg">
-                    </div>
-                    <label class="flex items-center gap-2 text-xs sm:col-span-2">
-                        <input type="checkbox" id="aTherapistRequested"> ☑ Client requested this therapist
-                    </label>
                 </div>
+
+                <!-- Row 6: Discounts — N. Discount reason | O. Discount amount -->
+                <div class="grid grid-cols-5 gap-2 text-xs">
+                    <input id="aDiscText" maxlength="80" placeholder="N. Discount reason (optional)" class="col-span-3 p-2.5 border border-sand-200 rounded-lg">
+                    <input id="aDiscAmt" type="number" min="0" max="100000" step="1" inputmode="numeric" placeholder="O. Disc {{locale.currencySymbol}}" class="col-span-2 p-2.5 border border-sand-200 rounded-lg">
+                </div>
+
+                <!-- Row 7: Additional Notes — P. full width -->
+                <textarea id="aAdditionalNotes" rows="2" placeholder="P. Additional notes / client preferences (optional)" class="w-full p-2.5 border border-sand-200 rounded-lg text-xs resize-y"></textarea>
                 <!-- Membership / GC redemption row (shown when membership payment selected) -->
                 <div id="aMembershipRow" class="hidden border border-indigo-200 bg-indigo-50 rounded-lg p-3 space-y-2 text-xs">
                     <div class="font-semibold text-indigo-900">Membership / Gift Certificate</div>
@@ -271,14 +295,14 @@
                     <div id="aMembershipResult" class="text-[11px] text-indigo-800"></div>
                 </div>
                 <!-- Client History Card (shown when 4-digit code is entered) -->
-                <div id="aClientCard" class="hidden border border-brand-200 bg-brand-50 rounded-xl p-3 space-y-2 text-xs sm:col-span-2">
+                <div id="aClientCard" class="hidden border border-brand-200 bg-brand-50 rounded-xl p-3 space-y-2 text-xs">
                     <div class="flex items-center justify-between">
                         <span class="font-bold text-brand-900">Client History &amp; Preferences</span>
                         <button type="button" onclick="aClientCardClose()" class="text-sand-800 underline text-[11px]">Close</button>
                     </div>
                     <div id="aClientCardBody" class="space-y-2"></div>
                 </div>
-                <button onclick="dvAddBooking(this)" class="w-full py-2.5 bg-emerald-700 text-white font-bold rounded-lg text-xs">Save booking</button>
+                <button onclick="dvAddBooking(this)" class="w-full py-2.5 bg-emerald-700 text-white font-bold rounded-lg text-xs">+ Add Booking</button>
             </div>
             <div class="bg-white border border-sand-200 rounded-xl p-3">
                 <div class="flex items-center justify-between mb-2 no-print">

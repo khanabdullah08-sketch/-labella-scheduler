@@ -550,22 +550,36 @@ async function resetApp() {
    ============================================================ */
 let DV = { date: null, branch: 'all', rows: [] };
 
-const aLocId = () => document.getElementById('aLoc').value;
+/* aLocId: always read the active branch from the top Day View Console branch dropdown (dvBranch).
+   The duplicate walk-in form branch selector (#aLoc) has been removed. */
+const aLocId = () => {
+    const v = document.getElementById('dvBranch').value;
+    /* Fall back to the first real branch when "all" is selected (edge case: form opened before switching). */
+    return (v && v !== 'all') ? v : (LOCATIONS[0] ? LOCATIONS[0].id : v);
+};
+
+/* Update the "booking for branch X" banner inside the walk-in form. */
+function aUpdateBranchLabel() {
+    const el = document.getElementById('aBranchLabel');
+    if (!el) return;
+    const locId = aLocId();
+    const loc   = branchOf(locId);
+    el.innerText = loc ? ('Booking for: ' + loc.name) : 'Booking for: (select a branch above)';
+}
 function dvInitPickers() {
     const today = ymdLocal(new Date());
     document.getElementById('dvDate').value = today;
     document.getElementById('aDate').value  = today;
     document.getElementById('dvBranch').innerHTML = '<option value="all">All branches</option>' +
         LOCATIONS.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
-    document.getElementById('aLoc').innerHTML =
-        LOCATIONS.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
+    /* aLoc (duplicate branch selector) has been removed — dvBranch is the single source of truth. */
     dvFillSrv();
 
     const nm = nowMins();
     document.getElementById('aTime').value = pad2(Math.floor(nm / 60)) + ':' + pad2(nm % 60);
+    /* aAddonWrap now uses `contents` layout so toggle hidden on the wrapper still works */
     document.getElementById('aAddonWrap').classList[FEATURES.addons ? 'remove' : 'add']('hidden');
 
-    document.getElementById('aLoc').onchange  = () => { dvFillSrv(); aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
     document.getElementById('aSrv').onchange  = () => { aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
     document.getElementById('aTime').oninput  = () => { aUpdateEnds(); aTherRefresh(); aTher2Refresh(); };
     document.getElementById('aDate').onchange = () => { aTherRefresh(); aTher2Refresh(); };
@@ -574,9 +588,20 @@ function dvInitPickers() {
     document.getElementById('aPhone').oninput  = aPhoneAutoCode;
     document.getElementById('aClientCode').oninput = aClientCodeTrigger;
     aUpdateEnds();
+    aUpdateBranchLabel();
 
     document.getElementById('dvDate').onchange   = dvLoad;
-    document.getElementById('dvBranch').onchange = dvLoad;
+    /* When the top branch dropdown changes: reload the day view AND refresh the walk-in form
+       so that the therapy menu, therapists, and the branch label all update automatically. */
+    document.getElementById('dvBranch').onchange = () => {
+        dvLoad();
+        dvFillSrv();
+        aUpdateEnds();
+        aTherRefresh();
+        aTher2Refresh();
+        aGstRefresh();
+        aUpdateBranchLabel();
+    };
     thInit();
 
     document.addEventListener('keydown', e => {
@@ -607,7 +632,7 @@ function aUpdateEnds() {
         (end > closeOf(aLocId()) || start < openOf(aLocId()) ? 'text-rose-700' : 'text-emerald-700');
 }
 function dvFillSrv() {
-    const list = menuFor(document.getElementById('aLoc').value);
+    const list = menuFor(aLocId());
     document.getElementById('aSrv').innerHTML = list.flatMap(s =>
         s.options.map(o => `<option value="${s.id}|${o.duration}|${o.price}">${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`)).join('');
 }
@@ -646,7 +671,16 @@ async function dvLogout() {
     dvClose();
     alert('Logged out.');
 }
-function dvShowAdd() { document.getElementById('dvAdd').classList.toggle('hidden'); }
+function dvShowAdd() {
+    document.getElementById('dvAdd').classList.toggle('hidden');
+    /* Whenever the form is opened, sync it with the currently selected top branch. */
+    dvFillSrv();
+    aUpdateEnds();
+    aTherRefresh();
+    aTher2Refresh();
+    aGstRefresh();
+    aUpdateBranchLabel();
+}
 function dvGridToggle() {
     const wrap = document.getElementById('dvGridWrap');
     const btn  = document.getElementById('dvGridToggle');
@@ -1272,7 +1306,8 @@ function staffBookingReason(code) {
     })[code] || ('unexpected result: ' + code);
 }
 async function dvAddBooking(btn) {
-    const locId = document.getElementById('aLoc').value;
+    const locId = aLocId();
+    if (!locId || locId === 'all') { alert('Please select a specific branch from the top dropdown before adding a booking.'); return; }
     const loc   = LOCATIONS.find(l => l.id === locId);
     const [sid, durStr, priceStr] = document.getElementById('aSrv').value.split('|');
     const srv   = menuFor(locId).find(s => s.id === sid);
@@ -1286,7 +1321,10 @@ async function dvAddBooking(btn) {
     const clientCode = document.getElementById('aClientCode').value.trim() || null;
     const therapistRequested = document.getElementById('aTherapistRequested').checked;
     const source= document.getElementById('aSource').value;
-    const notes = document.getElementById('aNotes').value.trim() || 'None';
+    /* Combine J. Notes and P. Additional Notes into a single notes string (no schema change needed). */
+    const notesRaw  = document.getElementById('aNotes').value.trim();
+    const addlRaw   = document.getElementById('aAdditionalNotes').value.trim();
+    const notes = [notesRaw, addlRaw].filter(Boolean).join(' | ') || 'None';
     const therId  = document.getElementById('aTher').value || null;
     const ther    = (TH.cands || []).find(c => c.id === therId);
     const ther2Id = document.getElementById('aTher2').value || null;
@@ -1349,7 +1387,7 @@ async function dvAddBooking(btn) {
         else newId = ins.data.id;
     }
 
-    btn.disabled = false; btn.innerText = 'Save booking';
+    btn.disabled = false; btn.innerText = '+ Add Booking';
     if (hardError) { alert('Could not save: ' + hardError); return; }
     if (full || !newId) { alert('The ' + CFG.labels.branchWord + ' is fully booked at that time. Pick another slot.'); return; }
 
@@ -1370,6 +1408,7 @@ async function dvAddBooking(btn) {
     document.getElementById('aClientCode').value = '';
     document.getElementById('aTherapistRequested').checked = false;
     document.getElementById('aNotes').value    = '';
+    document.getElementById('aAdditionalNotes').value = '';
     document.getElementById('aAddon').value    = '';
     document.getElementById('aAddonAmt').value = '';
     document.getElementById('aDiscText').value = '';
@@ -1650,7 +1689,7 @@ async function aFillTherapists2() {
     const sel  = document.getElementById('aTher2');
     const note = document.getElementById('aTher2Note');
     if (!sel) return;
-    const locId = document.getElementById('aLoc').value;
+    const locId = aLocId();
     const date  = document.getElementById('aDate').value;
     const start = textToMins(document.getElementById('aTime').value);
     const dur   = Number((document.getElementById('aSrv').value || '').split('|')[1]) || 60;
@@ -1683,7 +1722,7 @@ async function aFillTherapists() {
     const sel  = document.getElementById('aTher');
     const note = document.getElementById('aTherNote');
     if (!sel) return;
-    const locId = document.getElementById('aLoc').value;
+    const locId = aLocId();
     const date  = document.getElementById('aDate').value;
     const start = textToMins(document.getElementById('aTime').value);
     const dur   = Number((document.getElementById('aSrv').value || '').split('|')[1]) || 60;
@@ -2299,7 +2338,7 @@ function aSelectMembership(id, code) {
 async function aLookupMembership(btn) {
     const code    = document.getElementById('aMembershipCode').value.trim();
     const resEl   = document.getElementById('aMembershipResult');
-    const locId   = document.getElementById('aLoc').value;
+    const locId   = aLocId();
     if (!code) { resEl.innerText = 'Enter a code (e.g. M-3 or GC-1).'; return; }
 
     btn.disabled = true; btn.innerText = '…';
