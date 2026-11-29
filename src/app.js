@@ -1891,47 +1891,90 @@ async function dvDurSave(id) {
 /* ============================================================
    15. CHANGE THERAPY / TIME (reschedule_booking)
    ============================================================ */
-function dvRescheduleToggle(id, btn) {
+async function dvRescheduleToggle(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
     const row  = btn.parentElement;
     const card = row.parentElement;
     const open = card.querySelector(':scope > .reschedule-panel');
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
-    const srv = menuFor(b.loc_id);
-    const opts = srv.flatMap(s => s.options.map(o => {
-        // Defensive: ensure o.id is a valid UUID, never render "undefined" as a string value
-        const optId = o.id || null;
-        if (!optId) return '';  // skip options without a UUID
-        return `<option value="${optId}"${b.service_id === s.id && b.duration === o.duration ? ' selected' : ''}>${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`;
-    })).join('');
-
+    // Insert panel with loading placeholder
     row.insertAdjacentHTML('afterend',
         `<div class="reschedule-panel mt-2 p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
             <div class="text-[11px] text-sand-800 font-semibold">Change Therapy / Time — ${esc(b.name)}</div>
             <div class="text-[11px] text-sand-800">Now: <strong>${esc(b.service_name)}</strong> on ${b.date} @ ${minsToText(b.start_min)}</div>
             <div class="grid sm:grid-cols-3 gap-2 text-xs">
-                <select id="rs-srv-${id}" class="p-2 border border-sand-200 rounded-lg sm:col-span-3">${opts}</select>
+                <select id="rs-srv-${id}" class="p-2 border border-sand-200 rounded-lg sm:col-span-3" disabled>
+                    <option>Loading treatments…</option>
+                </select>
                 <input id="rs-date-${id}" type="date" value="${b.date}" class="p-2 border border-sand-200 rounded-lg">
                 <input id="rs-time-${id}" type="time" step="300" value="${pad2(Math.floor(b.start_min/60))}:${pad2(b.start_min%60)}" class="p-2 border border-sand-200 rounded-lg">
                 <button onclick="dvRescheduleSave('${id}', this)" class="py-2 bg-orange-600 text-white rounded-lg font-bold">Save Change</button>
             </div>
         </div>`);
+
+    // Get the branch to find menu_id
+    const branch = branchOf(b.loc_id);
+    if (!branch) {
+        const sel = document.getElementById('rs-srv-' + id);
+        if (sel) {
+            sel.innerHTML = '<option disabled>Branch not found</option>';
+            sel.disabled = true;
+        }
+        return;
+    }
+
+    // Query service_options with the booking's branch menu_id
+    const { data: opts, error } = await sb
+        .from('service_options')
+        .select('id, duration_min, price, services!inner(name, sort_order, active, menu_id, tenant_id)')
+        .eq('services.tenant_id', TENANT)
+        .eq('services.menu_id', branch.menu)
+        .eq('services.active', true)
+        .eq('active', true)
+        .order('services(sort_order)', { ascending: true })
+        .order('services(name)', { ascending: true })
+        .order('duration_min', { ascending: true });
+
+    const sel = document.getElementById('rs-srv-' + id);
+    if (!sel) return;  // panel was closed while loading
+
+    if (error || !Array.isArray(opts) || opts.length === 0) {
+        sel.innerHTML = '<option disabled>No treatments available</option>';
+        sel.disabled = true;
+        return;
+    }
+
+    // Populate dropdown from query results
+    sel.innerHTML = opts.map(opt => {
+        const isSelected = opt.id === b.service_option_id ? 'selected' : '';
+        const optId = opt.id || '';
+        const srvName = opt.services && opt.services.name ? esc(opt.services.name) : 'Unknown';
+        const duration = opt.duration_min || 0;
+        return `<option value="${optId}" ${isSelected}>${srvName} — ${duration}m — ${money(opt.price)}</option>`;
+    }).join('');
+    sel.disabled = false;
 }
 
 async function dvRescheduleSave(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const soId = document.getElementById('rs-srv-' + id).value;  // This is now the service_options.id UUID
+    const soId = document.getElementById('rs-srv-' + id).value;  // service_options.id UUID
     const dateVal = document.getElementById('rs-date-' + id).value;
     const start  = textToMins(document.getElementById('rs-time-' + id).value);
+    
     if (start === null) { alert('Enter a valid start time.'); return; }
-    if (!soId || soId === 'undefined') { alert('Please select a valid therapy option.'); return; }  // defensive: never send "undefined" as UUID
+    
+    // Validate service_option_id is a non-empty UUID string
+    if (!soId || typeof soId !== 'string' || soId.trim() === '' || soId === 'undefined') {
+        alert('Please select a valid therapy option.');
+        return;
+    }
 
     btn.disabled = true; btn.innerText = 'Saving…';
 
     const { data, error } = await sb.rpc('reschedule_booking', {
         p_booking_id: id,
-        p_service_option_id: soId || null,
+        p_service_option_id: soId,
         p_date: dateVal,
         p_start_min: start
     });
