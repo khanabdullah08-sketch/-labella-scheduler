@@ -18,7 +18,7 @@ const V2 = CFG.backend === 'v2';
 const TENANT = CFG.tenant;
 
 /* Optional staff-console features, switched per client in tenant.json ("features"). Anything missing = off. */
-const FEATURES = Object.assign({ addons: false, roomAssign: false, adjustSession: false, memberships: false }, CFG.features || {});
+const FEATURES = Object.assign({ addons: false, roomAssign: false, adjustSession: false }, CFG.features || {});
 const ADDON_MAX = 100000;                    // same limit as the database (bookings.addon_amt)
 const DUR_MIN = 15, DUR_MAX = 240;           // custom session length limits (adjust_session)
 
@@ -62,27 +62,11 @@ async function loadLiveCatalog() {
     try {
         const { data, error } = await sb.rpc('get_catalog', { p_slug: TENANT });
         if (error || !data || !data.menus || typeof data.menus !== 'object') return false;
-        // Update branch hours from live API response
-        if (data.branches && Array.isArray(data.branches)) {
-            for (const branch of data.branches) {
-                const loc = LOCATIONS.find(l => l.id === branch.id);
-                if (loc) {
-                    if (branch.open_min != null) loc.openMin = Number(branch.open_min);
-                    if (branch.close_min != null) loc.closeMin = Number(branch.close_min);
-                }
-            }
-        }
         const live = {};
         for (const [code, list] of Object.entries(data.menus)) {
             live[code] = (Array.isArray(list) ? list : [])
                 .map(s => ({ ...s, options: (Array.isArray(s.options) ? s.options : [])
-                    .map(o => ({
-                        id: o.id || null,  // ensure UUID is preserved; fallback to null if missing
-                        duration: Number(o.duration),
-                        price: Number(o.price)
-                    }))
-                    .filter(o => o.id)   // skip options with no UUID to prevent "undefined" in dropdowns
-                }))
+                    .map(o => ({ duration: Number(o.duration), price: Number(o.price) })) }))
                 .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
         }
         MENU_LIST = { ...CFG.menus, ...live };
@@ -580,16 +564,6 @@ function dvInitPickers() {
     const nm = nowMins();
     document.getElementById('aTime').value = pad2(Math.floor(nm / 60)) + ':' + pad2(nm % 60);
     document.getElementById('aAddonWrap').classList[FEATURES.addons ? 'remove' : 'add']('hidden');
-    // Part 2: hide Membership/GC payment option when memberships feature is off
-    if (!FEATURES.memberships) {
-        document.querySelectorAll('#aPayMethod option[value="membership"]').forEach(o => o.remove());
-        // Hide the entire Memberships & Gift Certificates panel from the staff screen
-        const mbrSec = document.getElementById('mbrSection');
-        if (mbrSec) mbrSec.classList.add('hidden');
-        // Hide the membership redemption row in the walk-in booking form
-        const mbrRow = document.getElementById('aMembershipRow');
-        if (mbrRow) mbrRow.classList.add('hidden');
-    }
 
     document.getElementById('aLoc').onchange  = () => { dvFillSrv(); aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
     document.getElementById('aSrv').onchange  = () => { aUpdateEnds(); aTherRefresh(); aTher2Refresh(); aGstRefresh(); };
@@ -727,86 +701,57 @@ function dvTab(which) {
 }
 
 /* ---- Branch Operating Hours Editor ---- */
-/** Render one row per branch with open/close time pickers.
- *  Supports post-midnight closing times (closeMin >= 1440):
- *  the input shows (closeMin - 1440) and a 'Next day' checkbox is auto-checked. */
+/** Render one row per branch with open/close time pickers. */
 function mpHoursRender() {
     const box = document.getElementById('mpHoursBody');
     if (!box || !MP.canEdit) return;
-    /* Values >= 1440 are wrapped: 1440 -> 00:00, 1470 -> 00:30. */
+    /* Helper: convert total-minutes integer (0–1470) to HH:MM string for <input type="time"> */
     const toHHMM = m => {
         if (m == null) return '';
-        const w = m >= 1440 ? m - 1440 : m;
-        const h = Math.floor(w / 60) % 24, mm = w % 60;
+        const h = Math.floor(m / 60) % 24, mm = m % 60;
         return String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
     };
     box.innerHTML = LOCATIONS.map(loc => {
-        const rawOpen  = loc.openMin  != null ? loc.openMin  : RULES.openMin;
-        const rawClose = loc.closeMin != null ? loc.closeMin : RULES.closeMin;
-        const ov = toHHMM(rawOpen), cv = toHHMM(rawClose);
-        const isMN = rawClose >= 1440;
-        const lid = esc(loc.id);
+        const ov = toHHMM(loc.openMin != null ? loc.openMin : RULES.openMin);
+        const cv = toHHMM(loc.closeMin != null ? loc.closeMin : RULES.closeMin);
         return `<div class="flex flex-wrap items-center gap-3 py-2 border-b border-sand-100 last:border-0">
             <span class="font-semibold text-brand-900 w-40 shrink-0">${esc(loc.name)}</span>
             <label class="flex items-center gap-1">Open
-                <input type="time" id="mpHoOpen_${lid}" value="${ov}" step="1800"
+                <input type="time" id="mpHoOpen_${esc(loc.id)}" value="${ov}" step="1800"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
             <label class="flex items-center gap-1">Close
-                <input type="time" id="mpHoClose_${lid}" value="${cv}" step="1800"
-                       oninput="mpHoursAutoMidnight('${lid}')"
+                <input type="time" id="mpHoClose_${esc(loc.id)}" value="${cv}" step="1800"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
-            <label class="flex items-center gap-1 text-xs font-semibold text-indigo-800"
-                   title="Check when the branch closes after midnight (e.g. 12:00 AM)">
-                <input type="checkbox" id="mpHoMidnight_${lid}" ${isMN ? 'checked' : ''}
-                       class="accent-indigo-700"> Next day (past midnight)
-            </label>
-            <button onclick="mpSaveHours('${lid}', this)"
+            <button onclick="mpSaveHours('${esc(loc.id)}', this)"
                     class="px-3 py-1.5 bg-emerald-700 text-white font-bold rounded-lg text-xs">Save Hours</button>
         </div>`;
     }).join('') || '<div class="text-sand-800">No branches found.</div>';
 }
-/** Auto-check 'Next day' checkbox when user picks a close time <= open time. */
-function mpHoursAutoMidnight(locId) {
-    const ov = document.getElementById('mpHoOpen_'     + locId)?.value;
-    const cv = document.getElementById('mpHoClose_'    + locId)?.value;
-    const cb = document.getElementById('mpHoMidnight_' + locId);
-    if (!ov || !cv || !cb) return;
-    const toM = v => { const [h, m] = v.split(':').map(Number); return h * 60 + m; };
-    if (toM(cv) <= toM(ov)) cb.checked = true;
-}
 
-/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min).
- *  When 'Next day (past midnight)' is checked, 1440 is added so
- *  00:00 saves as 1440 and 00:30 saves as 1470. */
+/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min). */
 async function mpSaveHours(locId, btn) {
     if (!MP.canEdit) return;
     const toMins = v => { if (!v) return null; const [h, m] = v.split(':').map(Number); return h * 60 + m; };
     const openVal  = document.getElementById('mpHoOpen_'  + locId)?.value;
     const closeVal = document.getElementById('mpHoClose_' + locId)?.value;
     const openMin  = toMins(openVal);
-    let   closeMin = toMins(closeVal);
+    const closeMin = toMins(closeVal);
     if (openMin == null || closeMin == null) { alert('Enter both opening and closing times.'); return; }
-    // Apply next-day offset: checkbox checked OR auto-detect (close <= open, small value)
-    const mnCb = document.getElementById('mpHoMidnight_' + locId);
-    if (mnCb ? mnCb.checked : (closeMin <= openMin && closeMin <= 30)) closeMin += 1440;
-    if (closeMin <= openMin) { alert('Closing time must be after opening time (or tick "Next day").'); return; }
+    if (closeMin <= openMin) { alert('Closing time must be after opening time.'); return; }
     btn.disabled = true; btn.innerText = 'Saving…';
     const { data, error } = await sb.rpc('manager_update_branch_hours', {
         p_branch_id: locId, p_open_min: openMin, p_close_min: closeMin
     });
     btn.disabled = false; btn.innerText = 'Save Hours';
     if (error) { alert('Could not save: ' + error.message); return; }
-    // Accept both 'ok' string and { status: 'ok' } object as success
-    const isSuccess = data === 'ok' || (data && typeof data === 'object' && data.status === 'ok');
-    if (!isSuccess) { alert('Could not save: ' + data); return; }
+    if (data && data !== 'ok') { alert('Could not save: ' + data); return; }
     /* Patch the in-memory branch so openOf()/closeOf() reflects the new hours immediately. */
     const loc = LOCATIONS.find(l => l.id === locId);
     if (loc) { loc.openMin = openMin; loc.closeMin = closeMin; }
     alert('Hours saved for ' + (loc ? loc.name : locId) + '.');
     await loadLiveCatalog();     // refresh time slots on booking page
-    dvGrid();                    // update Room View grid with new hours immediately
 }
 
 /** Read menus, treatments and durations (including switched-off ones) straight from the tables. */
@@ -1115,16 +1060,6 @@ async function dvLoad() {
         return;
     }
     DV.rows = (data || []).sort((a, b) => a.start_min - b.start_min);
-    // Part 1: pre-fetch id->name so therapist_id_2 names are always
-    // resolved in dvGrid/dvList (no raw UUID ever shown).
-    if (V2) {
-        const thQ = DV.branch === 'all'
-            ? sb.from('therapists').select('id,name')
-            : sb.from('therapists').select('id,name').eq('loc_id', DV.branch);
-        const { data: thData } = await thQ;
-        BRANCH_THERAPISTS = {};
-        (thData || []).forEach(t => { BRANCH_THERAPISTS[t.id] = t.name; });
-    }
     dvKpi(); dvGrid(); dvList(); thLoad(); expLoad();
 }
 
@@ -1188,15 +1123,13 @@ function dvGrid() {
         /* a booking with no room yet is shown in its own "Unassigned" column (never guessed as Room 1) */
         const inSession = x => isToday && x.start_min <= n && x.end_min > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
-        /* resolve therapist name(s): 'Eva' or 'Eva + Priya'
-           BRANCH_THERAPISTS loaded first in dvLoad(); TH.roster as fallback. */
-        const resolveThName = (tid, fb) =>
-            (tid && BRANCH_THERAPISTS[tid])
-            || (tid && TH.roster.find(r => r.therapist_id === tid)?.name)
-            || fb || '';
+        /* resolve therapist name(s) for a booking: "Eva" or "Eva + Priya" */
         const therNames = b => {
-            const t1 = esc(resolveThName(b.therapist_id, b.therapist_name));
-            const t2 = b.therapist_id_2 ? esc(resolveThName(b.therapist_id_2, '')) : '';
+            const t1 = b.therapist_name ? esc(b.therapist_name) : '';
+            const t2name = b.therapist_id_2
+                ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '')
+                : '';
+            const t2 = t2name ? esc(t2name) : '';
             if (t1 && t2) return t1 + ' + ' + t2;
             return t1 || t2;
         };
@@ -1271,7 +1204,7 @@ function dvList() {
             <div class="text-xs text-sand-800">${esc(b.loc_name)} · ${b.duration} mins · ${money(b.price)}${b.addon_amt ? ' + ' + money(b.addon_amt) + ' add-on' : ''}${b.discount_amt ? ' − ' + money(b.discount_amt) + ' disc' : ''} = <strong>${money(netTotal)}</strong>${gstAmt > 0 ? ` + GST ${money(gstAmt)} = <strong class="text-emerald-800">${money(grandTotal)}</strong>` : ''}${b.notes && b.notes !== 'None' ? ' · ' + esc(b.notes) : ''}</div>
             ${b.addon_text ? `<div class="text-xs text-indigo-800 font-semibold">Add-on: ${esc(b.addon_text)}${b.addon_amt ? ' · ' + money(b.addon_amt) : ''}</div>` : ''}
             ${b.discount_text ? `<div class="text-xs text-rose-700 font-semibold">Discount: ${esc(b.discount_text)} · -${money(b.discount_amt)}</div>` : ''}
-            ${b.therapist_id_2 ? `<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ${esc(BRANCH_THERAPISTS[b.therapist_id_2] || TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)}</div>` : ''}
+            ${b.therapist_id_2 ? `<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ${esc(TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)}</div>` : ''}
             ${b.orig_service_name ? `<div class="text-xs text-amber-800 font-semibold">Changed from: ${esc(b.orig_service_name)} on ${esc(b.orig_date || b.date)} @ ${b.orig_start_min != null ? minsToText(b.orig_start_min) : '—'} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` :
               (b.orig_duration ? `<div class="text-xs text-amber-800 font-semibold">Changed from ${b.orig_duration} min · ${money(b.orig_price)} · by ${esc(b.adjusted_by || 'staff')} at ${b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—'}</div>` : '')}
             <div class="mt-2 flex flex-wrap gap-2 no-print">
@@ -1438,7 +1371,7 @@ function dvCsv() {
             : c === 'net_total'   ? nt
             : c === 'gst_amt'     ? (r.gst_amt || 0)
             : c === 'grand_total' ? gt
-            : c === 'therapist_2' ? (r.therapist_id_2 ? (BRANCH_THERAPISTS[r.therapist_id_2] || TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
+            : c === 'therapist_2' ? (r.therapist_id_2 ? (TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
             : r[c])).join(',');
     }).join('\n');
     const link = document.createElement('a');
@@ -1452,7 +1385,6 @@ function dvCsv() {
    ============================================================ */
 /* TH_MAX comes from the tenant config block at the top of this file. */
 let TH = { date: null, loc: null, roster: [], bookings: [], cands: [] };
-let BRANCH_THERAPISTS = {}; // id->name, pre-fetched in dvLoad() for v2
 let aTherTimer = null;
 
 function thShowAdd() { document.getElementById('thAdd').classList.toggle('hidden'); }
@@ -1512,8 +1444,6 @@ async function thLoad() {
     document.getElementById('tLoc').value = DV.branch;
     thLoadDir();
     thRenderGrid();
-    // Part 1: re-render booking cards + room view now that TH.roster is populated
-    dvList(); dvGrid();
 }
 
 function thStatus(r) {
@@ -1898,7 +1828,7 @@ async function dvRescheduleToggle(id, btn) {
     const open = card.querySelector(':scope > .reschedule-panel');
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
-    // Insert panel with loading placeholder
+    // Insert panel immediately with a loading placeholder while we fetch UUIDs
     row.insertAdjacentHTML('afterend',
         `<div class="reschedule-panel mt-2 p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
             <div class="text-[11px] text-sand-800 font-semibold">Change Therapy / Time — ${esc(b.name)}</div>
@@ -1913,73 +1843,63 @@ async function dvRescheduleToggle(id, btn) {
             </div>
         </div>`);
 
-    // Resolve the menu_id UUID for this branch from the DB (branches.code = b.loc_id)
+    // Resolve the branch's menu_id UUID from branches.code (= b.loc_id)
     const { data: branchRow, error: bErr } = await sb
-        .from('branches')
-        .select('menu_id')
-        .eq('code', b.loc_id)
-        .maybeSingle();
+        .from('branches').select('menu_id').eq('code', b.loc_id).maybeSingle();
 
     const sel = document.getElementById('rs-srv-' + id);
-    if (!sel) return;  // panel was closed while loading
+    if (!sel) return;   // panel was closed while loading
 
     if (bErr || !branchRow || !branchRow.menu_id) {
-        console.error('dvRescheduleToggle: could not resolve menu for branch', b.loc_id, bErr);
         sel.innerHTML = '<option disabled>No treatments available</option>';
-        sel.disabled = true;
         return;
     }
 
-    // Fetch services + options for this menu — mirrors the schema from loadLiveCatalog()
-    // No .eq('active', true) on service_options (that column does not exist in the schema)
-    const { data: svcs, error } = await sb
+    // Fetch services + options for this menu.
+    // service_options columns used: id (UUID), duration_min, price, active — all exist in schema.
+    const { data: svcs, error: sErr } = await sb
         .from('services')
-        .select('id, name, menu_id, service_options(id, duration_min, price)')
+        .select('id, code, name, service_options(id, duration_min, price, active)')
         .eq('menu_id', branchRow.menu_id)
+        .eq('active', true)
         .order('name', { ascending: true });
 
-    if (!sel.isConnected) return;  // panel was closed while the two queries were in flight
+    if (!sel.isConnected) return;   // panel closed during async fetch
 
-    if (error) {
-        console.error('dvRescheduleToggle: failed to load treatments', error);
+    if (sErr || !svcs || !svcs.length) {
         sel.innerHTML = '<option disabled>No treatments available</option>';
-        sel.disabled = true;
         return;
     }
 
-    // Flatten services → sorted options into a single list
-    const flatOpts = (svcs || []).flatMap(svc =>
-        (svc.service_options || [])
-            .sort((a, b) => a.duration_min - b.duration_min)
-            .map(opt => ({ svc, opt }))
+    // Flatten to sorted (service name, duration) pairs and emit <option value="{service_option UUID}">
+    // Pre-select by matching services.code = b.service_id AND duration_min = b.duration
+    const flatOpts = svcs.flatMap(s =>
+        (s.service_options || [])
+            .filter(o => o.active)
+            .sort((a, x) => a.duration_min - x.duration_min)
+            .map(o => ({ s, o }))
     );
 
-    if (flatOpts.length === 0) {
+    if (!flatOpts.length) {
         sel.innerHTML = '<option disabled>No treatments available</option>';
-        sel.disabled = true;
         return;
     }
 
-    sel.innerHTML = flatOpts.map(({ svc, opt }) => {
-        const isSelected = opt.id === b.service_option_id ? 'selected' : '';
-        return `<option value="${opt.id}" ${isSelected}>${esc(svc.name)} — ${opt.duration_min}m — ₹${Number(opt.price).toLocaleString('en-IN')}</option>`;
+    sel.innerHTML = flatOpts.map(({ s, o }) => {
+        const selected = (s.code === b.service_id && o.duration_min === b.duration) ? ' selected' : '';
+        return `<option value="${o.id}"${selected}>${esc(s.name)} — ${o.duration_min}m — ${money(o.price)}</option>`;
     }).join('');
     sel.disabled = false;
 }
 
 async function dvRescheduleSave(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const soId = document.getElementById('rs-srv-' + id).value;  // service_options.id UUID
+    // The select option value is now a service_options.id UUID directly
+    const soId   = document.getElementById('rs-srv-' + id).value;
     const dateVal = document.getElementById('rs-date-' + id).value;
     const start  = textToMins(document.getElementById('rs-time-' + id).value);
-    
     if (start === null) { alert('Enter a valid start time.'); return; }
-    
-    // Validate service_option_id is a non-empty UUID string
-    if (!soId || typeof soId !== 'string' || soId.trim() === '' || soId === 'undefined') {
-        alert('Please select a valid therapy option.');
-        return;
-    }
+    if (!soId || soId === 'Loading treatments…') { alert('Please select a valid therapy option.'); return; }
 
     btn.disabled = true; btn.innerText = 'Saving…';
 
@@ -2014,11 +1934,7 @@ function dvBillingToggle(id, btn) {
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
     const pmLabels = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
-    // Part 2: exclude Membership/GC when flag is off
-    const pmKeys = FEATURES.memberships
-        ? ['pending','cash','upi','upi2','card','membership']
-        : ['pending','cash','upi','upi2','card'];
-    const pmOpts = pmKeys.map(pm =>
+    const pmOpts = ['pending','cash','upi','upi2','card','membership'].map(pm =>
         `<option value="${pm}"${(b.payment_method || 'pending') === pm ? ' selected' : ''}>${pmLabels[pm] || pm}</option>`
     ).join('');
 
@@ -2308,7 +2224,7 @@ async function aLookupClientByCode(code) {
         html += '<div class="text-sand-800 italic">No profile on file for this code.</div>';
     }
 
-    if (FEATURES.memberships && mbrs.length) {
+    if (mbrs.length) {
         html += '<div class="mt-2 font-semibold text-brand-800">Active Memberships / GC:</div>';
         html += mbrs.map(m => {
             const cls = m.kind === 'membership' ? 'bg-indigo-50 border-indigo-200' : 'bg-emerald-50 border-emerald-200';
@@ -2321,7 +2237,7 @@ async function aLookupClientByCode(code) {
     }
     body.innerHTML = html;
 
-    if (mbrList && FEATURES.memberships) {
+    if (mbrList) {
         mbrList.innerHTML = mbrs.length
             ? mbrs.map(m => `<div class="flex flex-wrap items-center justify-between gap-2 py-1 border-b border-sand-100 last:border-0">
                 <span class="font-bold">${esc(m.code)}</span>
