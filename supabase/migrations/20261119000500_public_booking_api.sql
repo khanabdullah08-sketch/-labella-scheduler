@@ -48,7 +48,8 @@ as $$
       select jsonb_object_agg(m.code, coalesce((
         select jsonb_agg(jsonb_build_object('id', s.code, 'cat', s.category, 'name', s.name,
                  'desc', s.description,
-                 'options', coalesce((select jsonb_agg(jsonb_build_object('duration', o.duration_min,
+                 'options', coalesce((select jsonb_agg(jsonb_build_object('id', o.id,
+                                                                         'duration', o.duration_min,
                                                                          'price', o.price)
                                                        order by o.sort, o.duration_min)
                                         from public.service_options o

@@ -76,7 +76,7 @@ async function loadLiveCatalog() {
         for (const [code, list] of Object.entries(data.menus)) {
             live[code] = (Array.isArray(list) ? list : [])
                 .map(s => ({ ...s, options: (Array.isArray(s.options) ? s.options : [])
-                    .map(o => ({ duration: Number(o.duration), price: Number(o.price) })) }))
+                    .map(o => ({ id: o.id, duration: Number(o.duration), price: Number(o.price) })) }))
                 .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
         }
         MENU_LIST = { ...CFG.menus, ...live };
@@ -1894,7 +1894,7 @@ function dvRescheduleToggle(id, btn) {
 
     const srv = menuFor(b.loc_id);
     const opts = srv.flatMap(s => s.options.map(o =>
-        `<option value="${s.id}|${o.duration}|${o.price}"${b.service_id === s.id && b.duration === o.duration ? ' selected' : ''}>${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`
+        `<option value="${o.id}"${b.service_id === s.id && b.duration === o.duration ? ' selected' : ''}>${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`
     )).join('');
 
     row.insertAdjacentHTML('afterend',
@@ -1912,26 +1912,12 @@ function dvRescheduleToggle(id, btn) {
 
 async function dvRescheduleSave(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const srvVal = document.getElementById('rs-srv-' + id).value;
-    const [sid, durStr] = srvVal.split('|');
-    const dur = Number(durStr);
+    const soId = document.getElementById('rs-srv-' + id).value;  // This is now the service_options.id UUID
     const dateVal = document.getElementById('rs-date-' + id).value;
     const start  = textToMins(document.getElementById('rs-time-' + id).value);
     if (start === null) { alert('Enter a valid start time.'); return; }
 
     btn.disabled = true; btn.innerText = 'Saving…';
-    let soId = null;
-    if (V2 && sid && dur) {
-        const { data: soData } = await sb.from('service_options')
-            .select('id').eq('service_id', sid).eq('duration_min', dur).eq('active', true).limit(1);
-        if (soData && soData.length) soId = soData[0].id;
-    }
-
-    const sameService = b.service_id === sid && b.duration === dur;
-    if (sameService && b.date === dateVal && b.start_min === start) {
-        btn.disabled = false; btn.innerText = 'Save Change';
-        alert('Nothing changed.'); return;
-    }
 
     const { data, error } = await sb.rpc('reschedule_booking', {
         p_booking_id: id,
