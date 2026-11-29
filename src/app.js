@@ -701,45 +701,72 @@ function dvTab(which) {
 }
 
 /* ---- Branch Operating Hours Editor ---- */
-/** Render one row per branch with open/close time pickers. */
+/** Render one row per branch with open/close time pickers.
+ *  Supports post-midnight closing times (closeMin >= 1440).
+ *  When closeMin >= 1440 the time input shows (closeMin - 1440) and
+ *  the "Next day" checkbox is auto-checked. Works for both legacy and v2 backends. */
 function mpHoursRender() {
     const box = document.getElementById('mpHoursBody');
     if (!box || !MP.canEdit) return;
-    /* Helper: convert total-minutes integer (0–1470) to HH:MM string for <input type="time"> */
+    /* Helper: values >= 1440 are wrapped: 1440 -> 00:00, 1470 -> 00:30. */
     const toHHMM = m => {
         if (m == null) return '';
-        const h = Math.floor(m / 60) % 24, mm = m % 60;
+        const w = m >= 1440 ? m - 1440 : m;
+        const h = Math.floor(w / 60) % 24, mm = w % 60;
         return String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
     };
     box.innerHTML = LOCATIONS.map(loc => {
-        const ov = toHHMM(loc.openMin != null ? loc.openMin : RULES.openMin);
-        const cv = toHHMM(loc.closeMin != null ? loc.closeMin : RULES.closeMin);
+        const rawOpen  = loc.openMin  != null ? loc.openMin  : RULES.openMin;
+        const rawClose = loc.closeMin != null ? loc.closeMin : RULES.closeMin;
+        const ov = toHHMM(rawOpen), cv = toHHMM(rawClose);
+        const isMN = rawClose >= 1440;
+        const lid = esc(loc.id);
         return `<div class="flex flex-wrap items-center gap-3 py-2 border-b border-sand-100 last:border-0">
             <span class="font-semibold text-brand-900 w-40 shrink-0">${esc(loc.name)}</span>
             <label class="flex items-center gap-1">Open
-                <input type="time" id="mpHoOpen_${esc(loc.id)}" value="${ov}" step="1800"
+                <input type="time" id="mpHoOpen_${lid}" value="${ov}" step="1800"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
             <label class="flex items-center gap-1">Close
-                <input type="time" id="mpHoClose_${esc(loc.id)}" value="${cv}" step="1800"
+                <input type="time" id="mpHoClose_${lid}" value="${cv}" step="1800"
+                       oninput="mpHoursAutoMidnight('${lid}')"
                        class="p-1.5 border border-sand-200 rounded-lg text-xs">
             </label>
-            <button onclick="mpSaveHours('${esc(loc.id)}', this)"
+            <label class="flex items-center gap-1 text-xs font-semibold text-indigo-800"
+                   title="Check when the branch closes after midnight (e.g. 12:00 AM)">
+                <input type="checkbox" id="mpHoMidnight_${lid}" ${isMN ? 'checked' : ''}
+                       class="accent-indigo-700"> Next day (past midnight)
+            </label>
+            <button onclick="mpSaveHours('${lid}', this)"
                     class="px-3 py-1.5 bg-emerald-700 text-white font-bold rounded-lg text-xs">Save Hours</button>
         </div>`;
     }).join('') || '<div class="text-sand-800">No branches found.</div>';
 }
+/** Auto-check the "Next day" checkbox when close <= open (e.g. user picks 00:00 or 00:30). */
+function mpHoursAutoMidnight(locId) {
+    const ov = document.getElementById('mpHoOpen_'      + locId)?.value;
+    const cv = document.getElementById('mpHoClose_'     + locId)?.value;
+    const cb = document.getElementById('mpHoMidnight_'  + locId);
+    if (!ov || !cv || !cb) return;
+    const toM = v => { const [h, m] = v.split(':').map(Number); return h * 60 + m; };
+    if (toM(cv) <= toM(ov)) cb.checked = true;
+}
 
-/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min). */
+/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min).
+ *  When "Next day (past midnight)" is checked, 1440 is added so
+ *  00:00 saves as 1440 and 00:30 saves as 1470. */
 async function mpSaveHours(locId, btn) {
     if (!MP.canEdit) return;
     const toMins = v => { if (!v) return null; const [h, m] = v.split(':').map(Number); return h * 60 + m; };
     const openVal  = document.getElementById('mpHoOpen_'  + locId)?.value;
     const closeVal = document.getElementById('mpHoClose_' + locId)?.value;
     const openMin  = toMins(openVal);
-    const closeMin = toMins(closeVal);
+    let   closeMin = toMins(closeVal);
     if (openMin == null || closeMin == null) { alert('Enter both opening and closing times.'); return; }
-    if (closeMin <= openMin) { alert('Closing time must be after opening time.'); return; }
+    // Apply next-day offset: checkbox checked OR auto-detect (close <= open with a small AM value)
+    const mnCb = document.getElementById('mpHoMidnight_' + locId);
+    if (mnCb ? mnCb.checked : (closeMin <= openMin && closeMin <= 30)) closeMin += 1440;
+    if (closeMin <= openMin) { alert('Closing time must be after opening time (or tick "Next day (past midnight)").'); return; }
     btn.disabled = true; btn.innerText = 'Saving…';
     const { data, error } = await sb.rpc('manager_update_branch_hours', {
         p_branch_id: locId, p_open_min: openMin, p_close_min: closeMin
