@@ -76,7 +76,13 @@ async function loadLiveCatalog() {
         for (const [code, list] of Object.entries(data.menus)) {
             live[code] = (Array.isArray(list) ? list : [])
                 .map(s => ({ ...s, options: (Array.isArray(s.options) ? s.options : [])
-                    .map(o => ({ id: o.id, duration: Number(o.duration), price: Number(o.price) })) }))
+                    .map(o => ({
+                        id: o.id || null,  // ensure UUID is preserved; fallback to null if missing
+                        duration: Number(o.duration),
+                        price: Number(o.price)
+                    }))
+                    .filter(o => o.id)   // skip options with no UUID to prevent "undefined" in dropdowns
+                }))
                 .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
         }
         MENU_LIST = { ...CFG.menus, ...live };
@@ -1893,9 +1899,12 @@ function dvRescheduleToggle(id, btn) {
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
     const srv = menuFor(b.loc_id);
-    const opts = srv.flatMap(s => s.options.map(o =>
-        `<option value="${o.id}"${b.service_id === s.id && b.duration === o.duration ? ' selected' : ''}>${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`
-    )).join('');
+    const opts = srv.flatMap(s => s.options.map(o => {
+        // Defensive: ensure o.id is a valid UUID, never render "undefined" as a string value
+        const optId = o.id || null;
+        if (!optId) return '';  // skip options without a UUID
+        return `<option value="${optId}"${b.service_id === s.id && b.duration === o.duration ? ' selected' : ''}>${esc(s.name)} — ${o.duration}m — ${money(o.price)}</option>`;
+    })).join('');
 
     row.insertAdjacentHTML('afterend',
         `<div class="reschedule-panel mt-2 p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
@@ -1916,6 +1925,7 @@ async function dvRescheduleSave(id, btn) {
     const dateVal = document.getElementById('rs-date-' + id).value;
     const start  = textToMins(document.getElementById('rs-time-' + id).value);
     if (start === null) { alert('Enter a valid start time.'); return; }
+    if (!soId || soId === 'undefined') { alert('Please select a valid therapy option.'); return; }  // defensive: never send "undefined" as UUID
 
     btn.disabled = true; btn.innerText = 'Saving…';
 
