@@ -1,0 +1,167 @@
+# Wellness Platform Handoff
+
+## 1. THE GOAL
+
+Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytics platform for:
+- **Thalasso Luxe** (4 branches across South Delhi — Vasant Vihar, Defence Colony, Greater Kailash, MG Road Sultanpur; GST-inclusive pricing, 0% digital GST)
+- **LaBella Luxury Spas** (2 branches — Defence Colony, Connaught Place; 5% GST added on non-cash payments only)
+
+**Core Capability:** Guests select sanctuary/branch → therapy → date/time → therapist → payment (card or cash), while owners see real-time room occupancy, therapist roster, and revenue analytics with GST compliance (Thalasso: 0%, LaBella: 5% on card/digital only).
+
+---
+
+## 2. WHERE THINGS CURRENTLY STAND
+
+**Live on `main` (deployed):**
+- ✅ **Booking form layout A–P** (fields ordered: branch, therapy, date, time, duration, name, phone, therapist selection, addons, notes, payment mode, final price with GST)
+- ✅ **Single top branch selector** (no duplicate branch selector in form)
+- ✅ **Zero room buffer** (`bufferMins: 0` for both tenants; sessions can run back-to-back)
+- ✅ **2nd therapist name resolution** (both Thalasso legacy + LaBella v2 backends resolve therapist names, avoid "ID-only" display)
+- ✅ **Left-side Unassigned Room View** (Real-time room status with duration, PENDING badge for awaiting-payment bookings, 1-click room assign & booking jump)
+- ✅ **Pending-payment revenue gate** (bookings held until payment captured; "PENDING" badge prevents double-assign)
+- ✅ **2-part split payments** (`[[SP:mode1:amt1:mode2:amt2]]` encoded in `notes`; e.g., `[[SP:card:3500:cash:1500]]` = ₹3500 card + ₹1500 cash)
+- ✅ **LaBella 5% GST on non-cash portions only** (`computeGstAmt()` applies GST only to card/digital/cheque, not cash)
+- ✅ **Persistent roster with editable arrival times** (therapist list shows current arrival, staff can update expected arrival for next slot)
+- ✅ **Smart auto-assign by fewest completions + earliest arrival** (system prioritizes therapist with fewest sessions completed today, then by earliest expected arrival time)
+
+**Tech Stack:**
+- Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
+- Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
+- Build: `TENANT=<slug> node scripts/build.mjs` (tenant-aware bundling, injects config at build time)
+
+---
+
+## 3. ACTIVE FILES
+
+| File | Purpose |
+|------|---------|
+| `src/app.js` | Main state engine: booking workflow, RPCs, Room View, Roster, billing, split payment parsing (`[[SP:...]]`), GST |
+| `src/index.template.html` | Shared HTML template; build script injects CSS, config, Supabase SDK |
+| `tenants/thalasso/tenant.json` | Thalasso config: 4 branches, `GST_PCT: 0`, `bufferMins: 0`, legacy backend |
+| `tenants/thalasso/catalog.json` | Thalasso service menu (therapies, durations, prices) |
+| `tenants/labella/tenant.json` | LaBella config: 2 branches, `GST_PCT: 5`, `bufferMins: 0`, v2 backend |
+| `tenants/labella/catalog.json` | LaBella service menu (treatments, durations, prices) |
+| `scripts/build.mjs` | Multi-tenant bundler; injects config into `dist/` |
+| `supabase/migrations/` | Database schemas (legacy & v2) |
+
+**Build Commands:**
+```bash
+TENANT=thalasso node scripts/build.mjs  # Builds Thalasso dist/
+TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
+```
+
+---
+
+## 4. CHANGES MADE
+
+**Latest 4 commits:**
+
+1. **`7ad3e38` (HEAD → main)**  
+   `feat: 7 upgrades - therapist name, room view UX, pending revenue, split payments, LaBella GST, editable arrival, smart auto-assign`
+   - Therapist 2nd name fallback, Room View redesign, Pending-payment revenue gate
+   - Split payment support: `[[SP:card:3500:cash:1500]]` in `notes`
+   - LaBella 5% GST on card/digital/cheque only: `computeGstAmt()` logic
+   - Persistent therapist roster with editable arrival times
+   - Smart auto-assign: fewest completions → earliest arrival
+
+2. **`88fa440`**  
+   `feat: booking form layout - remove duplicate branch select, A-P field order, additional notes`
+   - Removed duplicate branch selector, fields reordered A–P
+
+3. **`5f15b7f`**  
+   `fix: past-midnight branch hours for both legacy and v2 tenants`
+   - Fixed edge case for branches with hours spanning midnight
+
+4. **`7a0f42a`**  
+   `fix: restore 7b9c310 baseline; fix dvRescheduleToggle+dvRescheduleSave only`
+   - Restored baseline, fixed rescheduling controls
+
+**Key Implementation Details:**
+
+- **Split Payments:** Encoded as `[[SP:mode1:amt1:mode2:amt2]]` in `notes`. Example: ₹5000 total, split ₹3500 card + ₹1500 cash → `[[SP:card:3500:cash:1500]]`
+
+- **GST Computation (`computeGstAmt()`):**
+  - Thalasso: 0% → no GST
+  - LaBella: 5% applied to card/digital/cheque only, NOT cash
+  - If `mode ≠ 'cash'` then `gst = subtotal × 0.05`, else `gst = 0`
+
+- **Room View + Roster:**
+  - Left sidebar shows rooms with occupancy, duration, PENDING badge
+  - Roster below shows therapists, completed sessions today, editable arrival time
+  - 1-click assign: pick room → auto-select best therapist → book
+
+- **Smart Auto-Assign:**
+  - Sort by: (1) fewest completions today, (2) earliest expected arrival
+
+---
+
+## 5. WHAT FAILED AND WHY (STRICT GUARDRAILS)
+
+**Testing & Validation Rules:**
+
+```bash
+❌ NEVER:
+  npm test, vitest, jest
+  touch node_modules/ or test/
+  grep or find across workspace
+
+✅ ONLY USE:
+  node --check src/app.js              # Syntax validation
+  TENANT=<name> node scripts/build.mjs # Build & runtime check
+  git --no-pager <cmd>                 # Git with --no-pager
+```
+
+**Why?**
+- PGlite in `node_modules/` freezes on this 8GB Mac
+- `grep`/`find` cause token bloat
+- `node --check` + `build.mjs` execution catches JS errors, missing imports, config mismatches
+
+**Cline Task Discipline:**
+- 1–2 features per `+` New Task (avoid Anthropic rate-limit retries)
+- Always gather full context before implementing
+- Always validate: run `node --check` after JS edits, full build for multi-tenant impact
+
+**Schema & Backward Compatibility:**
+- NO schema alterations without explicit approval
+- Encode new data as backward-compatible fields (e.g., split payments in `notes`)
+
+---
+
+## 6. WHAT'S NEXT
+
+### Module A: Weekly & Monthly Performance Dashboard
+
+**Deliverables:**
+- Branch-by-branch revenue breakdown (gross, discounts, net)
+- Payment mode split (cash vs card)
+- Peak hours heatmap
+- Room occupancy %
+- Requested Therapist Leaderboard
+- Weekly + Monthly views with date picker
+- CSV export
+
+### Module B: Owner Major Expenses & CA-Ready 5% GST Accounting
+
+**Deliverables:**
+- Fixed expense ledger (category, amount, date, proof)
+- Automated GST: 2.5% CGST + 2.5% SGST = 5%
+- Payment-mode accounting: separate rows, GST only on card
+- CA CSV export (Tally/QuickBooks format)
+- Monthly reconciliation summary
+- Expense categorization (rent, staff, supplies, marketing, utilities)
+
+**Tech Approach:**
+- New table: `expenses` (branch_id, category, amount, proof_url, notes, created_at)
+- Extend `booking_payments` or create `payment_audit` RPC
+- New RPC: `get_monthly_gst_report(p_branch, p_year, p_month)`
+- New page: "Accounting" tab with ledger UI + CSV download
+
+---
+
+## Document Metadata
+
+- **Generated:** 2026-12-01
+- **Branch:** `main` (deployed)
+- **Commit:** `7ad3e38`
+- **Status:** Live production, v7 feature set
+- **Next Review:** After Module A deployment
