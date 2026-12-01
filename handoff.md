@@ -45,6 +45,10 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **Upgrade balance tracking:** `applyUpgradeBalanceMeta(booking, newGrossPrice)` in `utils.js` (pure) is used by BOTH `dvDurSave()` and `dvRescheduleSave()` (the latter re-reads the new price from `bookings` after `reschedule_booking`). If already-paid > 0 and new net > paid: notes = clean notes (old `[[SP]]` stripped) + `[[PAID:amt:mode]]`, `payment_method='pending'`, alert `Updated! ₹X already paid — ₹Y Pending payment.`
 
+**`bookings_check` violation (needs a DB migration — NOT yet applied to live):** the live error `violates check constraint "bookings_check"` is the auto-named unnamed check from migration 0003, `check (end_min > start_min and end_min <= 1440)`. Migration 20261127000100 tried to relax it to 1470 but dropped the wrong names (`bookings_end_min_check`/`bookings_end_min`), so the ≤1440 limit is still live and rejects any session ending after 12:00 AM (Change Duration / Change Therapy-Time, or hours set past midnight). It is unrelated to payment_method/paid columns (payment-only updates satisfy every constraint). **Fix:** run `supabase/migrations/20261201000100_fix_bookings_check_midnight.sql` in the Supabase SQL editor of each affected database (safe/idempotent). Verify first with `select conname, pg_get_constraintdef(oid) from pg_constraint where conrelid='public.bookings'::regclass and contype='c';`. Until applied, the app shows an explanatory message (`bookingDbErrorText()` in utils.js) instead of the raw SQL error. `verify-today.mjs` mirrors the bookings constraints (`validateBooking()`, modes `pre`/`post` migration).
+
+**Stacking:** Day View Console bar is `sticky top-0 z-30`; `#dvGridWrap` is an isolated context (`position:relative; z-index:1; isolation:isolate`); Room View sticky header z-5, blocks z-2, room picker z-9999 on `document.body`.
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
@@ -148,7 +152,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  # FAST VERIFICATION (standard, run after every change; 116 checks, both tenants, no network):
+  # FAST VERIFICATION (standard, run after every change; 126 checks, both tenants, no network):
   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check

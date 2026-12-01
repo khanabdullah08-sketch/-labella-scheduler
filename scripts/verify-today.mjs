@@ -77,6 +77,26 @@ for (const t of TENANTS) {
 if (saved.u === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = saved.u;
 if (saved.k === undefined) delete process.env.SUPABASE_ANON_KEY; else process.env.SUPABASE_ANON_KEY = saved.k;
 
+/* ------------------------------------------------------------------ mirror of public.bookings CHECK constraints
+   Source: supabase/migrations (0003 bookings, 20261124000100, 20261125000100, 20261126/27 refinements, and
+   20261201000100_fix_bookings_check_midnight.sql). mode 'pre'  = live DB BEFORE the midnight fix: the unnamed 0003 check
+   "bookings_check" (end_min > start_min AND end_min <= 1440) is still enforced. mode 'post' = after the fix migration. */
+function validateBooking(r, mode = 'post') {
+  const bad = n => `new row for relation "bookings" violates check constraint "${n}"`;
+  if (mode === 'pre') { if (!(r.end_min > r.start_min && r.end_min <= 1440)) return bad('bookings_check'); }
+  else if (!(r.end_min > r.start_min && r.end_min <= 1470)) return bad('bookings_end_after_start');
+  if (!(r.kind !== 'hold' || (r.token && r.expires_at))) return bad('bookings_check1');
+  if (!(r.end_min > 0 && r.end_min <= 1470)) return bad('bookings_end_min_check');
+  if (!(r.duration > 0)) return bad('bookings_duration_check');
+  if (!(r.price >= 0)) return bad('bookings_price_check');
+  if (!(r.start_min >= 0 && r.start_min <= 1439)) return bad('bookings_start_min_check');
+  if (!['pending', 'cash', 'card', 'upi', 'upi2', 'membership'].includes(r.payment_method)) return bad('bookings_payment_method_check');
+  if (!((r.discount_amt || 0) >= 0 && (r.discount_amt || 0) <= (r.price || 0) + (r.addon_amt || 0))) return bad('bookings_discount_max');
+  if (!((r.addon_amt || 0) === 0 || r.addon_text)) return bad('bookings_addon_described');
+  if (!(!r.therapist_id_2 || !r.therapist_id || r.therapist_id_2 !== r.therapist_id)) return bad('bookings_th2_not_same');
+  return null;
+}
+
 /* ------------------------------------------------------------------ fake DOM + mocked Supabase */
 function makeEl(id) {
   const cls = new Set();
@@ -101,11 +121,31 @@ function makeSandbox(tenant) {
   const dir = builds[tenant].out;
   const dom = { map: new Map(), cells: new Map(), created: [] };
   const getEl = id => { if (!dom.map.has(id)) dom.map.set(id, makeEl(id)); return dom.map.get(id); };
-  const mock = { calls: [], handler: () => ({ data: [], error: null }), rpc: () => ({ data: 'ok', error: null }) };
+  const mock = { calls: [], handler: () => ({ data: [], error: null }), rpc: () => ({ data: 'ok', error: null }),
+                 rows: {}, constraints: 'post', rescheduleTo: null };
+  /* Row-level model of public.bookings for seeded rows: UPDATEs and the adjust/reschedule RPCs are validated against the
+     mirrored CHECK constraints and rejected exactly like Postgres would. */
+  const dbRpc = (name, a) => {
+    const row = mock.rows[a.p_booking_id]; if (!row) return undefined;
+    let merged;
+    if (name === 'adjust_session') merged = { ...row, duration: a.p_duration, end_min: row.start_min + a.p_duration, price: a.p_price };
+    else if (name === 'reschedule_booking' && mock.rescheduleTo) merged = { ...row, start_min: a.p_start_min, duration: mock.rescheduleTo.duration, end_min: a.p_start_min + mock.rescheduleTo.duration, price: mock.rescheduleTo.price };
+    else return undefined;
+    const v = validateBooking(merged, mock.constraints);
+    if (v) return { data: null, error: { message: v } };
+    Object.assign(row, merged); return { data: 'ok', error: null };
+  };
 
   const builder = table => {
     const ops = [];
-    const settle = () => Promise.resolve(mock.handler(table, ops));
+    const settle = () => {
+      const upd = ops.find(o => o[0] === 'update');
+      if (table === 'bookings' && upd) {
+        const eq = ops.find(o => o[0] === 'eq' && o[1] === 'id'); const row = eq && mock.rows[eq[2]];
+        if (row) { const v = validateBooking({ ...row, ...upd[1] }, mock.constraints); if (v) return Promise.resolve({ data: null, error: { message: v } }); Object.assign(row, upd[1]); }
+      }
+      return Promise.resolve(mock.handler(table, ops));
+    };
     const b = new Proxy({}, {
       get(_, k) {
         if (k === 'then') { const p = settle(); return p.then.bind(p); }
@@ -117,7 +157,7 @@ function makeSandbox(tenant) {
   };
   const sb = {
     from: builder,
-    rpc: (name, args) => { mock.calls.push({ rpc: name, args }); return Promise.resolve(mock.rpc(name, args)); },
+    rpc: (name, args) => { mock.calls.push({ rpc: name, args }); const r = dbRpc(name, args || {}); return Promise.resolve(r !== undefined ? r : mock.rpc(name, args)); },
     auth: { getSession: async () => ({ data: { session: {} } }), getUser: async () => ({ data: { user: { email: 'verify@test' } } }), signOut: async () => ({}) },
     channel() { const c = { on() { return c; }, subscribe() { return c; } }; return c; }
   };
@@ -146,7 +186,7 @@ function makeSandbox(tenant) {
   /* tests temporarily stub some app functions; snapshot originals so reset() can restore them between areas */
   run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking"].forEach(n=>{__orig[n]=globalThis[n]})');
   const setVals = o => Object.entries(o).forEach(([k, v]) => { getEl(k).value = v; });
-  const reset = () => { run('for(const n in __orig){globalThis[n]=__orig[n]}'); dom.map.clear(); dom.cells.clear(); dom.created.length = 0; mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0; mock.handler = () => ({ data: [], error: null }); mock.rpc = () => ({ data: 'ok', error: null }); run('DV.rows=[];DV.date=null;DV.branch="all";TH.roster=[];TH.bookings=[];TH.cands=[];'); };
+  const reset = () => { run('for(const n in __orig){globalThis[n]=__orig[n]}'); dom.map.clear(); dom.cells.clear(); dom.created.length = 0; mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0; mock.handler = () => ({ data: [], error: null }); mock.rpc = () => ({ data: 'ok', error: null }); mock.rows = {}; mock.constraints = 'post'; mock.rescheduleTo = null; run('DV.rows=[];DV.date=null;DV.branch="all";TH.roster=[];TH.bookings=[];TH.cands=[];'); };
   return { ctx, run, getEl, dom, mock, dialogs, setVals, reset, cfg: ctx.APP_CONFIG };
 }
 
@@ -337,6 +377,16 @@ async function area3(t, S) {
     run('dvUnassignedClick')('U1', makeEl('x'), e); run('dvUnassignedDblClick')('U1', e); await sleep(330);
     assert.deepEqual([...S.ctx.__ev], ['jump:U1'], 'double click: ' + JSON.stringify(S.ctx.__ev));
   }, defLine('dvUnassignedDblClick'));
+  await check('stacking: Room View is an isolated context (z-index 1); header bar z-30; sticky header z-5 + blocks z-2 stay below; picker z-9999', () => {
+    const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+    assert.match(page, /<div id="dvGridWrap" style="[^"]*position:relative;[^"]*z-index:1;[^"]*">/, '#dvGridWrap lacks position:relative; z-index:1 (no isolated stacking context)');
+    assert.match(page, /sticky top-0 z-30 [^"]*">\s*<strong[^>]*>Day View Console/, 'Day View Console bar must be sticky with z-30');
+    assert.match(g, /position:sticky;top:0;z-index:5;/, 'Room View column header must be z-index:5');
+    const zs = [...g.matchAll(/z-index:(\d+)/g)].map(m => +m[1]);
+    assert.ok(Math.max(...zs.filter(z => z !== 10)) <= 5, 'grid z-indexes exceed 5: ' + zs.join(',')); // 10 = NOW line, inside the isolated wrap
+    assert.ok(Math.max(...zs) < 30, 'a grid layer (' + Math.max(...zs) + ') could paint above the z-30 header bar');
+    assert.match(fs.readFileSync(path.join(JS_DIR, 'room-view.js'), 'utf8'), /position:fixed;z-index:9999/, 'picker must stay z-index 9999');
+  }, defLine('dvGrid'));
   await check('dvOpenRoomPicker mounts ONE floating popover (position:fixed, z-index 9999) on document.body; grid layout untouched', () => {
     run('dvOpenRoomPicker=__orig.dvOpenRoomPicker; dvJumpToBooking=__orig.dvJumpToBooking');   // undo stubs from the click-timer test
     const docH = S.ctx.document; const handlers = {};
@@ -570,6 +620,45 @@ async function area6(t, S) {
     const cases = [bk({ id: 'N1', loc_id: b0, price: 2500, payment_method: 'cash' }), bk({ id: 'N2', loc_id: b0, price: 2500, payment_method: 'pending' })];
     for (const [i, b] of cases.entries()) { const r = run(`applyUpgradeBalanceMeta(${JSON.stringify(b)}, ${i === 0 ? 2000 : 3500})`); assert.equal(r.isUpgrade, false, `case ${i}`); assert.equal(r.payment_method, b.payment_method); }
   }, defLine('applyUpgradeBalanceMeta'));
+  /* ---- bookings_check (end_min bounds) — see supabase/migrations/20261201000100_fix_bookings_check_midnight.sql ---- */
+  const seed = b => { const r = { ...b, kind: 'booking' }; S.mock.rows[r.id] = r; return r; };
+  await check('constraint mirror: pre-fix "bookings_check" rejects end 00:30 (1470); post-fix accepts; paid→pending update passes every mirrored check', () => {
+    const late = bk({ id: 'M0', loc_id: b0, start_min: 1380, duration: 90, price: 2500, payment_method: 'cash' });
+    assert.match(validateBooking(late, 'pre') || '', /violates check constraint "bookings_check"/);
+    assert.equal(validateBooking(late, 'post'), null);
+    const day = bk({ id: 'M1', loc_id: b0, start_min: 700, duration: 90, price: 3500, payment_method: 'pending', notes: 'None [[PAID:2500:cash]]' });
+    assert.equal(validateBooking(day, 'pre'), null, 'the paid→pending update itself must never violate a constraint');
+    assert.match(validateBooking({ ...day, payment_method: 'unpaid' }, 'post') || '', /bookings_payment_method_check/);
+  }, 'scripts/verify-today.mjs validateBooking()');
+  await check('migration 20261201000100 drops "bookings_check" and re-adds a bound of 1470', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261201000100_fix_bookings_check_midnight.sql'), 'utf8');
+    assert.match(sql, /drop constraint if exists bookings_check;/); assert.match(sql, /end_min > start_min and end_min <= 1470/);
+    assert.ok(!/drop constraint[^;]*bookings_check1/.test(sql), 'must not drop bookings_check1 (hold token rule)');
+  }, 'supabase/migrations/20261201000100_fix_bookings_check_midnight.sql');
+  await check('upgrade of a paid booking across midnight (23:00, 60→90 min, ends 00:30) saves via BOTH Change Duration and Change Therapy/Time when migration is applied', async () => {
+    for (const fn of ['dur', 'rs']) {
+      S.reset(); const b = seed(bk({ id: 'MD', loc_id: b0, start_min: 1380, duration: 60, price: 2500, payment_method: 'cash' }));
+      run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`); S.mock.constraints = 'post'; S.mock.rescheduleTo = { duration: 90, price: 3500 };
+      S.mock.handler = () => ({ data: [{ price: S.mock.rows.MD.price }], error: null });
+      if (fn === 'dur') { S.setVals({ 'dd-MD': '90', 'dp-MD': '3500' }); await run('dvDurSave')('MD'); }
+      else { S.setVals({ 'rs-srv-MD': 'o', 'rs-date-MD': ymd(new Date()), 'rs-time-MD': '23:00' }); await run('dvRescheduleSave')('MD', makeEl('b')); }
+      assert.ok(!S.dialogs.alerts.some(a => /Could not|violates/.test(a)), fn + ': ' + JSON.stringify(S.dialogs.alerts));
+      const row = S.mock.rows.MD; assert.equal(row.payment_method, 'pending', fn + ': payment_method'); assert.match(row.notes, /\[\[PAID:2500:cash\]\]/, fn + ': notes');
+      assert.ok(S.dialogs.alerts.includes(`Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`), fn + ': message ' + JSON.stringify(S.dialogs.alerts));
+    }
+  }, defLine('dvDurSave'));
+  await check('if the migration is NOT applied (old bookings_check ≤ 1440): clear explanation shown, no raw SQL error, no half-written payment state', async () => {
+    for (const fn of ['dur', 'rs']) {
+      S.reset(); const b = seed(bk({ id: 'MP', loc_id: b0, start_min: 1380, duration: 60, price: 2500, payment_method: 'cash' }));
+      run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`); S.mock.constraints = 'pre'; S.mock.rescheduleTo = { duration: 90, price: 3500 };
+      if (fn === 'dur') { S.setVals({ 'dd-MP': '90', 'dp-MP': '3500' }); await run('dvDurSave')('MP'); }
+      else { S.setVals({ 'rs-srv-MP': 'o', 'rs-date-MP': ymd(new Date()), 'rs-time-MP': '23:00' }); await run('dvRescheduleSave')('MP', makeEl('b')); }
+      const a = S.dialogs.alerts.join(' | ');
+      assert.ok(/20261201000100_fix_bookings_check_midnight/.test(a) && /midnight/.test(a), fn + ': no explanation: ' + a);
+      assert.ok(!/violates check constraint/.test(a), fn + ': raw SQL error leaked: ' + a);
+      assert.equal(S.mock.rows.MP.payment_method, 'cash', fn + ': payment_method must be untouched'); assert.ok(!/PAID/.test(S.mock.rows.MP.notes || ''), fn + ': notes must be untouched');
+    }
+  }, defLine('bookingDbErrorText'));
 }
 
 /* ================================================================== AREA 7 — split payments + GST */

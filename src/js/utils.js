@@ -101,6 +101,14 @@ function therapistNameById(id) {
     return TH.therapistMap[id] || 'Unknown Therapist';
 }
 const PAID_MODES = ['cash', 'upi', 'upi2', 'card', 'membership'];
+/** Postgres check-constraint failures on bookings (e.g. bookings_check) come back as raw text; explain them. */
+function bookingDbErrorText(error) {
+    const m = String((error && error.message) || error || '');
+    if (/bookings_check\b/.test(m))
+        return 'this change would make the session end after midnight, but the database still has the old "end by 12:00 AM" limit on bookings. ' +
+               'Ask the admin to apply migration 20261201000100_fix_bookings_check_midnight.sql (see handoff.md). Nothing was changed.';
+    return m;
+}
 /** Shared by Change Duration and Change Therapy/Time. Pure: no I/O.
  *  Works out how much the guest has ALREADY paid and, when the new price exceeds it, returns the notes +
  *  payment_method to write so the row shows "Paid X / Y Pending", the Pay button, the PENDING badge and

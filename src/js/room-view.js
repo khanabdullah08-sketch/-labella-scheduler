@@ -352,7 +352,7 @@ function dvGrid() {
         document.getElementById('dvGrid').innerHTML =
             `<div style="font-size:11px;overflow-x:auto;">` +
             /* sticky header row */
-            `<div style="display:flex;width:100%;position:sticky;top:0;z-index:20;background:#f1f5f9;border-bottom:1px solid #e2e8f0;">` +
+            `<div style="display:flex;width:100%;position:sticky;top:0;z-index:5;background:#f1f5f9;border-bottom:1px solid #e2e8f0;">` +
             `<div style="width:76px;flex-shrink:0;padding:4px 6px;font-size:10px;color:#6b7280;border-right:1px solid #e2e8f0;">Time</div>` +
             unHeader + roomHeaders + `</div>` +
             /* body */
@@ -730,7 +730,7 @@ async function dvDurSave(id) {
     if (!confirm(confirmMsg + ' OK to save?')) return;
 
     const { data, error } = await sb.rpc('adjust_session', { p_booking_id: id, p_duration: dur, p_price: price });
-    if (error) { alert('Could not save: ' + error.message); return; }
+    if (error) { alert('Could not save: ' + bookingDbErrorText(error)); return; }
 
     const msg = {
         ok: null,
@@ -853,7 +853,7 @@ async function dvRescheduleSave(id, btn) {
         p_start_min: start
     });
     btn.disabled = false; btn.innerText = 'Save Change';
-    if (error) { alert('Could not save: ' + error.message); return; }
+    if (error) { alert('Could not save: ' + bookingDbErrorText(error)); return; }
     const rsMsg = { no_change: 'Nothing changed.', not_confirmed: 'Only confirmed bookings can be rescheduled.',
         invalid: 'That treatment is not on this branch\'s menu.', closed: 'That time is outside the branch opening hours.',
         therapist_busy: 'The primary therapist has another booking at that time.',
