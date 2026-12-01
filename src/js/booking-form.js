@@ -478,7 +478,10 @@ async function dvAddBooking(btn) {
     const baseNotes = [notesRaw, addlRaw].filter(Boolean).join(' | ') || 'None';
     const therId  = document.getElementById('aTher').value || null;
     const ther    = (TH.cands || []).find(c => c.id === therId);
-    const ther2Id = document.getElementById('aTher2').value || null;
+    /* 2nd therapist: staff type a name; resolve it to an arrived therapist (blank = none) */
+    const th2r = aResolveTher2();
+    if (th2r.err) { alert(th2r.err); return; }
+    const ther2Id = th2r.empty ? null : th2r.id;
     const payMethod = document.getElementById('aPayMethod').value || 'pending';
     const addonText = FEATURES.addons ? document.getElementById('aAddon').value.trim() : '';
     const addonAmt  = FEATURES.addons ? Math.round(Number(document.getElementById('aAddonAmt').value) || 0) : 0;
@@ -559,8 +562,16 @@ async function dvAddBooking(btn) {
         else if (data === 'ok') msg += '\nTherapist: ' + (ther ? ther.name : '');
         else                msg += '\n\n⚠️ Saved WITHOUT a therapist — ' + thReason(data) + '\nAssign someone else from the list below.';
     }
+    /* Legacy backend: the insert has no 2nd-therapist column, so assign the 2nd slot right after */
+    if (ther2Id && !V2) {
+        const r2 = await sb.rpc('assign_therapist', { p_booking_id: newId, p_therapist_id: ther2Id, p_slot: 'secondary' });
+        if (r2.error)              msg += '\n\n⚠️ Saved, but 2nd therapist not assigned: ' + r2.error.message;
+        else if (r2.data === 'ok') msg += '\n2nd therapist: ' + th2r.name;
+        else                       msg += '\n\n⚠️ Saved WITHOUT the 2nd therapist — ' + thReason(r2.data) + '.';
+    }
     alert(msg);
 
+    document.getElementById('aTher2').value = ''; TH.cands2 = [];
     document.getElementById('aName').value     = '';
     document.getElementById('aPhone').value    = '';
     document.getElementById('aClientCode').value = '';

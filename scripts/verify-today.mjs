@@ -150,7 +150,7 @@ function makeSandbox(tenant) {
       get(_, k) {
         if (k === 'then') { const p = settle(); return p.then.bind(p); }
         if (k === 'single' || k === 'maybeSingle') return () => { ops.push([k]); return settle().then(r => ({ ...r, data: Array.isArray(r.data) ? r.data[0] : r.data })); };
-        return (...a) => { ops.push([String(k), ...a]); if (k === 'update' || k === 'insert' || k === 'delete') mock.calls.push({ table, op: String(k), args: a, ops }); return b; };
+        return (...a) => { ops.push([String(k), ...a]); if (k === 'update' || k === 'insert' || k === 'upsert' || k === 'delete') mock.calls.push({ table, op: String(k), args: a, ops }); return b; };
       }
     });
     return b;
@@ -489,6 +489,91 @@ async function area4(t, S) {
     run('dvList()'); const h = getEl('dvList').innerHTML;
     assert.ok(h.includes('2nd: Anjali'), 'expected "2nd: Anjali"'); assert.ok(!h.includes('unassigned'), 'still shows "unassigned"');
   }, lineOf('const therCell'));
+  /* ---- type-to-search 2nd therapist (New Booking form + inline row picker) ---- */
+  const th = (id, name, arr) => ({ therapist_id: id, arrival_min: arr, shift_end_min: null, on_leave: false, seq: 0, therapists: { name } });
+  const rosterDb = [th('t-priya', 'Priya', 600), th('t-pria', 'Pria', 600), th('t-anjali', 'Anjali', 600), th('t-neha', 'Neha', null), th('t-mahi', 'Mahi', 600)];
+  const svc = run(`menuFor(${JSON.stringify(b0)})[0]`);
+  const sel = o => S.setVals({ dvBranch: b0, aDate: today, aTime: '12:00', aSrv: `${svc.id}|60|1000`, ...o });
+  await check('resolveTherapistByName: exact (case-insensitive) > unique prefix; ambiguous / unknown → error; blank → empty', () => {
+    const c = [{ id: '1', name: 'Priya' }, { id: '2', name: 'Pria' }, { id: '3', name: 'Anjali' }];
+    assert.equal(run(`resolveTherapistByName('PRIYA', ${JSON.stringify(c)})`).id, '1'); assert.equal(run(`resolveTherapistByName(' anj ', ${JSON.stringify(c)})`).id, '3');
+    assert.ok(run(`resolveTherapistByName('pri', ${JSON.stringify(c)})`).err, 'ambiguous prefix must not guess'); assert.ok(run(`resolveTherapistByName('zzz', ${JSON.stringify(c)})`).err);
+    assert.equal(run(`resolveTherapistByName('  ', ${JSON.stringify(c)})`).empty, true);
+  }, defLine('resolveTherapistByName'));
+  S.reset(); mock.handler = (table, ops) => table === 'therapist_days' ? { data: rosterDb, error: null } : table === 'bookings' ? { data: [{ id: 'new1' }], error: null } : { data: [], error: null };
+  await check('New Booking: #aTher2 is a text input + <datalist> of ARRIVED, free therapists only (no primary, no not-arrived)', async () => {
+    assert.match(fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8'), /<input id="aTher2" type="text" list="aTher2List"[^>]*>\s*<datalist id="aTher2List">/);
+    sel({ aTher: 't-mahi' }); await run('aFillTherapists2')();
+    const names = [...getEl('aTher2List').innerHTML.matchAll(/value="([^"]+)"/g)].map(m => m[1]).sort();
+    assert.deepEqual([...names], ['Anjali', 'Pria', 'Priya'], 'datalist = ' + names.join(','));
+  }, defLine('aFillTherapists2'));
+  await check('typing "priya" (any case) + Add Booking resolves therapist_id_2 (v2: staff_create_booking, legacy: assign_therapist secondary)', async () => {
+    sel({ aTher: '', aTher2: 'PRIYA', aName: 'Verify Guest', aPhone: '9876543210', aSource: 'walk-in', aPayMethod: 'cash' });
+    run('dvLoad = async function(){}'); await run('aFillTherapists2')();
+    mock.rpc = n => n === 'staff_create_booking' ? { data: { status: 'ok', id: 'new1', ref: 'R1' }, error: null } : { data: 'ok', error: null };
+    mock.calls.length = 0; await run('dvAddBooking')(makeEl('btn'));
+    const v2 = S.run('V2');
+    if (v2) { const c = mock.calls.find(x => x.rpc === 'staff_create_booking'); assert.ok(c, 'no create rpc: ' + JSON.stringify(S.dialogs.alerts)); assert.equal(c.args.p_therapist_id_2, 't-priya'); }
+    else { const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary'); assert.ok(c, 'legacy: 2nd therapist never assigned: ' + JSON.stringify(S.dialogs.alerts)); assert.equal(c.args.p_therapist_id, 't-priya'); assert.equal(c.args.p_booking_id, 'new1'); }
+  }, defLine('dvAddBooking'));
+  await check('typed name that is ambiguous / not arrived blocks the booking with a clear message (nothing saved)', async () => {
+    for (const typed of ['pri', 'Neha', 'nobody']) {
+      sel({ aTher: '', aTher2: typed, aName: 'Verify Guest', aPhone: '9876543210', aSource: 'walk-in' }); await run('aFillTherapists2')(); mock.calls.length = 0; S.dialogs.alerts.length = 0;
+      await run('dvAddBooking')(makeEl('btn'));
+      assert.ok(S.dialogs.alerts.length === 1 && !mock.calls.some(x => x.rpc === 'staff_create_booking' || x.op === 'insert'), `"${typed}": ` + JSON.stringify(S.dialogs.alerts) + ' calls=' + mock.calls.length);
+    }
+  }, defLine('aResolveTher2'));
+  await check('blank #aTher2 → booking saved with NO 2nd therapist', async () => {
+    sel({ aTher: '', aTher2: '', aName: 'Verify Guest', aPhone: '9876543210', aSource: 'walk-in' }); await run('aFillTherapists2')(); mock.calls.length = 0;
+    await run('dvAddBooking')(makeEl('btn'));
+    const c = mock.calls.find(x => x.rpc === 'staff_create_booking'); if (c) assert.equal(c.args.p_therapist_id_2, null);
+    assert.ok(!mock.calls.some(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary'));
+  }, defLine('dvAddBooking'));
+  /* inline row picker: type a name → set; clear it → null; roster availability refreshes */
+  const nowM = nowMin(), st0 = Math.max(0, nowM - 5);
+  const live = { id: 'LV1', loc_id: b0, start_min: st0, duration: 60, therapist_id: 't-mahi', therapist_name: 'Mahi', therapist_id_2: null, room_no: 1, payment_method: 'cash', status: 'confirmed', kind: 'booking' };
+  const world = { b: { ...live, end_min: st0 + 60, date: today } };
+  const wire = () => {
+    S.reset(); S.setVals({ dvDate: today, dvBranch: b0 }); run('expLoad = async function(){}; thLoadDir = async function(){}');
+    mock.handler = (table, ops) => table === 'bookings' ? { data: [JSON.parse(JSON.stringify(world.b))], error: null }
+      : table === 'therapist_days' ? { data: rosterDb.map(r => ({ ...r, arrival_min: r.arrival_min === null ? null : 0 })), error: null }
+      : table === 'therapists' ? { data: rosterDb.map(r => ({ id: r.therapist_id, name: r.therapists.name })), error: null } : { data: [], error: null };
+    mock.rpc = (n, a) => { if (n === 'assign_therapist' && a.p_slot === 'secondary') { world.b.therapist_id_2 = a.p_therapist_id; world.b.therapist_name_2 = a.p_therapist_id; } return { data: 'ok', error: null }; };
+  };
+  const statusOf = id => run(`thStatus(TH.roster.find(r=>r.therapist_id===${JSON.stringify(id)})).label`);
+  await check('row picker: typing "priya" sets therapist_id_2 and roster shows Priya "Busy / In Session"; Assign-2nd opens a text input + datalist', async () => {
+    world.b.therapist_id_2 = null; wire(); await run('dvLoad')();
+    assert.equal(statusOf('t-priya'), 'Available');
+    await run('dvAssign2')('LV1'); const panel = S.dom.cells.get('bk-panels-LV1').innerHTML;
+    assert.ok(/<input id="th2-in-LV1" type="text" list="th2-dl-LV1"/.test(panel) && /<datalist id="th2-dl-LV1">/.test(panel), 'panel is not input+datalist');
+    assert.ok(/value="Priya"/.test(panel.split('<datalist')[1]) && !/value="Neha"/.test(panel.split('<datalist')[1]) && !/value="Mahi"/.test(panel.split('<datalist')[1]), 'datalist should list arrived therapists except primary');
+    getEl('th2-in-LV1').value = 'priya'; await run('dvAssign2Save')('LV1');
+    const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary'); assert.ok(c && c.args.p_therapist_id === 't-priya', 'rpc: ' + JSON.stringify(c));
+    assert.equal(run('DV.rows[0].therapist_id_2'), 't-priya'); assert.equal(statusOf('t-priya'), 'Busy / In Session', 'roster tracker did not pick up the assignment');
+    assert.ok(getEl('dvList').innerHTML.includes('Priya'), 'table not re-rendered');
+  }, defLine('dvAssign2'));
+  await check('row picker: CLEARING the name (Save or Clear button) sets therapist_id_2 = null, re-renders table + Room View, roster returns Priya to Available', async () => {
+    for (const how of ['save', 'clear']) {
+      world.b.therapist_id_2 = 't-priya'; wire(); await run('dvLoad')();
+      assert.equal(statusOf('t-priya'), 'Busy / In Session'); assert.ok(getEl('dvList').innerHTML.includes('Priya'));
+      await run('dvAssign2')('LV1'); assert.match(S.dom.cells.get('bk-panels-LV1').innerHTML, /value="Priya"/, 'input should be pre-filled with the current 2nd therapist');
+      mock.calls.length = 0;
+      if (how === 'save') { getEl('th2-in-LV1').value = ''; await run('dvAssign2Save')('LV1'); } else await run('dvAssign2Clear')('LV1');
+      const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary');
+      assert.ok(c && c.args.p_therapist_id === null, how + ': expected assign_therapist(null, secondary): ' + JSON.stringify(c));
+      assert.equal(run('DV.rows[0].therapist_id_2'), null, how + ': row still has a 2nd therapist'); assert.equal(statusOf('t-priya'), 'Available', how + ': roster tracker not refreshed');
+      assert.ok(!getEl('dvList').innerHTML.includes('2nd: Priya') && !getEl('dvList').innerHTML.includes('>+Priya'), how + ': table still shows Priya');
+    }
+  }, defLine('dvAssign2Clear'));
+  await check('row picker: unknown / ambiguous name is rejected with a message and nothing is written', async () => {
+    world.b.therapist_id_2 = null; wire(); await run('dvLoad')(); await run('dvAssign2')('LV1');
+    for (const typed of ['zzz', 'pri', 'Neha']) { getEl('th2-in-LV1').value = typed; mock.calls.length = 0; S.dialogs.alerts.length = 0; await run('dvAssign2Save')('LV1');
+      assert.ok(S.dialogs.alerts.length === 1 && !mock.calls.some(x => x.rpc === 'assign_therapist'), `"${typed}" → ` + JSON.stringify(S.dialogs.alerts)); }
+  }, defLine('dvAssign2Save'));
+  await check('the 2nd-therapist name in the table is clickable to open the picker (click to change / remove)', () => {
+    world.b.therapist_id_2 = 't-priya'; wire(); run(`DV.rows=[${JSON.stringify(world.b)}]; TH.roster=[]; TH.therapistMap={'t-priya':'Priya'}`); run('dvList()');
+    assert.ok(getEl('dvList').innerHTML.includes(`onclick="dvAssign2('LV1')"`), 'no click-to-edit on the 2nd therapist name');
+  }, defLine('dvList'));
 }
 
 /* ================================================================== AREA 5 — Excel table + name edit */
@@ -718,35 +803,76 @@ async function area8(t, S) {
     run('thGridToggle()'); assert.equal(wrap.classList.contains('hidden'), true, 'not hidden after 1st click'); assert.equal(btn.innerText, 'Show Roster');
     run('thGridToggle()'); assert.equal(wrap.classList.contains('hidden'), false, 'not visible after 2nd click'); assert.equal(btn.innerText, 'Hide Roster');
   }, defLine('thGridToggle'));
+  /* Stateful model of public.therapist_days: select-by-date, select-previous (.lt), upsert. arrivalNotNull mirrors the
+     pre-migration "arrival_min int NOT NULL" column (supabase/migrations/20261119000200). */
+  const REQUIRED = ['therapist_id', 'loc_id', 'date', 'arrival_min', 'shift_end_min'];
+  const yday = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return ymd(d); })();
+  const tomorrow = (() => { const d = new Date(); d.setDate(d.getDate() + 1); return ymd(d); })();
+  const model = { rows: [], arrivalNotNull: false };
+  const seedPrev = () => { model.rows = [
+    { id: 'p1', therapist_id: 'tm', loc_id: b0, date: yday, arrival_min: 660, therapists: { name: 'Mahi', active: true } },
+    { id: 'p2', therapist_id: 'ta', loc_id: b0, date: yday, arrival_min: 690, therapists: { name: 'Anjali', active: true } },
+    { id: 'p3', therapist_id: 'tx', loc_id: b0, date: yday, arrival_min: 700, therapists: { name: 'Gone', active: false } },
+    { id: 'p4', therapist_id: 'told', loc_id: b0, date: '2020-01-01', arrival_min: 600, therapists: { name: 'Ancient', active: true } }]; };
+  const nm = { tm: 'Mahi', ta: 'Anjali' };
   mock.handler = (table, ops) => {
     if (table !== 'therapist_days') return { data: [], error: null };
-    const has = n => ops.some(o => o[0] === n);
-    if (has('insert')) return { data: ops.find(o => o[0] === 'insert')[1].map((r, i) => ({ id: 'ins' + i, ...r, on_leave: false, seq: i, therapists: { name: ['Mahi', 'Anjali'][i] } })), error: null };
-    if (has('lt')) return { data: [{ therapist_id: 'tm', therapists: { name: 'Mahi', active: true } }, { therapist_id: 'ta', therapists: { name: 'Anjali', active: true } },
-                                    { therapist_id: 'tm', therapists: { name: 'Mahi', active: true } }, { therapist_id: 'tx', therapists: { name: 'Gone', active: false } }], error: null };
-    return { data: [], error: null };
+    const op = n => ops.find(o => o[0] === n); const eqv = k => (ops.find(o => o[0] === 'eq' && o[1] === k) || [])[2];
+    if (op('upsert')) {
+      const rows = op('upsert')[1];
+      if (model.arrivalNotNull && rows.some(r => r.arrival_min === null)) return { data: null, error: { message: 'null value in column "arrival_min" of relation "therapist_days" violates not-null constraint' } };
+      const added = [];
+      for (const r of rows) if (!model.rows.some(x => x.therapist_id === r.therapist_id && x.date === r.date)) { const n = { id: 'ins' + model.rows.length, on_leave: false, seq: model.rows.length, ...r, therapists: { name: nm[r.therapist_id] } }; model.rows.push(n); added.push(n); }
+      return { data: added, error: null };
+    }
+    if (op('lt')) return { data: model.rows.filter(r => r.date < op('lt')[2]).sort((a, b) => b.date.localeCompare(a.date)), error: null };
+    return { data: model.rows.filter(r => r.loc_id === eqv('loc_id') && r.date === eqv('date')), error: null };
   };
-  S.setVals({ dvDate: today, dvBranch: b0 }); run(`DV.date=${JSON.stringify(today)};DV.branch=${JSON.stringify(b0)};DV.rows=[]`);
+  const loadFor = async date => { S.setVals({ dvDate: date, dvBranch: b0 }); run(`DV.date=${JSON.stringify(date)};DV.branch=${JSON.stringify(b0)};DV.rows=[]`); mock.calls.length = 0; await run('thLoad')(); };
   run('thLoadDir = async function(){}');
-  await run('thLoad')();
-  await check('thLoad() rolls over previous therapists (unique, active only) with arrival_min = null', () => {
-    const ins = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'insert'); assert.ok(ins, 'no therapist_days insert — rollover did not run');
-    const rows = ins.args[0]; assert.equal(rows.length, 2, `expected 2 rolled-over therapists (dedup + inactive skipped), got ${rows.length}`);
-    assert.ok(rows.every(r => r.arrival_min === null && r.date === today && r.loc_id === b0), 'inserted rows must have arrival_min=null, today, branch: ' + JSON.stringify(rows));
+  seedPrev(); await loadFor(today);
+  await check('thLoad() rolls over the most recent previous day (unique, active only) with arrival_min = null and all required columns', () => {
+    const up = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'upsert'); assert.ok(up, 'no therapist_days upsert — rollover did not run (roster would show 0 registered)');
+    const rows = up.args[0]; assert.equal(rows.length, 2, `expected 2 (Mahi, Anjali; inactive "Gone" and older-day "Ancient" excluded), got ${rows.length}: ` + JSON.stringify(rows.map(r => r.therapist_id)));
+    for (const r of rows) { const miss = REQUIRED.filter(k => !(k in r)); assert.equal(miss.length, 0, 'row missing columns: ' + miss.join(',')); assert.equal(r.arrival_min, null); assert.equal(r.shift_end_min, null); assert.equal(r.date, today); assert.equal(r.loc_id, b0); }
+    assert.ok(up.args[1].onConflict === 'therapist_id,date' && up.args[1].ignoreDuplicates === true, 'upsert must be conflict-safe');
+    assert.equal(run('TH.roster.length'), 2, 'roster not populated after rollover'); assert.equal(run('TH.rolloverErr'), '');
+    return 'tenant_id/branch_id/seq are filled by the roster_fill trigger (staff session), so they are not sent';
   }, defLine('thLoad'));
-  await check('rolled-over therapists show "Not Arrived / Off Duty" and a BLANK <input type="time">', () => {
+  await check('rolled-over therapists show "Not Arrived / Off Duty" and a BLANK <input type="time">; counter reads 2 of N', () => {
     const g = getEl('thGrid').innerHTML;
     assert.equal((g.match(/Not Arrived \/ Off Duty/g) || []).length, 2, 'expected 2 "Not Arrived / Off Duty" badges');
     assert.equal((g.match(/<input type="time" step="300" value=""/g) || []).length, 2, 'expected 2 blank time inputs');
+    assert.match(getEl('thCount').innerText, /^2 of \d+ registered/);
   }, defLine('thRenderGrid'));
+  await check('rollover also runs for a FUTURE date (>= today), but never for a past date', async () => {
+    seedPrev(); await loadFor(tomorrow);
+    assert.ok(mock.calls.some(c => c.op === 'upsert'), 'no rollover for tomorrow'); assert.equal(run('TH.roster.length'), 2);
+    seedPrev(); await loadFor(yday);
+    assert.ok(!mock.calls.some(c => c.op === 'upsert'), 'a PAST date must not be auto-populated');
+  }, defLine('thLoad'));
+  await check('re-opening an already rolled-over day does not duplicate therapists (conflict-safe)', async () => {
+    seedPrev(); await loadFor(today); await loadFor(today);
+    assert.equal(run('TH.roster.length'), 2); assert.equal(mock.calls.filter(c => c.op === 'upsert').length, 0, 'second load must not insert again');
+  }, defLine('thLoad'));
+  await check('PRE-migration (arrival_min NOT NULL): rollover failure is shown in the roster panel, not swallowed', async () => {
+    seedPrev(); model.arrivalNotNull = true; await loadFor(today); model.arrivalNotNull = false;
+    const g = getEl('thGrid').innerHTML; assert.ok(/not-null/.test(g) && /20261201000100_fix_bookings_check_midnight/.test(g), 'no visible error / migration hint: ' + g.slice(0, 200));
+  }, defLine('thLoad'));
+  await check('migration makes therapist_days.arrival_min nullable', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261201000100_fix_bookings_check_midnight.sql'), 'utf8');
+    assert.match(sql, /alter table public\.therapist_days alter column arrival_min drop not null;/);
+  }, 'supabase/migrations/20261201000100_fix_bookings_check_midnight.sql');
+  seedPrev(); await loadFor(today);
   await check('thUpdateArrival() writes arrival_min and status flips to Available', async () => {
     const hhmm = (() => { const m = Math.max(0, nowMin() - 5); return pad2(Math.floor(m / 60)) + ':' + pad2(m % 60); })();
     mock.calls.length = 0; run('aFillTherapists = async function(){}');
-    await run('thUpdateArrival')('ins0', hhmm, makeEl('inp'));
+    const id = run('TH.roster[0].id');
+    await run('thUpdateArrival')(id, hhmm, makeEl('inp'));
     const upd = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'update');
     const want = Number(hhmm.split(':')[0]) * 60 + Number(hhmm.split(':')[1]);
     assert.ok(upd && upd.args[0].arrival_min === want, 'update payload: ' + JSON.stringify(upd && upd.args[0]));
-    const st = run('thStatus(TH.roster.find(r=>r.id==="ins0"))'); assert.equal(st.label, 'Available', `status is "${st.label}" (${st.sub})`);
+    const st = run(`thStatus(TH.roster.find(r=>r.id===${JSON.stringify(id)}))`); assert.equal(st.label, 'Available', `status is "${st.label}" (${st.sub})`);
     return `arrival ${hhmm} → ${st.label}`;
   }, defLine('thUpdateArrival'));
   run('clearTimeout(aTherTimer);clearTimeout(aTher2Timer)');

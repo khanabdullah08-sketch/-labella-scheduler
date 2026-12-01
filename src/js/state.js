@@ -102,7 +102,7 @@ let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null };
 /* Click-timer state for unassigned blocks (single-click vs double-click) */
 const _dvClickTimers = {};
 let dvRoomPickerEl = null, dvRoomPickerOutside = null, dvRoomPickerKey = null;   // floating room-picker popover
-let TH = { date: null, loc: null, roster: [], bookings: [], cands: [], therapistMap: {} };   // therapistMap: { [therapist_id]: name } for ALL branches
+let TH = { date: null, loc: null, roster: [], bookings: [], cands: [], cands2: [], pick2: {}, therapistMap: {}, rolloverErr: '' };   // therapistMap: { [therapist_id]: name } for ALL branches
 let aTherTimer = null;
 let aTher2Timer = null;
 let EXP = { rows: [], canEdit: false, uuidCache: {} };

@@ -22,3 +22,13 @@ alter table public.bookings
   check (end_min > start_min and end_min <= 1470);
 -- bookings_check1 (kind <> 'hold' or token/expires_at present) and bookings_end_min_check (end_min <= 1470)
 -- are intentionally left untouched.
+
+-- =====================================================================
+-- Fix: roster showed "0 of 40 registered" instead of rolling over yesterday's therapists.
+-- Root cause: therapist_days.arrival_min was declared NOT NULL (0002), but the daily rollover inserts
+-- therapists with arrival_min = NULL ("Not Arrived / Off Duty" until reception enters a time). The insert was
+-- rejected and the error was ignored. NULL is already safe for the other checks
+-- (arrival_min between 0 and 1440; therapist_days_shift_order is null-tolerant).
+-- Idempotent: if you already ran the first half of this file, re-run just this statement.
+-- =====================================================================
+alter table public.therapist_days alter column arrival_min drop not null;

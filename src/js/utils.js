@@ -136,6 +136,20 @@ function applyUpgradeBalanceMeta(booking, newGrossPrice) {
     };
 }
 
+/** Resolve typed text to a therapist from a candidate list [{id,name}]: case-insensitive exact match first,
+ *  then a UNIQUE prefix match. Returns {empty:true} for blank input, {id,name} on success, or {err}. */
+function resolveTherapistByName(typed, cands) {
+    const q = String(typed || '').trim().toLowerCase();
+    if (!q) return { empty: true };
+    const list = cands || [];
+    const exact = list.filter(c => String(c.name).trim().toLowerCase() === q);
+    if (exact.length === 1) return { id: exact[0].id, name: exact[0].name };
+    const pre = exact.length ? exact : list.filter(c => String(c.name).trim().toLowerCase().startsWith(q));
+    if (pre.length === 1) return { id: pre[0].id, name: pre[0].name };
+    if (pre.length > 1) return { err: '"' + typed.trim() + '" matches several therapists (' + pre.map(c => c.name).join(', ') + '). Type more of the name.' };
+    return { err: 'No arrived therapist named "' + typed.trim() + '" is available for that time. Pick a name from the list, or clear the box for none.' };
+}
+
 const capOf = id => ROOMS[id] || 4;
 const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 const PHONE_CORE = CFG.locale.phonePattern;   // e.g. [6-9]\d{9}

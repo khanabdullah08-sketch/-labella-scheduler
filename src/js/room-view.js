@@ -510,8 +510,8 @@ function dvList() {
             '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2 py-1 bg-rose-100 text-rose-800 rounded text-[11px] font-semibold hover:bg-rose-200">■ End</button>';
         const therCell = (b.therapist_name || b.therapist_id_2)
             ? (b.therapist_name
-                ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700">+' + esc(th2name) + '</span>' : '')
-                : '<span class="text-[10px] text-purple-700">2nd: ' + esc(th2name) + '</span>')
+                ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700 cursor-pointer hover:underline" title="Click to change / remove the 2nd therapist" onclick="dvAssign2(\'' + b.id + '\')">+' + esc(th2name) + '</span>' : '')
+                : '<span class="text-[10px] text-purple-700 cursor-pointer hover:underline" title="Click to change / remove the 2nd therapist" onclick="dvAssign2(\'' + b.id + '\')">2nd: ' + esc(th2name) + '</span>')
               + (b.therapist_requested ? '<br><span class="text-[9px] text-purple-500">★ req</span>' : '')
             : '<span class="text-amber-700 text-[10px]">unassigned</span>';
         const clientCell =

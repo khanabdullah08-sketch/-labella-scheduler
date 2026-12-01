@@ -49,6 +49,10 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **Stacking:** Day View Console bar is `sticky top-0 z-30`; `#dvGridWrap` is an isolated context (`position:relative; z-index:1; isolation:isolate`); Room View sticky header z-5, blocks z-2, room picker z-9999 on `document.body`.
 
+**Roster rollover fix ("0 of 40 registered"):** root cause = `therapist_days.arrival_min` is `NOT NULL` in the v2 schema (0002) but rollover inserts `arrival_min = null`; the insert failed and the error was ignored. Fix: `alter table public.therapist_days alter column arrival_min drop not null;` appended to `supabase/migrations/20261201000100_fix_bookings_check_midnight.sql` (**run it in Supabase; if you already ran the file earlier, re-run just that statement — it is idempotent**). `thLoad()` now rolls over when `DV.date >= today` and the roster is empty, copies only the most recent previous day's active therapists, uses `upsert(..., {onConflict:'therapist_id,date', ignoreDuplicates:true})`, re-reads the day, and shows any failure in a red banner in the roster panel (`TH.rolloverErr`). `tenant_id/branch_id/seq` are filled by the `roster_fill` trigger so they are not sent. Caveat: DB function `assign_therapist` compares `start_min < arrival_min`; with NULL arrival that is NULL (not 'not_arrived'), so only the UI excludes not-arrived therapists — consider hardening the function later.
+
+**2nd therapist = type-to-search:** New Booking `#aTher2` is a text `<input list=aTher2List>` + `<datalist>` of ARRIVED, free therapists (excluding the primary). `resolveTherapistByName()` (utils.js): case-insensitive exact, else unique prefix; ambiguous/unknown blocks the booking with a message; blank = none. Legacy (non-v2) backend now assigns the 2nd slot via `assign_therapist(p_slot:'secondary')` right after insert. On a booking row, "Assign 2nd" (⋯ menu) or clicking the `+Name` opens an inline panel (input+datalist, Save / Clear (remove) / Enter); empty = `therapist_id_2 = null` via `assign_therapist(null,'secondary')`, then `dvLoad()` (→ `thLoad()` roster availability, `dvList`, `dvGrid`).
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
@@ -152,7 +156,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  # FAST VERIFICATION (standard, run after every change; 126 checks, both tenants, no network):
+  # FAST VERIFICATION (standard, run after every change; 152 checks, both tenants, no network):
   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check

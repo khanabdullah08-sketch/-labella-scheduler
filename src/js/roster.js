@@ -65,33 +65,48 @@ async function thLoad() {
         .map(r => ({ ...r, name: r.therapists ? r.therapists.name : '—' }))
         .sort((a, b) => (a.arrival_min ?? 9999) - (b.arrival_min ?? 9999) || (a.seq || 0) - (b.seq || 0));
 
-    /* DAILY AUTO-ROLLOVER: if today's roster is empty, copy from most recent previous date */
-    const isToday = DV.date === ymdLocal(new Date());
-    if (isToday && roster.length === 0) {
-        const { data: prevData } = await sb.from('therapist_days')
-            .select('therapist_id,therapists(name,active)')
+    /* DAILY AUTO-ROLLOVER: when the roster for today OR a future date is empty, copy the therapists of the most recent
+       previous day with arrival_min = null (">=" not "===": the console may stay open past midnight). */
+    TH.rolloverErr = '';
+    if (DV.date >= ymdLocal(new Date()) && roster.length === 0) {
+        const { data: prevData, error: prevErr } = await sb.from('therapist_days')
+            .select('therapist_id,date,therapists(name,active)')
             .eq('loc_id', DV.branch)
             .lt('date', DV.date)
             .order('date', { ascending: false })
-            .limit(50);
+            .limit(200);
+        if (prevErr) TH.rolloverErr = 'Could not read the previous roster: ' + prevErr.message;
         if (prevData && prevData.length) {
-            /* Collect unique therapist_ids from most recent date that had entries */
+            /* only the most recent previous day that had a roster; unique active therapists */
+            const latest = prevData[0].date;
             const uniqueMap = new Map();
             for (const r of prevData) {
+                if (latest !== undefined && r.date !== latest) continue;
                 if (r.therapists && r.therapists.active !== false && !uniqueMap.has(r.therapist_id)) {
                     uniqueMap.set(r.therapist_id, r.therapists.name || '—');
                 }
             }
             if (uniqueMap.size) {
-                const inserts = [...uniqueMap.entries()].map(([tid, name]) => ({
+                /* tenant_id / branch_id / seq are filled by the roster_fill trigger for staff sessions */
+                const inserts = [...uniqueMap.keys()].map(tid => ({
                     therapist_id: tid, loc_id: DV.branch, date: DV.date,
                     arrival_min: null, shift_end_min: null
                 }));
-                const { data: inserted } = await sb.from('therapist_days')
-                    .insert(inserts)
+                const { data: inserted, error: insErr } = await sb.from('therapist_days')
+                    .upsert(inserts, { onConflict: 'therapist_id,date', ignoreDuplicates: true })
                     .select('id,therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)');
-                roster = (inserted || [])
-                    .map(r => ({ ...r, name: r.therapists ? r.therapists.name : '—' }));
+                if (insErr) {
+                    TH.rolloverErr = 'Could not roll over yesterday\'s therapists: ' + insErr.message +
+                        (/null value|not-null|arrival_min/i.test(insErr.message) ? ' (run the arrival_min migration in supabase/migrations/20261201000100_fix_bookings_check_midnight.sql)' : '');
+                } else {
+                    /* re-read so rows that already existed (conflict) are included too */
+                    const { data: again } = await sb.from('therapist_days')
+                        .select('id,therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)')
+                        .eq('loc_id', DV.branch).eq('date', DV.date);
+                    roster = ((again && again.length ? again : inserted) || [])
+                        .map(r => ({ ...r, name: r.therapists ? r.therapists.name : '—' }))
+                        .sort((a, b) => (a.arrival_min ?? 9999) - (b.arrival_min ?? 9999) || (a.seq || 0) - (b.seq || 0));
+                }
             }
         }
     }
@@ -126,9 +141,10 @@ function thRenderGrid() {
     const cnt = document.getElementById('thCount');
     if (TH.loc === 'all') return;
     cnt.innerText = TH.roster.length + ' of ' + TH_MAX + ' registered';
+    const warn = TH.rolloverErr ? '<div class="m-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold">' + esc(TH.rolloverErr) + '</div>' : '';
 
     if (!TH.roster.length) {
-        box.innerHTML = '<div class="p-4 text-center text-sand-800">No therapists on the roster for this date. Use <strong>+ Add Therapist</strong>.</div>';
+        box.innerHTML = warn + '<div class="p-4 text-center text-sand-800">No therapists on the roster for this date. Use <strong>+ Add Therapist</strong>.</div>';
         return;
     }
     const rows = TH.roster.map(r => {
@@ -159,7 +175,7 @@ function thRenderGrid() {
             '</td></tr>';
     }).join('');
 
-    box.innerHTML = '<table class="border-collapse w-full min-w-max">' +
+    box.innerHTML = warn + '<table class="border-collapse w-full min-w-max">' +
         '<thead><tr class="bg-sand-100 text-left text-sand-800">' +
         '<th class="px-2 py-1.5">Therapist</th>' +
         '<th class="px-2 py-1.5">Arrival Time <span class="font-normal text-[10px]">(editable)</span></th>' +
@@ -313,35 +329,31 @@ async function thCandidates(locId, date, start, dur) {
 const aTher2Refresh = () => { clearTimeout(aTher2Timer); aTher2Timer = setTimeout(aFillTherapists2, 350); };
 
 async function aFillTherapists2() {
-    const sel  = document.getElementById('aTher2');
-    const note = document.getElementById('aTher2Note');
-    if (!sel) return;
+    const inp  = document.getElementById('aTher2');
+    const list = document.getElementById('aTher2List');
+    if (!inp || !list) return;
     const locId = aLocId();
     const date  = document.getElementById('aDate').value;
     const start = textToMins(document.getElementById('aTime').value);
     const dur   = Number((document.getElementById('aSrv').value || '').split('|')[1]) || 60;
     const th1   = document.getElementById('aTher').value;
 
-    if (!locId || !date || start === null) {
-        sel.innerHTML = '<option value="">— No 2nd therapist —</option>';
-        note.innerHTML = '&nbsp;'; return;
-    }
-    sel.innerHTML = '<option value="">Checking…</option>';
+    if (!locId || !date || start === null) { TH.cands2 = []; list.innerHTML = ''; aTher2Typed(); return; }
     const cands = await thCandidates(locId, date, start, dur);
-    // exclude whoever is already picked as therapist 1
-    const eligible = cands.filter(c => c.id !== th1);
-    const free = eligible.filter(c => c.ok);
-
-    sel.innerHTML = '<option value="">— No 2nd therapist —</option>' +
-        eligible.map(c => `<option value="${c.id}"${c.ok ? '' : ' disabled'}>${esc(c.name)} · ${minsToText(c.arrival)}${c.ok ? '' : ' — ' + esc(c.why)}</option>`).join('');
-
-    if (free.length) {
-        note.innerText = free.length + ' therapist(s) available as 2nd.';
-        note.className = 'text-[11px] text-emerald-700 mt-1';
-    } else {
-        note.innerText = eligible.length ? 'No 2nd therapist free for this slot.' : 'No other therapists on roster.';
-        note.className = 'text-[11px] text-sand-800 mt-1';
-    }
+    /* only therapists who have ARRIVED and are free for this slot; never the primary therapist */
+    TH.cands2 = cands.filter(c => c.id !== th1 && c.ok);
+    list.innerHTML = TH.cands2.map(c => `<option value="${esc(c.name)}"></option>`).join('');
+    aTher2Typed();
+}
+/** Resolve what is typed in the New Booking "2nd therapist" box. {empty} | {id,name} | {err} */
+const aResolveTher2 = () => resolveTherapistByName(document.getElementById('aTher2').value, TH.cands2);
+/** Live feedback under the box while typing / after the list refreshes. */
+function aTher2Typed() {
+    const note = document.getElementById('aTher2Note'); if (!note) return;
+    const r = aResolveTher2(), n = (TH.cands2 || []).length;
+    if (r.empty) { note.innerText = n ? n + ' arrived therapist(s) available as 2nd — type a name, or leave blank for none.' : 'No other arrived therapist is free for this slot.'; note.className = 'text-[11px] text-sand-800 mt-1'; }
+    else if (r.err) { note.innerText = r.err; note.className = 'text-[11px] text-rose-700 mt-1'; }
+    else { note.innerText = 'Will assign ' + r.name + ' as 2nd therapist.'; note.className = 'text-[11px] text-emerald-700 mt-1'; }
 }
 
 /* ---- auto-preselect the next therapist: fewest completions today, tie-break earliest arrival ---- */
@@ -401,25 +413,42 @@ async function dvAssign(id) {
     dvLoad();
 }
 
-/* ---- assign or change the 2nd therapist on an existing booking ---- */
+/* ---- assign, change or REMOVE the 2nd therapist on an existing booking (inline panel: type a name; empty = remove) ---- */
 async function dvAssign2(id) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const panelTd = document.querySelector('#bk-panels-' + id + ' td'); if (!panelTd) return;
+    const open = panelTd.querySelector('.th2-panel');
+    if (open) { open.remove(); return; }
     const cands = await thCandidates(b.loc_id, b.date, b.start_min, b.duration);
-    // exclude primary therapist
-    const eligible = cands.filter(c => c.id !== b.therapist_id);
-    if (!eligible.length) { alert('No other therapists are on the roster for ' + b.loc_name + ' on ' + b.date + '.'); return; }
-
-    const list = eligible.map((c, i) => (i + 1) + '. ' + c.name + ' (' + minsToText(c.arrival) + ') — ' + (c.ok ? 'FREE' : c.why)).join('\n');
-    const pick = prompt('Assign a 2nd therapist to ' + b.name + ', ' + minsToText(b.start_min) + '–' + minsToText(b.end_min) +
-                        '\n\n' + list + '\n\nType the number, or 0 to remove 2nd therapist:');
-    if (pick === null) return;
-    const idx = Number(pick);
-    if (!Number.isInteger(idx) || idx < 0 || idx > eligible.length) { alert('That is not a valid number.'); return; }
-    const t = idx === 0 ? null : eligible[idx - 1];
-
-    const { data, error } = await sb.rpc('assign_therapist', { p_booking_id: id, p_therapist_id: t ? t.id : null, p_slot: 'secondary' });
+    /* arrived + free therapists, never the primary; keep the current 2nd even though its own booking makes it "busy" */
+    TH.pick2[id] = cands.filter(c => c.id !== b.therapist_id && (c.ok || c.id === b.therapist_id_2));
+    const cur = b.therapist_id_2 ? therapistNameById(b.therapist_id_2) : '';
+    panelTd.innerHTML = `<div class="th2-panel p-2.5 bg-purple-50 border border-purple-200 rounded-lg space-y-1.5" data-id="${id}">
+        <div class="text-[11px] text-sand-800 font-semibold">2nd therapist — ${esc(b.name)} <span class="font-normal">(type a name; empty = no 2nd therapist)</span></div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+            <input id="th2-in-${id}" type="text" list="th2-dl-${id}" value="${esc(cur)}" autocomplete="off" placeholder="Type name, e.g. Priya"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();dvAssign2Save('${id}')}" class="p-2 border border-sand-200 rounded-lg w-48">
+            <datalist id="th2-dl-${id}">${TH.pick2[id].map(c => `<option value="${esc(c.name)}"></option>`).join('')}</datalist>
+            <button onclick="dvAssign2Save('${id}')" class="px-3 py-1.5 bg-purple-700 text-white rounded-lg font-bold">Save</button>
+            <button onclick="dvAssign2Clear('${id}')" class="px-3 py-1.5 bg-white border border-purple-300 text-purple-800 rounded-lg font-semibold">Clear (remove)</button>
+            <button onclick="this.closest('.th2-panel').remove()" class="px-2 py-1.5 underline text-sand-800">Cancel</button>
+        </div></div>`;
+    const inp = document.getElementById('th2-in-' + id); if (inp && inp.focus) inp.focus();
+}
+async function dvAssign2Save(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const inp = document.getElementById('th2-in-' + id);
+    const r = resolveTherapistByName(inp ? inp.value : '', TH.pick2[id] || []);
+    if (r.err) { alert(r.err); return; }
+    const tid = r.empty ? null : r.id;
+    if (tid === (b.therapist_id_2 || null)) { const p = document.querySelector('#bk-panels-' + id + ' td'); if (p) p.innerHTML = ''; return; }
+    const { data, error } = await sb.rpc('assign_therapist', { p_booking_id: id, p_therapist_id: tid, p_slot: 'secondary' });
     if (error) { alert('Could not assign: ' + error.message); return; }
     if (data !== 'ok') { alert('Not assigned — ' + thReason(data) + '.'); return; }
-    dvLoad();
+    /* dvLoad reloads bookings, then thLoad() (roster availability tracker), then re-renders KPI, Room View and the table */
+    await dvLoad();
 }
-
+function dvAssign2Clear(id) {
+    const inp = document.getElementById('th2-in-' + id); if (inp) inp.value = '';
+    return dvAssign2Save(id);
+}
