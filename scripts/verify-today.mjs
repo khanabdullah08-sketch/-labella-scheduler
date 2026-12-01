@@ -128,6 +128,20 @@ function makeSandbox(tenant) {
      mirrored CHECK constraints and rejected exactly like Postgres would. */
   const dbRpc = (name, a) => {
     const row = mock.rows[a.p_booking_id]; if (!row) return undefined;
+    if (name === 'update_booking_guest_name') {      // mirrors 20261202000200_booking_name_and_notes_rpcs.sql
+      const v = String(a.p_name || '').trim(); if (!v || v.length > 100) return { data: 'invalid', error: null };
+      row.name = v; return { data: 'ok', error: null };
+    }
+    if (name === 'update_booking_notes') {
+      const v = String(a.p_notes || '').trim() || 'None'; if (v.length > 2000) return { data: 'invalid', error: null };
+      row.notes = v; return { data: 'ok', error: null };
+    }
+    if (name === 'update_booking_billing') {          // (simplified) 20261127000100 Part 12
+      if ((row.status || 'confirmed') !== 'confirmed') return { data: 'not_confirmed', error: null };
+      const merged = { ...row, payment_method: a.p_payment_method ?? row.payment_method, addon_amt: a.p_addon_amt ?? row.addon_amt, addon_text: a.p_addon_text || row.addon_text, discount_amt: a.p_discount_amt ?? row.discount_amt };
+      const v = validateBooking(merged, mock.constraints); if (v) return { data: null, error: { message: v } };
+      Object.assign(row, merged); return { data: 'ok', error: null };
+    }
     if (name === 'mark_booking_upgrade_pending') {   // mirrors supabase/migrations/20261202000100_mark_booking_upgrade_pending.sql
       if ((row.status || 'confirmed') !== 'confirmed') return { data: 'not_confirmed', error: null };
       if (row.payment_method === 'membership') return { data: 'membership_booking', error: null };
@@ -617,20 +631,32 @@ async function area5(t, S) {
     const menu = makeEl('m'); S.getEl('more-menu-X1'); const real = S.getEl('more-menu-X1'); real.classList.add('hidden');
     run('dvMoreToggle')('X1'); assert.equal(real.classList.contains('hidden'), false, 'menu did not open');
   }, defLine('dvMoreToggle'));
-  await check('inline client-name edit: click → <input>, Enter saves to bookings.name, row re-renders', async () => {
+  await check('inline client-name edit: click → <input>, Enter saves via rpc update_booking_guest_name (no direct update), row re-renders', async () => {
+    S.mock.rows.X1 = { ...rows[0] };
     const cell = makeEl('td'); const span = makeEl('span'); span._closest = cell;
     run('dvGuestNameEdit')('X1', span);
     const inp = cell.children[0]; assert.ok(inp && inp.value === 'Original Name', 'input not created with current name');
-    inp.value = 'Renamed Guest';
-    mock.handler = () => ({ data: [], error: null });
+    inp.value = '  Renamed Guest ';
     for (const f of inp.listeners.keydown || []) f({ key: 'Enter', preventDefault() {} });
     await sleep(30);
-    const upd = mock.calls.find(c => c.table === 'bookings' && c.op === 'update');
-    assert.ok(upd && upd.args[0].name === 'Renamed Guest', 'no bookings.update({name}) call: ' + JSON.stringify(upd && upd.args));
-    assert.ok(upd.ops.some(o => o[0] === 'eq' && o[1] === 'id' && o[2] === 'X1'), 'update not scoped to .eq("id","X1")');
+    const c = mock.calls.find(x => x.rpc === 'update_booking_guest_name');
+    assert.ok(c && c.args.p_booking_id === 'X1' && c.args.p_name === 'Renamed Guest', 'rpc not called with trimmed name: ' + JSON.stringify(c && c.args));
+    assert.equal(mock.calls.filter(x => x.table === 'bookings' && x.op === 'update').length, 0, 'still does a direct bookings.update');
+    assert.ok(!S.dialogs.alerts.some(a => /permission denied|Could not/.test(a)), JSON.stringify(S.dialogs.alerts));
+    assert.equal(mock.rows.X1.name, 'Renamed Guest', 'database row not updated');
     assert.equal(run('DV.rows.find(r=>r.id==="X1").name'), 'Renamed Guest', 'in-memory row not updated');
     assert.ok(getEl('dvList').innerHTML.includes('Renamed Guest'), 'table not re-rendered with new name');
-  }, defLine('dvGuestNameEdit'), { known: S.run('V2') });
+  }, defLine('dvGuestNameSave'));
+  await check('guest name: rpc missing → legacy direct-update fallback; rpc refusal / permission error is shown (never silent)', async () => {
+    S.mock.calls.length = 0; S.dialogs.alerts.length = 0;
+    mock.rpc = n => n === 'update_booking_guest_name' ? { data: null, error: { message: 'Could not find the function public.update_booking_guest_name', code: 'PGRST202' } } : { data: 'ok', error: null };
+    await run('dvGuestNameSave')('X2', 'Fallback Name');
+    assert.equal(mock.calls.filter(x => x.table === 'bookings' && x.op === 'update').length, 1, 'no fallback update');
+    if (S.run('V2')) assert.ok(S.dialogs.alerts.some(a => /permission denied/.test(a)), 'v2 + missing rpc must tell the user');
+    else assert.equal(S.dialogs.alerts.length, 0, JSON.stringify(S.dialogs.alerts));
+    S.dialogs.alerts.length = 0; mock.rpc = n => ({ data: n === 'update_booking_guest_name' ? 'no_booking' : 'ok', error: null });
+    await run('dvGuestNameSave')('X2', 'Other Name'); assert.ok(S.dialogs.alerts.some(a => /Could not save name: .*not found/.test(a)), JSON.stringify(S.dialogs.alerts));
+  }, defLine('persistGuestName'));
   await check('inline edit: Escape cancels without saving', async () => {
     mock.calls.length = 0; const cell = makeEl('td'); const span = makeEl('span'); span._closest = cell;
     run('dvGuestNameEdit')('X2', span); const inp = cell.children[0]; inp.value = 'Should Not Save';
@@ -857,6 +883,56 @@ async function area7(t, S) {
     run('blGstRefresh')('B1'); const txt = getEl('bl-gst-B1').innerText;
     assert.ok(txt.includes(money(3000)) && txt.includes(money(150)), `"${txt}" should be GST ${money(150)} on ${money(3000)}`);
   }, defLine('blGstRefresh'));
+  /* ---- dvBillingSave persists notes through rpc update_booking_notes (strict v2 RLS mock: direct updates denied) ---- */
+  const bill = async (booking, vals, opts = {}) => {
+    S.reset(); const b = { ...booking, kind: 'booking', status: 'confirmed', start_min: 700, duration: 60, end_min: 760 }; if (!opts.rpc) S.mock.rows[b.id] = { ...b };   // custom rpc stubs bypass the row model
+    run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`);
+    S.setVals({ [`bl-pm-${b.id}`]: 'cash', [`bl-addon-${b.id}`]: '', [`bl-addonamt-${b.id}`]: '0', [`bl-disc-${b.id}`]: '', [`bl-discamt-${b.id}`]: '0', [`bl-mid-${b.id}`]: '', ...vals });
+    if (opts.split) { getEl(`bl-split-${b.id}`).checked = true; }
+    if (opts.rpc) S.mock.rpc = opts.rpc;
+    await run('dvBillingSave')(b.id, makeEl('btn')); return S.mock.rows[b.id];
+  };
+  const noDirect = () => assert.equal(S.mock.calls.filter(x => x.table === 'bookings' && x.op === 'update').length, 0, 'direct bookings.update attempted');
+  await check('dvBillingSave split (₹2,000 cash + ₹3,000 UPI): [[SP:..]] persisted via update_booking_notes, payment_method = dominant (upi), no errors', async () => {
+    const r = await bill(bk({ id: 'BL1', loc_id: b0, price: 5000, payment_method: 'pending', notes: 'Walk-in' }), { 'bl-pm-BL1': 'cash', 'bl-sa1-BL1': '2000', 'bl-sm2-BL1': 'upi' }, { split: true });
+    const c = S.mock.calls.find(x => x.rpc === 'update_booking_notes'); assert.ok(c, 'update_booking_notes not called; alerts=' + JSON.stringify(S.dialogs.alerts));
+    assert.match(c.args.p_notes, /\[\[SP:cash:2000:upi:3000\]\]/); assert.ok(c.args.p_notes.startsWith('Walk-in')); noDirect();
+    assert.equal(r.payment_method, 'upi'); assert.match(r.notes, /\[\[SP:cash:2000:upi:3000\]\]/, 'database notes missing split tag');
+    assert.equal(S.dialogs.alerts.length, 0, JSON.stringify(S.dialogs.alerts));
+  }, defLine('dvBillingSave'));
+  await check('dvBillingSave completing a partial payment clears [[PAID:..]] (notes → clean text), payment_method becomes the chosen mode', async () => {
+    const r = await bill(bk({ id: 'BL2', loc_id: b0, price: 3500, payment_method: 'pending', notes: 'Walk-in [[PAID:2500:cash]]' }), { 'bl-pm-BL2': 'cash' });
+    const c = S.mock.calls.find(x => x.rpc === 'update_booking_notes'); assert.ok(c, 'update_booking_notes not called'); assert.equal(c.args.p_notes, 'Walk-in'); noDirect();
+    assert.ok(!/PAID/.test(r.notes), 'PAID tag still in database notes: ' + r.notes); assert.equal(r.payment_method, 'cash'); assert.equal(S.dialogs.alerts.length, 0, JSON.stringify(S.dialogs.alerts));
+    const r2 = await bill(bk({ id: 'BL3', loc_id: b0, price: 3500, payment_method: 'pending', notes: 'None [[PAID:2500:cash]]' }), { 'bl-pm-BL3': 'cash' });
+    assert.equal(r2.notes, 'None', 'notes that become empty must be stored as "None"');
+  }, defLine('dvBillingSave'));
+  await check('dvBillingSave removing a split clears the old [[SP:..]] tag', async () => {
+    const r = await bill(bk({ id: 'BL4', loc_id: b0, price: 5000, payment_method: 'upi', notes: 'Walk-in [[SP:cash:2000:upi:3000]]' }), { 'bl-pm-BL4': 'upi' });
+    const c = S.mock.calls.find(x => x.rpc === 'update_booking_notes'); assert.ok(c); assert.ok(!/SP:/.test(c.args.p_notes)); assert.ok(!/SP:/.test(r.notes)); noDirect();
+  }, defLine('dvBillingSave'));
+  await check('dvBillingSave: no notes change → no notes write; a failing notes write is SHOWN (rpc error / refusal), not swallowed', async () => {
+    await bill(bk({ id: 'BL5', loc_id: b0, price: 1000, payment_method: 'pending', notes: 'plain' }), { 'bl-pm-BL5': 'cash' });
+    assert.ok(!S.mock.calls.some(x => x.rpc === 'update_booking_notes'), 'needless notes write');
+    await bill(bk({ id: 'BL6', loc_id: b0, price: 5000, payment_method: 'pending', notes: 'x' }), { 'bl-pm-BL6': 'cash', 'bl-sa1-BL6': '2000', 'bl-sm2-BL6': 'upi' },
+      { split: true, rpc: (n) => n === 'update_booking_notes' ? { data: null, error: { message: 'boom' } } : { data: 'ok', error: null } });
+    assert.ok(S.dialogs.alerts.some(a => /split-payment note could not be saved: boom/.test(a)), 'error not surfaced: ' + JSON.stringify(S.dialogs.alerts));
+  }, defLine('persistBookingNotes'));
+  await check('dvBillingSave: rpc missing → legacy direct-update fallback; on v2 the denial is shown', async () => {
+    await bill(bk({ id: 'BL7', loc_id: b0, price: 5000, payment_method: 'pending', notes: 'x' }), { 'bl-pm-BL7': 'cash', 'bl-sa1-BL7': '2000', 'bl-sm2-BL7': 'upi' },
+      { split: true, rpc: n => n === 'update_booking_notes' ? { data: null, error: { message: 'Could not find the function public.update_booking_notes', code: 'PGRST202' } } : { data: 'ok', error: null } });
+    assert.equal(S.mock.calls.filter(x => x.table === 'bookings' && x.op === 'update').length, 1, 'no fallback update');
+    if (S.run('V2')) assert.ok(S.dialogs.alerts.some(a => /permission denied/.test(a)), 'v2 denial not shown'); else assert.equal(S.dialogs.alerts.length, 0);
+  }, defLine('persistBookingNotes'));
+  await check('migration 20261202000200: both functions SECURITY DEFINER + auth.uid() + staff_ok, revoke anon / grant authenticated', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261202000200_booking_name_and_notes_rpcs.sql'), 'utf8');
+    for (const re of [/function public\.update_booking_guest_name\(\s*p_booking_id uuid,\s*p_name\s+text\s*\)/, /function public\.update_booking_notes\(\s*p_booking_id uuid,\s*p_notes\s+text\s*\)/,
+      /security definer/, /auth\.uid\(\) is null/, /private\.staff_ok\(b\.tenant_id, b\.branch_id\)/, /v_name = ''/, /set name = v_name/, /set notes = v_notes/,
+      /revoke all on function public\.update_booking_guest_name\(uuid, text\) from public, anon;/, /revoke all on function public\.update_booking_notes\(uuid, text\)\s+from public, anon;/,
+      /grant execute on function public\.update_booking_guest_name\(uuid, text\) to authenticated;/, /grant execute on function public\.update_booking_notes\(uuid, text\)\s+to authenticated;/])
+      assert.match(sql, re);
+    assert.equal((sql.match(/security definer/g) || []).length, 2);
+  }, 'supabase/migrations/20261202000200_booking_name_and_notes_rpcs.sql');
 }
 
 /* ================================================================== AREA 8 — roster */

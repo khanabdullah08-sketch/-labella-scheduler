@@ -596,8 +596,8 @@ function dvGuestNameEdit(id, spanEl) {
     });
 }
 async function dvGuestNameSave(id, newName) {
-    const { error } = await sb.from('bookings').update({ name: newName }).eq('id', id);
-    if (error) { alert('Could not save name: ' + error.message); return; }
+    const err = await persistGuestName(id, newName);
+    if (err) { alert('Could not save name: ' + err); return; }
     const b = DV.rows.find(r => r.id === id);
     if (b) b.name = newName;
     dvList(); dvGrid();

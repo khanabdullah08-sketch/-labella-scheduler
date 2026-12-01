@@ -55,7 +55,7 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **RLS: staff cannot UPDATE `bookings` directly (v2):** migration 0008 grants authenticated staff `update (status)` only; every other booking change must go through a SECURITY DEFINER rpc. Upgrade metadata (`[[PAID:amt:mode]]` + `payment_method='pending'`) is now written by `public.mark_booking_upgrade_pending(p_booking_id, p_notes)` (`supabase/migrations/20261202000100_mark_booking_upgrade_pending.sql`, **run it in Supabase**): auth.uid() + `private.staff_ok` + confirmed-only (same pattern as `update_booking_billing`), validates the PAID amount (1..net total), refuses membership-paid bookings (`membership_booking`), granted to `authenticated` only (revoked from `anon`: the function needs a logged-in staff user anyway). Client: `persistUpgradeBalance()` in utils.js, used by `dvDurSave` and `dvRescheduleSave`; falls back to the old direct update only if the function does not exist (legacy DB). `verify-today.mjs` mock denies direct bookings updates on v2 with `permission denied for table bookings`.
 
-**KNOWN ISSUES (same RLS root cause, NOT yet fixed — need their own rpc):** (1) inline guest-name edit `dvGuestNameSave()` does `bookings.update({name})` → denied on v2 (shown as WARN in verify-today); (2) `dvBillingSave()` writes the `[[SP:..]]` split tag / strips `[[PAID:..]]` with direct `bookings.update({notes})` and ignores the error (billing.js ~L183-191) → on v2 those notes silently do not persist.
+**Guest-name edit + billing notes via rpc (fixed):** `supabase/migrations/20261202000200_booking_name_and_notes_rpcs.sql` (**run it in Supabase**) adds `public.update_booking_guest_name(p_booking_id, p_name)` and `public.update_booking_notes(p_booking_id, p_notes)` (SECURITY DEFINER, auth.uid() + `private.staff_ok`, revoke anon / grant authenticated). Client helpers in `utils.js`: `bookingRpc()` (rpc first; direct-update fallback ONLY when the function is not installed, i.e. legacy DB; every failure is returned as text) → `persistUpgradeBalance`, `persistGuestName` (`dvGuestNameSave`), `persistBookingNotes` (`dvBillingSave`: persists `[[SP]]`, clears `[[PAID]]`, and now ALERTS if the notes write fails instead of ignoring it). No direct `bookings.update` remains except status changes (`dvMark`, column-granted) and the legacy fallbacks. verify-today runs all of this against the strict v2 RLS mock: 0 FAIL, 0 WARN.
 
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
@@ -160,7 +160,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  # FAST VERIFICATION (standard, run after every change; 161 checks, both tenants, no network):
+  # FAST VERIFICATION (standard, run after every change; 176 checks, both tenants, no network):
   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check

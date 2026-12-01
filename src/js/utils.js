@@ -109,24 +109,32 @@ function bookingDbErrorText(error) {
                'Ask the admin to apply migration 20261201000100_fix_bookings_check_midnight.sql (see handoff.md). Nothing was changed.';
     return m;
 }
-/** Persist the upgrade-balance metadata. Staff sessions cannot UPDATE bookings directly (RLS), so this goes through the
- *  SECURITY DEFINER rpc mark_booking_upgrade_pending (20261202000100). If that function is not installed (e.g. the legacy
- *  Thalasso database), fall back to the old direct update. Returns '' on success, otherwise a message for the user. */
-async function persistUpgradeBalance(id, up) {
-    const { data, error } = await sb.rpc('mark_booking_upgrade_pending', { p_booking_id: id, p_notes: up.notes });
+/** True when a PostgREST/Postgres error means "this rpc is not installed" (e.g. the legacy Thalasso database). */
+const isMissingRpc = error => !!error && (error.code === 'PGRST202' || /could not find the function|does not exist/i.test(error.message || ''));
+/** Staff sessions cannot UPDATE public.bookings directly (RLS: status only), so booking edits go through SECURITY DEFINER
+ *  rpcs. Calls the rpc; if it is not installed, runs `fallback` (the old direct update, still valid on the legacy DB).
+ *  Returns '' on success, otherwise a message for the user (never silent). `refusals` maps rpc result codes to text. */
+async function bookingRpc(name, args, fallback, refusals) {
+    const { data, error } = await sb.rpc(name, args);
     if (error) {
-        if (/could not find the function|PGRST202|does not exist/i.test(error.message || '') || error.code === 'PGRST202') {
-            const r = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
-            return r.error ? r.error.message : '';
-        }
+        if (isMissingRpc(error) && fallback) { const r = await fallback(); return r && r.error ? r.error.message : ''; }
         return error.message;
     }
     if (data === 'ok') return '';
-    return ({ no_booking: 'booking not found or not yours to change',
-              not_confirmed: 'only confirmed bookings can be changed',
-              membership_booking: 'this booking was paid with a membership / gift certificate — adjust the balance in Billing',
-              invalid: 'the paid amount is not valid for this booking' })[data] || ('unexpected result: ' + data);
+    return ((refusals || {})[data]) || ({ no_booking: 'booking not found or not yours to change', invalid: 'that value is not valid' })[data] || ('unexpected result: ' + data);
 }
+/** Persist the upgrade-balance metadata (rpc mark_booking_upgrade_pending, 20261202000100). */
+const persistUpgradeBalance = (id, up) => bookingRpc('mark_booking_upgrade_pending', { p_booking_id: id, p_notes: up.notes },
+    () => sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id),
+    { not_confirmed: 'only confirmed bookings can be changed',
+      membership_booking: 'this booking was paid with a membership / gift certificate — adjust the balance in Billing',
+      invalid: 'the paid amount is not valid for this booking' });
+/** Inline guest-name edit (rpc update_booking_guest_name, 20261202000200). */
+const persistGuestName = (id, name) => bookingRpc('update_booking_guest_name', { p_booking_id: id, p_name: name },
+    () => sb.from('bookings').update({ name }).eq('id', id), { invalid: 'the name is empty or too long' });
+/** Billing: split-payment tag / cleared [[PAID]] tag (rpc update_booking_notes, 20261202000200). */
+const persistBookingNotes = (id, notes) => bookingRpc('update_booking_notes', { p_booking_id: id, p_notes: notes },
+    () => sb.from('bookings').update({ notes }).eq('id', id), { invalid: 'the note is too long' });
 /** Shared by Change Duration and Change Therapy/Time. Pure: no I/O.
  *  Works out how much the guest has ALREADY paid and, when the new price exceeds it, returns the notes +
  *  payment_method to write so the row shows "Paid X / Y Pending", the Pay button, the PENDING badge and

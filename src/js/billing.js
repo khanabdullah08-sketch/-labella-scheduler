@@ -174,21 +174,16 @@ async function dvBillingSave(id, btn) {
         no_booking: 'Booking not found or not yours to change.' }[data];
     if (blMsg) { alert(blMsg); return; }
     else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
-    /* FIX #4: persist split payment tag by patching the notes column directly */
-    /* Feature 3: strip [[PAID:...]] tag when payment is now complete */
+    /* Persist the split-payment tag / clear the partial-payment tag in notes. Direct UPDATEs are denied for staff (RLS),
+       so this uses the update_booking_notes rpc, and any failure is shown instead of being swallowed. */
     const paidEntry = parsePaidFromNotes(b.notes);
-    if (splitOn) {
-        const cleanedNotes = stripAllMeta(b.notes || '');
-        const newNotes = cleanedNotes + splitNoteTag;
-        await sb.from('bookings').update({ notes: newNotes }).eq('id', id);
-    } else if (paidEntry) {
-        /* Partial payment is now being completed — strip [[PAID:...]] tag */
-        const cleanedNotes = stripAllMeta(b.notes || '');
-        await sb.from('bookings').update({ notes: cleanedNotes || 'None' }).eq('id', id);
-    } else {
-        /* If split was removed, strip any existing [[SP:...]] tag */
-        const cleaned = stripSplitNote(b.notes || '');
-        if (cleaned !== (b.notes || '')) await sb.from('bookings').update({ notes: cleaned }).eq('id', id);
+    let newNotes = null;                                    // null = leave notes alone
+    if (splitOn)        newNotes = stripAllMeta(b.notes || '') + splitNoteTag;          // keep [[SP]], drop [[PAID]]
+    else if (paidEntry) newNotes = stripAllMeta(b.notes || '') || 'None';               // balance collected: strip [[PAID]] (and any [[SP]])
+    else { const cleaned = stripSplitNote(b.notes || ''); if (cleaned !== (b.notes || '')) newNotes = cleaned || 'None'; }  // split removed
+    if (newNotes !== null) {
+        const nErr = await persistBookingNotes(id, newNotes);
+        if (nErr) alert('Billing was saved, but the ' + (splitOn ? 'split-payment' : 'payment') + ' note could not be saved: ' + nErr);
     }
     dvLoad();
 }
