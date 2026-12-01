@@ -109,6 +109,24 @@ function bookingDbErrorText(error) {
                'Ask the admin to apply migration 20261201000100_fix_bookings_check_midnight.sql (see handoff.md). Nothing was changed.';
     return m;
 }
+/** Persist the upgrade-balance metadata. Staff sessions cannot UPDATE bookings directly (RLS), so this goes through the
+ *  SECURITY DEFINER rpc mark_booking_upgrade_pending (20261202000100). If that function is not installed (e.g. the legacy
+ *  Thalasso database), fall back to the old direct update. Returns '' on success, otherwise a message for the user. */
+async function persistUpgradeBalance(id, up) {
+    const { data, error } = await sb.rpc('mark_booking_upgrade_pending', { p_booking_id: id, p_notes: up.notes });
+    if (error) {
+        if (/could not find the function|PGRST202|does not exist/i.test(error.message || '') || error.code === 'PGRST202') {
+            const r = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
+            return r.error ? r.error.message : '';
+        }
+        return error.message;
+    }
+    if (data === 'ok') return '';
+    return ({ no_booking: 'booking not found or not yours to change',
+              not_confirmed: 'only confirmed bookings can be changed',
+              membership_booking: 'this booking was paid with a membership / gift certificate — adjust the balance in Billing',
+              invalid: 'the paid amount is not valid for this booking' })[data] || ('unexpected result: ' + data);
+}
 /** Shared by Change Duration and Change Therapy/Time. Pure: no I/O.
  *  Works out how much the guest has ALREADY paid and, when the new price exceeds it, returns the notes +
  *  payment_method to write so the row shows "Paid X / Y Pending", the Pay button, the PENDING badge and

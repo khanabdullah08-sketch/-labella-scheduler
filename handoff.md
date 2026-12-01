@@ -53,6 +53,10 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **2nd therapist = type-to-search:** New Booking `#aTher2` is a text `<input list=aTher2List>` + `<datalist>` of ARRIVED, free therapists (excluding the primary). `resolveTherapistByName()` (utils.js): case-insensitive exact, else unique prefix; ambiguous/unknown blocks the booking with a message; blank = none. Legacy (non-v2) backend now assigns the 2nd slot via `assign_therapist(p_slot:'secondary')` right after insert. On a booking row, "Assign 2nd" (⋯ menu) or clicking the `+Name` opens an inline panel (input+datalist, Save / Clear (remove) / Enter); empty = `therapist_id_2 = null` via `assign_therapist(null,'secondary')`, then `dvLoad()` (→ `thLoad()` roster availability, `dvList`, `dvGrid`).
 
+**RLS: staff cannot UPDATE `bookings` directly (v2):** migration 0008 grants authenticated staff `update (status)` only; every other booking change must go through a SECURITY DEFINER rpc. Upgrade metadata (`[[PAID:amt:mode]]` + `payment_method='pending'`) is now written by `public.mark_booking_upgrade_pending(p_booking_id, p_notes)` (`supabase/migrations/20261202000100_mark_booking_upgrade_pending.sql`, **run it in Supabase**): auth.uid() + `private.staff_ok` + confirmed-only (same pattern as `update_booking_billing`), validates the PAID amount (1..net total), refuses membership-paid bookings (`membership_booking`), granted to `authenticated` only (revoked from `anon`: the function needs a logged-in staff user anyway). Client: `persistUpgradeBalance()` in utils.js, used by `dvDurSave` and `dvRescheduleSave`; falls back to the old direct update only if the function does not exist (legacy DB). `verify-today.mjs` mock denies direct bookings updates on v2 with `permission denied for table bookings`.
+
+**KNOWN ISSUES (same RLS root cause, NOT yet fixed — need their own rpc):** (1) inline guest-name edit `dvGuestNameSave()` does `bookings.update({name})` → denied on v2 (shown as WARN in verify-today); (2) `dvBillingSave()` writes the `[[SP:..]]` split tag / strips `[[PAID:..]]` with direct `bookings.update({notes})` and ignores the error (billing.js ~L183-191) → on v2 those notes silently do not persist.
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
@@ -156,7 +160,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  # FAST VERIFICATION (standard, run after every change; 152 checks, both tenants, no network):
+  # FAST VERIFICATION (standard, run after every change; 161 checks, both tenants, no network):
   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check

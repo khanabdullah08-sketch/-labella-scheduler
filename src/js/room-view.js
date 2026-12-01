@@ -750,8 +750,8 @@ async function dvDurSave(id) {
 
     /* Upgrade above what was already paid: keep [[PAID:amt:mode]] and flag the balance as pending */
     if (up.isUpgrade) {
-        const { error: pErr } = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
-        if (pErr) alert('Session changed, but the balance could not be recorded: ' + pErr.message);
+        const pErr = await persistUpgradeBalance(id, up);
+        if (pErr) alert('Session changed, but the balance could not be recorded: ' + pErr);
         else alert(up.message);
     }
     dvLoad();
@@ -870,8 +870,8 @@ async function dvRescheduleSave(id, btn) {
         if (fresh && typeof fresh.price === 'number') {
             const up = applyUpgradeBalanceMeta(b, fresh.price);
             if (up.isUpgrade) {
-                const { error: pErr } = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
-                if (pErr) alert('Booking changed, but the balance could not be recorded: ' + pErr.message);
+                const pErr = await persistUpgradeBalance(id, up);
+                if (pErr) alert('Booking changed, but the balance could not be recorded: ' + pErr);
                 else alert(up.message);
             }
         }
