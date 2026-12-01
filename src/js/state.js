@@ -1,0 +1,108 @@
+/* ============================================================
+   src/js/state.js — Tenant config, branches, menus, booking state + all shared mutable globals (DV, TH, MP, EXP, timers)
+   Concatenated at build time by scripts/build.mjs (no ES modules).
+   ============================================================ */
+/* ============================================================
+   1. TENANT CONFIG
+   Injected at build time as window.APP_CONFIG (see scripts/build.mjs).
+   Nothing client-specific may be hardcoded in this file — it lives in
+   tenants/<slug>/tenant.json and tenants/<slug>/catalog.json.
+   ============================================================ */
+const CFG = window.APP_CONFIG;
+const RULES = CFG.rules;
+
+const SUPA_URL = CFG.supabase.url;
+const SUPA_KEY = CFG.supabase.anonKey;
+const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+
+/* Two database flavours share this engine:
+   legacy = the original single-tenant project (browser sends room count / price, fixed hours);
+   v2     = shared multi-tenant project (database decides rooms, hours, price, reference). */
+const V2 = CFG.backend === 'v2';
+const TENANT = CFG.tenant;
+
+/* Optional staff-console features, switched per client in tenant.json ("features"). Anything missing = off. */
+const FEATURES = Object.assign({ addons: false, roomAssign: false, adjustSession: false }, CFG.features || {});
+const ADDON_MAX = 100000;                    // same limit as the database (bookings.addon_amt)
+const DUR_MIN = 15, DUR_MAX = 240;           // custom session length limits (adjust_session)
+
+const SLOT_STEP     = RULES.slotStep;
+const BUFFER_MINS   = RULES.bufferMins ?? 0; // cleaning gap between sessions (0 = back-to-back allowed)
+const LEAD_MINS     = RULES.leadMins;        // minimum notice for same-day bookings
+const HOLD_MINS     = RULES.holdMinutes;     // must match the hold length enforced in the database
+const BOOKING_DAYS  = RULES.bookingDays;     // how many days ahead guests can book
+const TH_MAX        = RULES.therapistMax;    // therapists per branch per day
+const GST_PCT       = Number(RULES.digitalGstPercent) || 0;  // 5 for LaBella, 0 for Thalasso
+
+/* ============================================================
+   2. BRANCHES  (id, name, shortName, city, phone, address, rooms, menu,
+                 optional openMin / closeMin overriding the tenant default)
+   ============================================================ */
+const LOCATIONS = CFG.branches;
+const ROOMS = Object.fromEntries(LOCATIONS.map(l => [l.id, l.rooms]));
+const branchOf = id => LOCATIONS.find(l => l.id === id);
+const openOf   = id => { const b = branchOf(id); return b && b.openMin  != null ? b.openMin  : RULES.openMin; };
+const closeOf  = id => { const b = branchOf(id); return b && b.closeMin != null ? b.closeMin : RULES.closeMin; };
+
+/* ============================================================
+   3. SERVICES MENUS  (each branch points at a named menu)
+   ============================================================ */
+/* The menus baked into the page (catalog.json) are only the starting point / offline fallback.
+   On the v2 backend loadLiveCatalog() replaces them with the live prices from get_catalog(). */
+let MENU_LIST = CFG.menus;
+let MENUS = {};
+const indexMenus = () => { MENUS = Object.fromEntries(LOCATIONS.map(l => [l.id, MENU_LIST[l.menu]])); };
+indexMenus();
+const defaultMenu = () => MENU_LIST[CFG.defaultMenu] || [];
+const menuFor = id => MENUS[id] || defaultMenu();
+
+/* Active menu — swapped when the guest picks a branch. Must be `let`, not `const`. */
+let SERVICES = defaultMenu();
+
+/** Fetch the live menu + prices (v2 only). Returns true when the page now shows live data.
+ *  Any failure keeps the baked-in menu, so the page still works; the database refuses a stale price anyway. */
+async function loadLiveCatalog() {
+    if (!V2) return false;
+    try {
+        const { data, error } = await sb.rpc('get_catalog', { p_slug: TENANT });
+        if (error || !data || !data.menus || typeof data.menus !== 'object') return false;
+        const live = {};
+        for (const [code, list] of Object.entries(data.menus)) {
+            live[code] = (Array.isArray(list) ? list : [])
+                .map(s => ({ ...s, options: (Array.isArray(s.options) ? s.options : [])
+                    .map(o => ({ duration: Number(o.duration), price: Number(o.price) })) }))
+                .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
+        }
+        MENU_LIST = { ...CFG.menus, ...live };
+        indexMenus();
+        SERVICES = bookingState.location ? menuFor(bookingState.location.id) : defaultMenu();
+        if (bookingState.step <= 2) { renderCategories(); renderServices('All'); }
+        dvFillSrv();
+        return true;
+    } catch (e) {
+        console.warn('Live menu unavailable, using the built-in menu.', e);
+        return false;
+    }
+}
+
+
+
+/* ============================================================
+   4. STATE + HELPERS
+   ============================================================ */
+let bookingState = { step: 1, location: null, service: null, selectedOption: null,
+                     date: null, timeSlot: null, startMinutes: null, customer: {} };
+
+let holdToken = null, holdDeadline = null, holdTicker = null;
+
+
+/* ---- shared mutable globals (moved here from the sections that use them) ---- */
+let DV = { date: null, branch: 'all', rows: [] };
+let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null };
+/* Click-timer state for unassigned blocks (single-click vs double-click) */
+const _dvClickTimers = {};
+let TH = { date: null, loc: null, roster: [], bookings: [], cands: [] };
+let aTherTimer = null;
+let aTher2Timer = null;
+let EXP = { rows: [], canEdit: false, uuidCache: {} };
+let _clientCodeTimer = null;

@@ -1,0 +1,101 @@
+/* ============================================================
+   src/js/utils.js — Pure helpers: formatting, split/partial-payment note tags, GST, phone cleaning
+   Concatenated at build time by scripts/build.mjs (no ES modules).
+   ============================================================ */
+const pad2 = n => String(n).padStart(2, '0');
+const ymdLocal = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+function minsToText(m) {
+    const h = Math.floor(m / 60), mm = m % 60;
+    return (h % 12 || 12) + ':' + pad2(mm) + ' ' + (h >= 12 ? 'PM' : 'AM');
+}
+const money = n => CFG.locale.currencySymbol + (Number(n) || 0).toLocaleString(CFG.locale.numberLocale);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ============================================================
+   SPLIT-PAYMENT HELPERS
+   Storage: dominant non-cash mode stored in payment_method (RPC-safe).
+   Full split breakdown encoded as [[SP:mode1:amt1:mode2:amt2]] appended
+   to the notes column — no schema change needed, fully backward-compat.
+   ============================================================ */
+const CASH_MODES = ['cash', 'membership', 'pending'];
+const PM_LABELS = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
+const pmShort = m => PM_LABELS[m] || (m ? m.charAt(0).toUpperCase() + m.slice(1) : '?');
+/* Parse [[SP:mode1:amt1:mode2:amt2]] from a notes string */
+function parseSplitFromNotes(notes) {
+    const m = String(notes || '').match(/\[\[SP:(\w+):(\d+):(\w+):(\d+)\]\]/);
+    if (!m) return null;
+    return [{ mode: m[1], amt: Number(m[2]) }, { mode: m[3], amt: Number(m[4]) }];
+}
+/* Strip the [[SP:...]] marker before showing notes to users */
+const stripSplitNote = notes => String(notes || '').replace(/\s*\[\[SP:[^\]]+\]\]/g, '').replace(/^\s*\|\s*/, '').trim();
+/* Return the dominant (first non-cash, or first) mode for a split booking */
+function splitDominantMode(mode1, mode2) {
+    if (!CASH_MODES.includes(mode1)) return mode1;
+    if (!CASH_MODES.includes(mode2 || '')) return mode2;
+    return mode1 || 'cash';
+}
+/* Amount subject to GST (non-cash portion of payment) */
+function pmNonCashAmt(pm, totalNet, splitData) {
+    if (splitData) {
+        return splitData.filter(p => !CASH_MODES.includes(p.mode)).reduce((s, p) => s + p.amt, 0);
+    }
+    return CASH_MODES.includes(pm || 'pending') ? 0 : totalNet;
+}
+/* Correctly computed GST for a booking row — honours split-payment non-cash-only rule */
+function computeGstAmt(b) {
+    if (!GST_PCT) return b.gst_amt || 0;
+    const split = parseSplitFromNotes(b.notes);
+    const net = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+    const nc = pmNonCashAmt(b.payment_method || 'pending', net, split);
+    return Math.round(Math.min(nc, net) * GST_PCT / 100);
+}
+/* Build the [[SP:...]] notes suffix and validate */
+function buildSplitPayload(pm1, raw1, pm2, raw2, totalNet, requireBothAmts) {
+    const a1 = Math.round(Number(raw1) || 0);
+    const a2 = requireBothAmts ? Math.round(Number(raw2) || 0) : (totalNet - a1);
+    if (a1 <= 0) return { err: 'Enter a valid amount for Mode 1.' };
+    if (a1 >= totalNet && requireBothAmts) return { err: 'Mode 1 amount must be less than the total.' };
+    if (a2 <= 0) return { err: 'Mode 2 amount cannot be zero — reduce Mode 1 amount.' };
+    if (a1 + a2 !== totalNet) return { err: 'Mode 1 + Mode 2 must equal the booking total (' + money(totalNet) + ').' };
+    if (pm1 === pm2) return { err: 'Mode 1 and Mode 2 must be different payment modes.' };
+    const noteTag = ' [[SP:' + pm1 + ':' + a1 + ':' + pm2 + ':' + a2 + ']]';
+    const dominant = splitDominantMode(pm1, pm2);
+    return { noteTag, dominant, a1, a2, err: null };
+}
+
+/* ============================================================
+   PARTIAL PAYMENT HELPERS  — [[PAID:amt:mode]] in notes
+   When a booking already has collected payment and the therapy/
+   duration is upgraded to a higher amount, we store the previously
+   collected amount so the billing panel can show the balance due.
+   Format: [[PAID:2500:cash]]  or  [[PAID:2500:split]] for splits.
+   ============================================================ */
+/** Parse [[PAID:amt:mode]] from a notes string. Returns {amt, mode} or null. */
+function parsePaidFromNotes(notes) {
+    const m = String(notes || '').match(/\[\[PAID:(\d+):(\w+)\]\]/);
+    if (!m) return null;
+    return { amt: Number(m[1]), mode: m[2] };
+}
+/** Strip [[PAID:...]] from notes */
+const stripPaidNote = notes => String(notes || '').replace(/\s*\[\[PAID:\d+:\w+\]\]/g, '').trim();
+/** Build a [[PAID:amt:mode]] tag */
+const buildPaidTag = (amt, mode) => ' [[PAID:' + amt + ':' + mode + ']]';
+/** Strip all metadata tags (SP and PAID) for clean user-facing display */
+const stripAllMeta = notes => stripSplitNote(stripPaidNote(String(notes || '')));
+/** Compute how much of the booking total is still unpaid.
+ *  Returns 0 if no prior payment recorded, or if fully paid. */
+function pendingBalance(b) {
+    const paid = parsePaidFromNotes(b.notes);
+    if (!paid) return 0;
+    const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    return Math.max(0, netTotal - paid.amt);
+}
+
+
+const capOf = id => ROOMS[id] || 4;
+const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const PHONE_CORE = CFG.locale.phonePattern;   // e.g. [6-9]\d{9}
+const PHONE_RE = new RegExp('^' + PHONE_CORE + '$');
+const PHONE_PREFIX_RE = new RegExp('^(00' + CFG.locale.countryCode + '|' + CFG.locale.countryCode + '|0)(?=' + PHONE_CORE + '$)');
+const cleanPhone = v => String(v || '').replace(/\D/g, '').replace(PHONE_PREFIX_RE, '');
+

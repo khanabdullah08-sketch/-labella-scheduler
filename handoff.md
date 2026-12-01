@@ -37,10 +37,7 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 - ✅ **Click client name to edit inline** (clicking name in table row replaces it with an `<input>`; Enter saves to Supabase `bookings.name`, updates in-memory list, re-renders dvList+dvGrid; Escape cancels; no modal needed)
 - ✅ **Partial payment & balance due on upgrades** (`[[PAID:amt:mode]]` metadata tag in `notes`; when therapy/duration upgraded with existing payment, prior paid amount preserved; `Amount & Payment` cell shows `Paid ₹X · ₹Y Pending`; room-view PENDING badge on balance bookings; billing panel shows partial banner and pre-fills balance; GST applied only to new non-cash balance portion; dvKpi NET REVENUE counts already-collected partial amounts)
 
-**Immediate next step — Modularise `src/app.js` into `src/js/*.js`:**
-- `src/app.js` has grown to ~2900 lines; split into focused modules: `src/js/state.js` (DV/TH globals), `src/js/booking-form.js` (dvAddBooking, handleFormSubmit), `src/js/room-view.js` (dvGrid, dvKpi, dvList), `src/js/roster.js` (thLoad, thRollover, thCandidates), `src/js/billing.js` (dvBillingToggle, dvBillingSave, computeGstAmt), `src/js/utils.js` (esc, money, minsToText, parsePaidFromNotes, etc.)
-- Build script (`scripts/build.mjs`) to concatenate modules in dependency order before injecting into template
-- No runtime framework change — still vanilla JS; modules are build-time concatenation, not ES module imports (avoids CSP/CORS issues with Supabase-hosted HTML)
+**Modularisation DONE — `src/app.js` is now `src/js/*.js`** (see file map in section 3). `scripts/build.mjs` concatenates them in exact order into one classic script `dist/app.js` (no ES modules, no runtime imports). All globals are shared; order only matters for load-time statements.
 
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
@@ -53,13 +50,19 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 | File | Purpose |
 |------|---------|
-| `src/app.js` | Main state engine: booking workflow, RPCs, Room View, Roster, billing, split payment parsing (`[[SP:...]]`), GST |
+| `src/js/state.js` | (1) Tenant config/consts, branches, menus, `bookingState`, and all shared mutable globals: `DV`, `TH`, `MP`, `EXP`, click/refresh timers |
+| `src/js/utils.js` | (2) `pad2`, `money`, `esc`, `minsToText`, split-payment (`[[SP:..]]`) + partial-paid (`[[PAID:..]]`) helpers, `computeGstAmt`, phone cleaning |
+| `src/js/booking-form.js` | (3) Guest flow (steps 1-4, holds, .ics) + staff walk-in form: `dvAddBooking`, GST preview, split UI, client-code / membership lookup |
+| `src/js/room-view.js` | (4) Day View console, `dvLoad`, `dvKpi`, `dvGrid`, `dvList`, room assign, duration/reschedule, end therapy, CSV |
+| `src/js/roster.js` | (5) `thLoad`, rollover, `thCandidates`, auto-assign, arrival edits, shift end/reopen |
+| `src/js/billing.js` | (6) `dvBillingToggle/Save`, billing split helpers, billing-panel membership lookup |
+| `src/js/admin.js` | (7) Owner/manager: menu & prices editor, branch hours, expenses ledger, memberships panel |
 | `src/index.template.html` | Shared HTML template; build script injects CSS, config, Supabase SDK |
 | `tenants/thalasso/tenant.json` | Thalasso config: 4 branches, `GST_PCT: 0`, `bufferMins: 0`, legacy backend |
 | `tenants/thalasso/catalog.json` | Thalasso service menu (therapies, durations, prices) |
 | `tenants/labella/tenant.json` | LaBella config: 2 branches, `GST_PCT: 5`, `bufferMins: 0`, v2 backend |
 | `tenants/labella/catalog.json` | LaBella service menu (treatments, durations, prices) |
-| `scripts/build.mjs` | Multi-tenant bundler; injects config into `dist/` |
+| `scripts/build.mjs` | Multi-tenant bundler; `JS_MODULES` array defines concat order (state, utils, booking-form, room-view, roster, billing, admin); injects config into `dist/` |
 | `supabase/migrations/` | Database schemas (legacy & v2) |
 
 **Build Commands:**
@@ -138,7 +141,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  node --check src/app.js              # Syntax validation
+  node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check
   git --no-pager <cmd>                 # Git with --no-pager
 ```
@@ -194,5 +197,5 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
 
 - **Generated:** 2026-12-01
 - **Branch:** `main`
-- **Status:** Batch 1 + Batch 2 fully merged to main; Room View rebuilt as full-width flexbox grid
-- **Next Review:** After modularising `src/app.js` → `src/js/*.js` / Module A dashboard
+- **Status:** Batch 1 + 2 merged; `src/app.js` modularised into `src/js/*.js` (build verified for thalasso)
+- **Next Review:** Module A dashboard
