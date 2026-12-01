@@ -28,6 +28,12 @@
         .no-scrollbar::-webkit-scrollbar { display: none; }
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         @media print { #holdBar, .no-print { display: none !important; } }
+        /* Excel-style booking table highlight (dvJumpToBooking) */
+        .bk-highlight { outline: 2px solid #f59e0b; outline-offset: -1px; background: #fffbeb !important; }
+        /* Alternating row shading for the booking table */
+        .bk-row:nth-child(4n+1), .bk-row:nth-child(4n+2) { background: #fff; }
+        .bk-row:nth-child(4n+3), .bk-row:nth-child(4n) { background: #fafaf9; }
+        .bk-row:hover { background: #eff6ff !important; }
     </style>
 </head>
 <body class="bg-sand-50 text-brand-900 font-sans min-h-screen antialiased selection:bg-brand-100 pb-12">

@@ -152,6 +152,34 @@ function buildSplitPayload(pm1, raw1, pm2, raw2, totalNet, requireBothAmts) {
     return { noteTag, dominant, a1, a2, err: null };
 }
 
+/* ============================================================
+   PARTIAL PAYMENT HELPERS  — [[PAID:amt:mode]] in notes
+   When a booking already has collected payment and the therapy/
+   duration is upgraded to a higher amount, we store the previously
+   collected amount so the billing panel can show the balance due.
+   Format: [[PAID:2500:cash]]  or  [[PAID:2500:split]] for splits.
+   ============================================================ */
+/** Parse [[PAID:amt:mode]] from a notes string. Returns {amt, mode} or null. */
+function parsePaidFromNotes(notes) {
+    const m = String(notes || '').match(/\[\[PAID:(\d+):(\w+)\]\]/);
+    if (!m) return null;
+    return { amt: Number(m[1]), mode: m[2] };
+}
+/** Strip [[PAID:...]] from notes */
+const stripPaidNote = notes => String(notes || '').replace(/\s*\[\[PAID:\d+:\w+\]\]/g, '').trim();
+/** Build a [[PAID:amt:mode]] tag */
+const buildPaidTag = (amt, mode) => ' [[PAID:' + amt + ':' + mode + ']]';
+/** Strip all metadata tags (SP and PAID) for clean user-facing display */
+const stripAllMeta = notes => stripSplitNote(stripPaidNote(String(notes || '')));
+/** Compute how much of the booking total is still unpaid.
+ *  Returns 0 if no prior payment recorded, or if fully paid. */
+function pendingBalance(b) {
+    const paid = parsePaidFromNotes(b.notes);
+    if (!paid) return 0;
+    const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    return Math.max(0, netTotal - paid.amt);
+}
+
 
 const capOf = id => ROOMS[id] || 4;
 const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
@@ -1202,17 +1230,29 @@ async function dvLoad() {
 function dvKpi() {
     const live    = DV.rows.filter(b => b.status === 'confirmed');
     /* FIX #3: NET REVENUE only counts bookings with a confirmed payment mode.
-       Bookings with 'pending' (or no payment) are excluded from revenue totals. */
+       Bookings with 'pending' (or no payment) are excluded from revenue totals.
+       Feature 3: Bookings with [[PAID:amt:mode]] tags count the already-collected
+       partial amount towards revenue even though payment_method is 'pending'. */
     const paid    = live.filter(b => b.payment_method && b.payment_method !== 'pending');
     const pendingB= live.filter(b => !b.payment_method || b.payment_method === 'pending');
+    /* For partial-payment bookings: count the already-paid portion in revenue */
+    const partialRevenue = pendingB.reduce((s, b) => {
+        const p = parsePaidFromNotes(b.notes);
+        return s + (p ? p.amt : 0);
+    }, 0);
     const addons   = paid.reduce((s, b) => s + (b.addon_amt    || 0), 0);
     const discounts= paid.reduce((s, b) => s + (b.discount_amt || 0), 0);
     const gross    = paid.reduce((s, b) => s + (b.price || 0) + (b.addon_amt || 0), 0);
-    const netRev   = gross - discounts;
+    const netRev   = gross - discounts + partialRevenue;
     /* FIX #5: use computeGstAmt so GST is computed on non-cash portion only */
     const gstTotal = paid.reduce((s, b) => s + computeGstAmt(b), 0);
     const grandTotal = netRev + gstTotal;
-    const pendingAmt = pendingB.reduce((s, b) => s + Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0)), 0);
+    /* Pending amount: for partial-payment bookings show only the balance, not full price */
+    const pendingAmt = pendingB.reduce((s, b) => {
+        const p = parsePaidFromNotes(b.notes);
+        const full = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+        return s + (p ? Math.max(0, full - p.amt) : full);
+    }, 0);
     const isToday  = DV.date === ymdLocal(new Date());
     const n        = nowMins();
     const busy     = live.filter(b => {
@@ -1275,7 +1315,9 @@ function dvGrid() {
         const k = capOf(DV.branch);
         const inSession = x => isToday && x.start_min <= n && (x.actual_end_min || x.end_min) > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
-        const isPending = x => !x.payment_method || x.payment_method === 'pending';
+        /* Feature 3: also show PENDING for bookings with a partial balance still due */
+        const isPending = x => !x.payment_method || x.payment_method === 'pending'
+            || (parsePaidFromNotes(x.notes) && Math.max(0, (x.price||0)+(x.addon_amt||0)-(x.discount_amt||0) - parsePaidFromNotes(x.notes).amt) > 0);
         const therNames = b => {
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
             const t2name = b.therapist_id_2 ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '') : '';
@@ -1401,90 +1443,186 @@ async function dvAssignRoomFromGrid(id, room, pickerEl) {
     dvLoad();
 }
 
-/* FIX #2: Click on assigned room block → jump to booking card + open billing section */
+/* FIX #2: Click on assigned room block → jump to booking row + open billing section */
 function dvJumpToBooking(id) {
-    const cardEl = document.getElementById('bk-' + id);
-    if (!cardEl) return;
-    cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    cardEl.classList.add('ring-2', 'ring-amber-400', 'ring-offset-1');
-    setTimeout(() => cardEl.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-1'), 2200);
-    const billingBtn = cardEl.querySelector('[data-billing-toggle]');
-    if (billingBtn && !cardEl.querySelector('.billing-panel')) billingBtn.click();
+    const rowEl = document.getElementById('bk-' + id);
+    if (!rowEl) return;
+    rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    rowEl.classList.add('bk-highlight');
+    setTimeout(() => rowEl.classList.remove('bk-highlight'), 2200);
+    /* Open billing panel: for table rows the panel lives just after the row */
+    const billingBtn = rowEl.querySelector('[data-billing-toggle]');
+    if (billingBtn) {
+        const panelId = 'billing-panel-' + id;
+        if (!document.getElementById(panelId)) billingBtn.click();
+    }
 }
 
+/* ============================================================
+   EXCEL-STYLE COMPACT BOOKING TABLE — dvList()
+   Each booking = 1 scannable row. id="bk-{id}" on <tr> so
+   dvJumpToBooking(id) can scroll & highlight the row.
+   Secondary actions grouped in a ⋯ More dropdown per row.
+   ============================================================ */
 function dvList() {
+    const wrap = document.getElementById('dvList');
     if (!DV.rows.length) {
-        document.getElementById('dvList').innerHTML =
-            '<div class="bg-white border border-sand-200 rounded-xl p-6 text-center text-sand-800 text-sm">No bookings for this day.</div>';
+        wrap.innerHTML = '<div class="bg-white border border-sand-200 rounded-xl p-6 text-center text-sand-800 text-sm">No bookings for this day.</div>';
         return;
     }
-    document.getElementById('dvList').innerHTML = DV.rows.map(b => {
-        const dead = b.status !== 'confirmed';
-        const tag = b.status === 'cancelled' ? 'bg-rose-100 text-rose-800'
-                  : b.status === 'noshow'    ? 'bg-amber-100 text-amber-800'
-                                             : 'bg-emerald-100 text-emerald-800';
-        const pmCls = { cash: 'bg-teal-100 text-teal-800', upi: 'bg-cyan-100 text-cyan-800',
-                        upi2: 'bg-cyan-200 text-cyan-900', card: 'bg-sky-100 text-sky-800',
-                        membership: 'bg-indigo-100 text-indigo-800', pending: 'bg-amber-100 text-amber-900' };
-        const pm = b.payment_method || 'pending';
-        const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
-        /* FIX #5: use computeGstAmt for non-cash-only GST */
-        const gstAmt   = computeGstAmt(b);
+    const pmCls = { cash: 'bg-teal-100 text-teal-800', upi: 'bg-cyan-100 text-cyan-800',
+                    upi2: 'bg-cyan-200 text-cyan-900', card: 'bg-sky-100 text-sky-800',
+                    membership: 'bg-indigo-100 text-indigo-800', pending: 'bg-amber-100 text-amber-900' };
+    const rows = DV.rows.map(b => {
+        const dead       = b.status !== 'confirmed';
+        const pm         = b.payment_method || 'pending';
+        const netTotal   = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+        const gstAmt     = computeGstAmt(b);
         const grandTotal = netTotal + gstAmt;
         const endedEarly = b.ended_early_at && b.actual_end_min;
-        const effEnd = endedEarly ? b.actual_end_min : b.end_min;
-        /* FIX #1: resolve 2nd therapist name from TH.roster (always pre-loaded now) */
-        const th2name = b.therapist_id_2
+        const effEnd     = endedEarly ? b.actual_end_min : b.end_min;
+        const th2name    = b.therapist_id_2
             ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)
             : '';
-        /* FIX #4: detect split payment from notes */
-        const splitData = parseSplitFromNotes(b.notes);
-        const pmBadge = splitData
-            ? esc(pmShort(splitData[0].mode) + ' ' + money(splitData[0].amt) + ' + ' + pmShort(splitData[1].mode) + ' ' + money(splitData[1].amt))
-            : esc(pm.charAt(0).toUpperCase() + pm.slice(1));
-        const pmBadgeCls = splitData ? 'bg-violet-100 text-violet-900' : (pmCls[pm] || 'bg-sand-100 text-sand-800');
-        const displayNotes = stripSplitNote(b.notes);
+        const splitData  = parseSplitFromNotes(b.notes);
+        const paidInfo   = parsePaidFromNotes(b.notes);
+        const balance    = paidInfo ? Math.max(0, netTotal - paidInfo.amt) : 0;
+        const hasBalance = paidInfo && balance > 0;
+        const statusCls  = b.status === 'cancelled' ? 'bg-rose-100 text-rose-800'
+                         : b.status === 'noshow'    ? 'bg-amber-100 text-amber-800'
+                                                    : 'bg-emerald-100 text-emerald-800';
+        /* Amount & Payment cell (Feature 3: partial payment) */
+        let amtCell;
+        if (hasBalance) {
+            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
+                      '<div class="text-[10px] text-teal-800">Paid ' + money(paidInfo.amt) + '</div>' +
+                      '<div class="text-[10px] font-bold text-rose-700">' + money(balance) + ' Pending</div>';
+        } else if (splitData) {
+            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
+                      '<div class="text-[10px] px-1 rounded bg-violet-100 text-violet-900 inline-block">' +
+                      esc(pmShort(splitData[0].mode) + ' ' + money(splitData[0].amt) + ' + ' + pmShort(splitData[1].mode) + ' ' + money(splitData[1].amt)) + '</div>';
+        } else {
+            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
+                      (gstAmt > 0 ? '<div class="text-[10px] text-sand-800">+GST ' + money(gstAmt) + '</div>' : '') +
+                      '<div><span class="text-[10px] px-1 rounded ' + (pmCls[pm] || 'bg-sand-100 text-sand-800') + '">' +
+                      esc(pm.charAt(0).toUpperCase() + pm.slice(1)) + '</span>' +
+                      (pm === 'pending' ? ' <span class="text-[10px] font-bold text-rose-700">PENDING</span>' : '') + '</div>';
+        }
+        const roomCell = FEATURES.roomAssign ? dvRoomSelect(b) : (b.room_no ? 'Room ' + b.room_no : '<span class="text-amber-700">—</span>');
+        const changeNote = b.orig_service_name ? 'Changed: ' + b.orig_service_name
+                         : b.orig_duration ? 'Changed: ' + b.orig_duration + 'min' : '';
+        const mI = [
+            dead ? '' : '<a href="tel:' + CFG.locale.dialCode + esc(b.phone) + '" class="block px-3 py-1.5 hover:bg-sand-100">📞 Call</a>',
+            dead ? '' : '<a href="https://wa.me/' + CFG.locale.countryCode + esc(b.phone) + '" target="_blank" class="block px-3 py-1.5 hover:bg-sand-100 text-emerald-800">💬 WhatsApp</a>',
+            dead ? '' : '<button onclick="dvAssign(\'' + b.id + '\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-indigo-800">' + (b.therapist_name ? '🔄 Change Therapist' : '👤 Assign') + '</button>',
+            dead ? '' : '<button onclick="dvAssign2(\'' + b.id + '\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-purple-800">' + (b.therapist_id_2 ? '🔄 Change 2nd' : '➕ 2nd Therapist') + '</button>',
+            (dead || !FEATURES.adjustSession) ? '' : '<button onclick="dvDurToggle(\'' + b.id + '\', document.getElementById(\'bkact-' + b.id + '\'))" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-violet-800">⏱ Change Duration</button>',
+            dead ? '' : '<button onclick="dvRescheduleToggle(\'' + b.id + '\', document.getElementById(\'bkact-' + b.id + '\'))" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-orange-800">📅 Change Therapy / Time</button>',
+            dead ? '' : '<button onclick="dvMark(\'' + b.id + '\',\'noshow\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-amber-800">🚫 No-show</button>',
+        ].filter(Boolean).join('');
+        const moreDd = mI ? (
+            '<div class="relative inline-block">'
+            + '<button onclick="dvMoreToggle(\'' + b.id + '\')" title="More" class="px-2 py-1 bg-sand-100 rounded text-[11px] font-bold hover:bg-sand-200">⋯</button>'
+            + '<div id="more-menu-' + b.id + '" class="hidden absolute right-0 top-full mt-1 z-30 bg-white border border-sand-200 rounded-xl shadow-lg min-w-max text-xs py-1">' + mI + '</div></div>'
+        ) : '';
+        const billingBtn = dead ? '' :
+            '<button data-billing-toggle id="bkact-' + b.id + '" onclick="dvBillingToggle(\'' + b.id + '\', this)" class="px-2 py-1 bg-teal-100 text-teal-800 rounded text-[11px] font-semibold hover:bg-teal-200">'
+            + (hasBalance ? '💳 Pay ' + money(balance) : '💳 Billing') + '</button>';
+        const endBtn = (dead || endedEarly) ? '' :
+            '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2 py-1 bg-rose-100 text-rose-800 rounded text-[11px] font-semibold hover:bg-rose-200">■ End</button>';
+        const therCell = b.therapist_name
+            ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700">+' + esc(th2name) + '</span>' : '')
+              + (b.therapist_requested ? '<br><span class="text-[9px] text-purple-500">★ req</span>' : '')
+            : '<span class="text-amber-700 text-[10px]">unassigned</span>';
+        const clientCell =
+            '<span class="dv-name-view font-semibold text-brand-900 cursor-pointer hover:underline hover:text-brand-600 group" '
+            + 'onclick="dvGuestNameEdit(\'' + b.id + '\', this)" title="Click to edit">'
+            + esc(b.name) + '<span class="text-[10px] opacity-0 group-hover:opacity-60 ml-0.5">✏</span></span>'
+            + '<div class="text-[10px] text-sand-800">' + esc(b.phone) + '</div>'
+            + (b.client_code ? '<div class="text-[10px] text-brand-500">ID: ' + esc(b.client_code) + '</div>' : '');
+        const srvShort = esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, ''));
+        const therapyCell = '<div class="font-semibold">' + srvShort + '</div>'
+            + '<div class="text-[10px] text-sand-800">' + b.duration + ' min'
+            + (b.addon_text ? ' +' + money(b.addon_amt) : '') + (b.discount_text ? ' -' + money(b.discount_amt) : '') + '</div>'
+            + (changeNote ? '<div class="text-[9px] text-amber-700" title="' + esc(changeNote) + '">⚡ changed</div>' : '')
+            + (b.source && b.source !== 'phone' ? '<div class="text-[9px] text-sand-500">' + esc(b.source) + '</div>' : '');
+        const timeCell = '<div class="font-bold">' + minsToText(b.start_min) + '</div>'
+            + '<div class="text-[10px] text-sand-800">–' + minsToText(effEnd) + (endedEarly ? ' <span class="text-rose-600">(early)</span>' : '') + '</div>'
+            + '<div class="text-[9px] font-mono text-sand-500">' + esc(b.ref || b.id.slice(0,8)) + '</div>'
+            + '<span class="inline-block text-[9px] px-1 rounded ' + statusCls + ' font-semibold">' + esc(b.status) + '</span>';
+        const rCls = dead ? 'opacity-60' : '';
         return (
-            '<div id="bk-' + b.id + '" class="bg-white border border-sand-200 rounded-xl p-3 transition-shadow' + (dead ? ' opacity-55' : '') + '">' +
-            '<div class="flex flex-wrap items-center gap-2 text-xs">' +
-            '<span class="font-extrabold text-brand-900">' + minsToText(b.start_min) + '–' + minsToText(effEnd) + (endedEarly ? ' <span class="text-rose-600 font-normal text-[10px]">(ended early)</span>' : '') + '</span>' +
-            '<span class="px-2 py-0.5 rounded-full ' + tag + ' font-semibold">' + esc(b.status) + '</span>' +
-            (endedEarly ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold text-[10px]">Ended early at ' + minsToText(b.actual_end_min) + '</span>' : '') +
-            (b.therapist_requested ? '<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold text-[10px]">Requested therapist</span>' : '') +
-            '<span class="px-2 py-0.5 rounded-full bg-sand-100 text-sand-800">' + esc(b.source) + '</span>' +
-            '<span class="px-2 py-0.5 rounded-full ' + (b.room_no ? 'bg-sand-100 text-sand-800 font-semibold' : 'bg-amber-100 text-amber-800') + '">' + (b.room_no ? 'Room ' + b.room_no : 'no room') + '</span>' +
-            '<span class="px-2 py-0.5 rounded-full ' + (b.therapist_name ? 'bg-indigo-100 text-indigo-800 font-semibold' : 'bg-amber-100 text-amber-800') + '">' + (b.therapist_name ? esc(b.therapist_name) : 'no therapist') + '</span>' +
-            '<span class="px-2 py-0.5 rounded-full ' + pmBadgeCls + ' font-semibold">' + pmBadge + '</span>' +
-            (pm === 'pending' ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">PENDING</span>' : '') +
-            '<span class="ml-auto font-mono text-sand-800">' + esc(b.ref || '--') + '</span>' +
-            '</div>' +
-            '<div class="mt-1 text-sm font-bold text-brand-900">' + esc(b.name) + ' · ' + esc(b.service_name) + '</div>' +
-            '<div class="text-xs text-sand-800">' + esc(b.loc_name) + ' · ' + b.duration + ' mins · ' + money(b.price) +
-                (b.addon_amt ? ' + ' + money(b.addon_amt) + ' add-on' : '') +
-                (b.discount_amt ? ' − ' + money(b.discount_amt) + ' disc' : '') +
-                ' = <strong>' + money(netTotal) + '</strong>' +
-                (gstAmt > 0 ? ' + GST ' + money(gstAmt) + ' = <strong class="text-emerald-800">' + money(grandTotal) + '</strong>' : '') +
-                (displayNotes && displayNotes !== 'None' ? ' · ' + esc(displayNotes) : '') + '</div>' +
-            (b.addon_text ? '<div class="text-xs text-indigo-800 font-semibold">Add-on: ' + esc(b.addon_text) + (b.addon_amt ? ' · ' + money(b.addon_amt) : '') + '</div>' : '') +
-            (b.discount_text ? '<div class="text-xs text-rose-700 font-semibold">Discount: ' + esc(b.discount_text) + ' · -' + money(b.discount_amt) + '</div>' : '') +
-            (th2name ? '<div class="text-xs text-purple-800 font-semibold">2nd Therapist: ' + esc(th2name) + '</div>' : '') +
-            (b.orig_service_name ? '<div class="text-xs text-amber-800 font-semibold">Changed from: ' + esc(b.orig_service_name) + ' on ' + esc(b.orig_date || b.date) + ' @ ' + (b.orig_start_min != null ? minsToText(b.orig_start_min) : '—') + ' · by ' + esc(b.adjusted_by || 'staff') + ' at ' + (b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—') + '</div>' :
-              (b.orig_duration ? '<div class="text-xs text-amber-800 font-semibold">Changed from ' + b.orig_duration + ' min · ' + money(b.orig_price) + ' · by ' + esc(b.adjusted_by || 'staff') + ' at ' + (b.adjusted_at ? esc(new Date(b.adjusted_at).toLocaleTimeString(CFG.locale.numberLocale, { hour: 'numeric', minute: '2-digit' })) : '—') + '</div>' : '')) +
-            '<div class="mt-2 flex flex-wrap gap-2 no-print">' +
-            '<a href="tel:' + CFG.locale.dialCode + esc(b.phone) + '" class="px-2.5 py-1 bg-brand-100 text-brand-800 rounded-lg text-[11px] font-semibold">Call</a>' +
-            '<a href="https://wa.me/' + CFG.locale.countryCode + esc(b.phone) + '" target="_blank" class="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[11px] font-semibold">WhatsApp</a>' +
-            (dead ? '' : '<button onclick="dvAssign(\'' + b.id + '\')" class="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold">' + (b.therapist_name ? 'Change therapist' : 'Assign therapist') + '</button>') +
-            (dead ? '' : '<button onclick="dvAssign2(\'' + b.id + '\')" class="px-2.5 py-1 bg-purple-100 text-purple-800 rounded-lg text-[11px] font-semibold">' + (b.therapist_id_2 ? 'Change 2nd therapist' : 'Assign 2nd therapist') + '</button>') +
-            (dead || !FEATURES.roomAssign ? '' : dvRoomSelect(b)) +
-            (dead || !FEATURES.adjustSession ? '' : '<button onclick="dvDurToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-violet-100 text-violet-800 rounded-lg text-[11px] font-semibold">Change duration</button>') +
-            (dead ? '' : '<button onclick="dvRescheduleToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-orange-100 text-orange-800 rounded-lg text-[11px] font-semibold">Change Therapy / Time</button>') +
-            (dead ? '' : '<button data-billing-toggle onclick="dvBillingToggle(\'' + b.id + '\', this)" class="px-2.5 py-1 bg-teal-100 text-teal-800 rounded-lg text-[11px] font-semibold">Billing / Payment</button>') +
-            (dead ? '' : '<button onclick="dvMark(\'' + b.id + '\',\'noshow\')" class="px-2.5 py-1 bg-amber-100 text-amber-800 rounded-lg text-[11px] font-semibold">No-show</button>') +
-            (dead || endedEarly ? '' : '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2.5 py-1 bg-rose-100 text-rose-800 rounded-lg text-[11px] font-semibold">End Therapy</button>') +
-            '</div></div>'
+            '<tr id="bk-' + b.id + '" class="bk-row border-b border-sand-100 hover:bg-brand-50 transition-colors ' + rCls + '">'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + timeCell + '</td>'
+            + '<td class="px-3 py-2 align-top">' + clientCell + '</td>'
+            + '<td class="px-3 py-2 align-top">' + therapyCell + '</td>'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + roomCell + '</td>'
+            + '<td class="px-3 py-2 align-top">' + therCell + '</td>'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + amtCell + '</td>'
+            + '<td class="px-3 py-2 align-top no-print"><div class="flex items-center gap-1">' + billingBtn + endBtn + moreDd + '</div></td>'
+            + '</tr><tr id="bk-panels-' + b.id + '" class="' + rCls + '"><td colspan="7" class="px-3 pb-1 pt-0"></td></tr>'
         );
     }).join('');
+    wrap.innerHTML =
+        '<div class="bg-white border border-sand-200 rounded-xl overflow-x-auto">'
+        + '<table class="w-full border-collapse text-xs" style="min-width:700px;">'
+        + '<thead><tr class="bg-sand-100 border-b-2 border-sand-200 text-left text-[10px] uppercase tracking-wide text-sand-700">'
+        + '<th class="px-3 py-2">Time &amp; ID</th><th class="px-3 py-2">Client &amp; Phone</th>'
+        + '<th class="px-3 py-2">Therapy &amp; Mins</th><th class="px-3 py-2">Room</th>'
+        + '<th class="px-3 py-2">Therapist(s)</th><th class="px-3 py-2">Amount &amp; Payment</th>'
+        + '<th class="px-3 py-2 no-print">Actions</th>'
+        + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
+
+/* Toggle ⋯ More dropdown */
+function dvMoreToggle(id) {
+    const menu = document.getElementById('more-menu-' + id);
+    if (!menu) return;
+    const isOpen = !menu.classList.contains('hidden');
+    document.querySelectorAll('[id^="more-menu-"]').forEach(m => m.classList.add('hidden'));
+    if (!isOpen) {
+        menu.classList.remove('hidden');
+        setTimeout(() => document.addEventListener('click', function _c(e) {
+            if (!menu.contains(e.target)) { menu.classList.add('hidden'); document.removeEventListener('click', _c); }
+        }), 10);
+    }
+}
+
+/* ---- FEATURE 2: Inline guest name edit ---- */
+function dvGuestNameEdit(id, spanEl) {
+    if (spanEl.tagName === 'INPUT') return;
+    const currentName = DV.rows.find(r => r.id === id)?.name || '';
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.value = currentName;
+    inp.className = 'border-b-2 border-brand-500 outline-none text-xs font-semibold text-brand-900 w-32 bg-transparent';
+    inp.title = 'Enter to save · Escape to cancel';
+    const cell = spanEl.closest('td');
+    spanEl.style.display = 'none';
+    cell.insertBefore(inp, spanEl);
+    inp.focus(); inp.select();
+    let saved = false;
+    const done = async (save) => {
+        if (saved) return; saved = true;
+        if (save) {
+            const newName = inp.value.trim();
+            if (newName.length >= 2 && newName !== currentName) { await dvGuestNameSave(id, newName); return; }
+        }
+        inp.remove(); spanEl.style.display = '';
+    };
+    inp.addEventListener('blur', () => done(true));
+    inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter')  { e.preventDefault(); done(true); }
+        if (e.key === 'Escape') { e.preventDefault(); saved = true; inp.remove(); spanEl.style.display = ''; }
+    });
+}
+async function dvGuestNameSave(id, newName) {
+    const { error } = await sb.from('bookings').update({ name: newName }).eq('id', id);
+    if (error) { alert('Could not save name: ' + error.message); return; }
+    const b = DV.rows.find(r => r.id === id);
+    if (b) b.name = newName;
+    dvList(); dvGrid();
+}
+
 
 async function dvMark(id, status) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
@@ -2117,9 +2255,9 @@ const dvCanCustom = () => !V2 || MP.canEdit;
 
 function dvDurToggle(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const row  = btn.parentElement;
-    const card = row.parentElement;
-    const open = card.querySelector(':scope > .dur-panel');
+    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
+    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
+    const open = panelTd ? panelTd.querySelector('.dur-panel') : null;
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
     const srv = menuFor(b.loc_id).find(s => s.id === b.service_id);
@@ -2127,8 +2265,7 @@ function dvDurToggle(id, btn) {
         `<button type="button" onclick="dvDurPick('${id}', ${o.duration}, ${o.price})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-violet-300 text-violet-800">${o.duration} min · ${money(o.price)}</button>`
     ).join('');
     const custom = dvCanCustom();
-    row.insertAdjacentHTML('afterend',
-        `<div class="dur-panel mt-2 p-2.5 bg-sand-50 border border-sand-200 rounded-lg space-y-2" data-id="${id}">
+    const panelHtml = `<div class="dur-panel p-2.5 bg-sand-50 border border-sand-200 rounded-lg space-y-2" data-id="${id}">
             <div class="text-[11px] text-sand-800">Now: <strong>${b.duration} min · ${money(b.price)}</strong>. ${custom ? 'Tap a menu option, or type your own minutes and amount.' : 'Tap a menu option below. Only an owner or manager can type a custom time or amount.'}</div>
             <div class="flex flex-wrap gap-1.5">${chips || '<span class="text-[11px] text-sand-800">This treatment is not on the current menu.</span>'}</div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -2136,7 +2273,14 @@ function dvDurToggle(id, btn) {
                 <input id="dp-${id}" type="number" min="0" max="100000" step="1" value="${b.price}" ${custom ? '' : 'readonly'} class="w-28 p-2 border border-sand-200 rounded-lg ${custom ? '' : 'bg-sand-100'}"> ${esc(CFG.locale.currencySymbol)}
                 <button onclick="dvDurSave('${id}')" class="px-3 py-1.5 bg-violet-700 text-white rounded-lg font-bold">Save change</button>
             </div>
-        </div>`);
+        </div>`;
+    if (panelTd) {
+        panelTd.innerHTML = panelHtml;
+    } else {
+        /* Fallback: insert after the btn's closest <tr> */
+        const tr = btn ? btn.closest('tr') : null;
+        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
+    }
 }
 
 function dvDurPick(id, dur, price) {
@@ -2152,10 +2296,24 @@ async function dvDurSave(id) {
     if (!dur || dur < DUR_MIN || dur > DUR_MAX) { alert('Enter a duration between ' + DUR_MIN + ' and ' + DUR_MAX + ' minutes.'); return; }
     if (isNaN(price) || price < 0)              { alert('Enter a valid amount.'); return; }
 
-    if (!confirm('CHANGE SESSION — ' + b.name + '\n\n' +
-                 'From: ' + b.duration + ' min · ' + money(b.price) + '  (ends ' + minsToText(b.end_min) + ')\n' +
-                 'To:   ' + dur + ' min · ' + money(price) + '  (ends ' + minsToText(b.start_min + dur) + ')\n\n' +
-                 'Revenue changes by ' + money(price - b.price) + '. OK to save?')) return;
+    /* Feature 3: detect if booking already has a collected payment less than new price */
+    const oldNet = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    const newNet = price + (b.addon_amt || 0) - (b.discount_amt || 0);
+    const existingPaid = parsePaidFromNotes(b.notes);
+    const alreadyPaid  = existingPaid ? existingPaid.amt
+                       : (b.payment_method && b.payment_method !== 'pending' && !parseSplitFromNotes(b.notes)) ? oldNet
+                       : parseSplitFromNotes(b.notes) ? parseSplitFromNotes(b.notes).reduce((s, p) => s + p.amt, 0) : 0;
+    const isUpgrade    = price > b.price && alreadyPaid > 0 && alreadyPaid < newNet;
+
+    let confirmMsg = 'CHANGE SESSION — ' + b.name + '\n\n' +
+                     'From: ' + b.duration + ' min · ' + money(b.price) + '  (ends ' + minsToText(b.end_min) + ')\n' +
+                     'To:   ' + dur + ' min · ' + money(price) + '  (ends ' + minsToText(b.start_min + dur) + ')\n\n' +
+                     'Revenue changes by ' + money(price - b.price) + '.';
+    if (isUpgrade) {
+        const bal = newNet - alreadyPaid;
+        confirmMsg += '\n\nGuest already paid ' + money(alreadyPaid) + '. Balance due: ' + money(bal) + '.\nThis will be shown as PENDING in the billing row.';
+    }
+    if (!confirm(confirmMsg + ' OK to save?')) return;
 
     const { data, error } = await sb.rpc('adjust_session', { p_booking_id: id, p_duration: dur, p_price: price });
     if (error) { alert('Could not save: ' + error.message); return; }
@@ -2173,8 +2331,17 @@ async function dvDurSave(id) {
         bad_input: 'Check the minutes and amount.',
         no_booking: 'That booking no longer exists, or is not yours to change.'
     }[data];
-    if (msg) alert(msg);
-    else if (data !== 'ok') alert('Unexpected result: ' + data);
+    if (msg) { alert(msg); return; }
+    else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
+
+    /* Feature 3: if upgrading and prior payment was collected, write [[PAID:amt:mode]] */
+    if (isUpgrade && !existingPaid) {
+        const paidMode = parseSplitFromNotes(b.notes) ? 'split' : (b.payment_method || 'cash');
+        const cleanedNotes = stripAllMeta(b.notes || '');
+        const spTag = parseSplitFromNotes(b.notes) ? (' ' + b.notes.match(/\[\[SP:[^\]]+\]\]/)[0]) : '';
+        const newNotes = cleanedNotes + spTag + buildPaidTag(alreadyPaid, paidMode);
+        await sb.from('bookings').update({ notes: newNotes, payment_method: 'pending' }).eq('id', id);
+    }
     dvLoad();
 }
 
@@ -2183,14 +2350,12 @@ async function dvDurSave(id) {
    ============================================================ */
 async function dvRescheduleToggle(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const row  = btn.parentElement;
-    const card = row.parentElement;
-    const open = card.querySelector(':scope > .reschedule-panel');
+    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
+    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
+    const open = panelTd ? panelTd.querySelector('.reschedule-panel') : null;
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
-    // Insert panel immediately with a loading placeholder while we fetch UUIDs
-    row.insertAdjacentHTML('afterend',
-        `<div class="reschedule-panel mt-2 p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
+    const panelHtml = `<div class="reschedule-panel p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
             <div class="text-[11px] text-sand-800 font-semibold">Change Therapy / Time — ${esc(b.name)}</div>
             <div class="text-[11px] text-sand-800">Now: <strong>${esc(b.service_name)}</strong> on ${b.date} @ ${minsToText(b.start_min)}</div>
             <div class="grid sm:grid-cols-3 gap-2 text-xs">
@@ -2201,7 +2366,13 @@ async function dvRescheduleToggle(id, btn) {
                 <input id="rs-time-${id}" type="time" step="300" value="${pad2(Math.floor(b.start_min/60))}:${pad2(b.start_min%60)}" class="p-2 border border-sand-200 rounded-lg">
                 <button onclick="dvRescheduleSave('${id}', this)" class="py-2 bg-orange-600 text-white rounded-lg font-bold">Save Change</button>
             </div>
-        </div>`);
+        </div>`;
+    if (panelTd) {
+        panelTd.innerHTML = panelHtml;
+    } else {
+        const tr = btn ? btn.closest('tr') : null;
+        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
+    }
 
     // Resolve the branch's menu_id UUID from branches.code (= b.loc_id)
     const { data: branchRow, error: bErr } = await sb
@@ -2288,9 +2459,9 @@ async function dvRescheduleSave(id, btn) {
    ============================================================ */
 function dvBillingToggle(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const row  = btn.parentElement;
-    const card = row.parentElement;
-    const open = card.querySelector(':scope > .billing-panel');
+    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
+    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
+    const open = panelTd ? panelTd.querySelector('.billing-panel') : null;
     if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
     const pmLabels = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
@@ -2301,14 +2472,23 @@ function dvBillingToggle(id, btn) {
     const existingSplit = parseSplitFromNotes(b.notes);
     const splitPm2 = existingSplit ? existingSplit[1].mode : 'cash';
     const splitA1  = existingSplit ? existingSplit[0].amt  : '';
+    /* Feature 3: detect partial payment — pre-fill balance */
+    const paidInfo = parsePaidFromNotes(b.notes);
+    const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    const balanceDue = paidInfo ? Math.max(0, netTotal - paidInfo.amt) : 0;
+    const partialBanner = paidInfo
+        ? '<div class="text-[11px] bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-amber-900 font-semibold">' +
+          'Previously collected: <strong>' + money(paidInfo.amt) + '</strong> (' + esc(paidInfo.mode) + '). ' +
+          'Collecting remaining: <strong>' + money(balanceDue) + '</strong>.</div>'
+        : '';
 
     const curMid = b.membership_id || '';
     const pmOptsSplit = ['cash','upi','upi2','card','membership'].map(pm =>
         '<option value="' + pm + '"' + (splitPm2 === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
     ).join('');
-    row.insertAdjacentHTML('afterend',
-        '<div class="billing-panel mt-2 p-2.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2" data-id="' + id + '">' +
+    const panelHtml = '<div class="billing-panel p-2.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2" data-id="' + id + '">' +
         '<div class="text-[11px] text-sand-800 font-semibold">Billing / Payment — ' + esc(b.name) + '</div>' +
+        partialBanner +
         '<div class="grid sm:grid-cols-2 gap-2 text-xs">' +
         '<div class="space-y-1">' +
         '<select id="bl-pm-' + id + '" onchange="blMembershipRowToggle(\'' + id + '\'); blGstRefresh(\'' + id + '\')" class="w-full p-2 border border-sand-200 rounded-lg">' + pmOpts + '</select>' +
@@ -2337,7 +2517,13 @@ function dvBillingToggle(id, btn) {
         '<div id="bl-mresult-' + id + '" class="text-[11px] text-indigo-800"></div>' +
         '</div>' +
         '<button onclick="dvBillingSave(\'' + id + '\', this)" class="w-full py-2 bg-teal-700 text-white rounded-lg font-bold text-xs">Save Billing</button>' +
-        '</div>');
+        '</div>';
+    if (panelTd) {
+        panelTd.innerHTML = panelHtml;
+    } else {
+        const tr = btn ? btn.closest('tr') : null;
+        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
+    }
 }
 
 /* FIX #4: billing panel split-payment helpers */
@@ -2349,7 +2535,10 @@ function blSplitToggle(id) {
 }
 function blSplitCalc2(id) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const net = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    /* Feature 3: if partial payment, split is on the balance only */
+    const paidEntry = parsePaidFromNotes(b.notes);
+    const net = paidEntry ? Math.max(0, fullNet - paidEntry.amt) : fullNet;
     const a1  = Math.round(Number(document.getElementById('bl-sa1-' + id)?.value) || 0);
     const a2  = net - a1;
     const lbl = document.getElementById('bl-sa2lbl-' + id);
@@ -2360,7 +2549,10 @@ function blGstRefresh(id) {
     const el  = document.getElementById('bl-gst-' + id); if (!el) return;
     const b   = DV.rows.find(r => r.id === id); if (!b) return;
     const pm  = document.getElementById('bl-pm-' + id)?.value || 'pending';
-    const net = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    /* Feature 3: GST is only on the new balance portion being collected */
+    const paidEntry = parsePaidFromNotes(b.notes);
+    const net = paidEntry ? Math.max(0, fullNet - paidEntry.amt) : fullNet;
     if (!net) { el.innerText = ''; return; }
     const splitOn = document.getElementById('bl-split-' + id)?.checked;
     let nc = 0;
@@ -2376,7 +2568,7 @@ function blGstRefresh(id) {
     }
     if (nc <= 0) { el.innerText = ''; return; }
     const gst = Math.round(nc * GST_PCT / 100);
-    el.innerText = '+' + GST_PCT + '% GST on ' + money(nc) + ' = ' + money(gst) + ' → Grand Total ' + money(net + gst);
+    el.innerText = '+' + GST_PCT + '% GST on ' + money(nc) + ' = ' + money(gst) + ' (new portion only)';
 }
 
 async function dvBillingSave(id, btn) {
@@ -2390,13 +2582,16 @@ async function dvBillingSave(id, btn) {
     const membershipId = midEl ? (midEl.value || null) : null;
 
     /* FIX #4: resolve split payment for billing panel */
+    /* Feature 3: if partial payment exists, split is on balance amount only */
     const splitOn = document.getElementById('bl-split-' + id)?.checked;
+    const paidTagEntry = parsePaidFromNotes(b.notes);
+    const fullNet = Math.max(0, (b.price || 0) + addonAmt - discAmt);
+    const balanceAmt = paidTagEntry ? Math.max(0, fullNet - paidTagEntry.amt) : fullNet;
     let finalPm = pm, splitNoteTag = '';
     if (splitOn) {
         const pm2 = document.getElementById('bl-sm2-' + id)?.value || 'cash';
         const a1raw = document.getElementById('bl-sa1-' + id)?.value;
-        const net = Math.max(0, (b.price || 0) + addonAmt - discAmt);
-        const result = buildSplitPayload(pm, a1raw, pm2, null, net, false);
+        const result = buildSplitPayload(pm, a1raw, pm2, null, balanceAmt, false);
         if (result.err) { alert(result.err); return; }
         finalPm = result.dominant;
         splitNoteTag = result.noteTag;
@@ -2432,12 +2627,18 @@ async function dvBillingSave(id, btn) {
     if (blMsg) { alert(blMsg); return; }
     else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
     /* FIX #4: persist split payment tag by patching the notes column directly */
+    /* Feature 3: strip [[PAID:...]] tag when payment is now complete */
+    const paidEntry = parsePaidFromNotes(b.notes);
     if (splitOn) {
-        const cleanedNotes = stripSplitNote(b.notes || '');
+        const cleanedNotes = stripAllMeta(b.notes || '');
         const newNotes = cleanedNotes + splitNoteTag;
         await sb.from('bookings').update({ notes: newNotes }).eq('id', id);
+    } else if (paidEntry) {
+        /* Partial payment is now being completed — strip [[PAID:...]] tag */
+        const cleanedNotes = stripAllMeta(b.notes || '');
+        await sb.from('bookings').update({ notes: cleanedNotes || 'None' }).eq('id', id);
     } else {
-        /* If split was removed, strip any existing tag */
+        /* If split was removed, strip any existing [[SP:...]] tag */
         const cleaned = stripSplitNote(b.notes || '');
         if (cleaned !== (b.notes || '')) await sb.from('bookings').update({ notes: cleaned }).eq('id', id);
     }

@@ -33,6 +33,9 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 - ✅ **Daily Auto-Rollover** (when today's roster is empty on load, copies all active therapists from most recent previous date with `arrival_min = null`; blank `--:--` time input)
 - ✅ **Not Arrived / Off Duty** status for null-arrival therapists (excluded from auto-assign and therapist dropdowns until reception enters arrival time)
 - ✅ **Auto-Assign Count Fix** (`thCandidates()` now counts `confirmed + completed + ended` bookings today for `todayCount ASC, arrival_min ASC` ranking)
+- ✅ **Excel-style compact booking table** (`dvList()` redesigned from tall multi-line cards to 1-row-per-booking `<table>`; columns: Time & ID | Client & Phone | Therapy & Mins | Room | Therapist(s) | Amount & Payment | Actions; inline Room dropdown, 💳 Billing, ■ End buttons; secondary actions in ⋯ More dropdown; `id="bk-{id}"` on each `<tr>` for `dvJumpToBooking()` scroll+highlight)
+- ✅ **Click client name to edit inline** (clicking name in table row replaces it with an `<input>`; Enter saves to Supabase `bookings.name`, updates in-memory list, re-renders dvList+dvGrid; Escape cancels; no modal needed)
+- ✅ **Partial payment & balance due on upgrades** (`[[PAID:amt:mode]]` metadata tag in `notes`; when therapy/duration upgraded with existing payment, prior paid amount preserved; `Amount & Payment` cell shows `Paid ₹X · ₹Y Pending`; room-view PENDING badge on balance bookings; billing panel shows partial banner and pre-fills balance; GST applied only to new non-cash balance portion; dvKpi NET REVENUE counts already-collected partial amounts)
 
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
@@ -103,6 +106,20 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
 - **Smart Auto-Assign:**
   - Sort by: (1) fewest completions today, (2) earliest expected arrival
 
+- **Excel-style Booking Table (Batch 2):**
+  - `dvList()` renders a `<table>` with 1 `<tr id="bk-{id}">` per booking + a sibling `<tr id="bk-panels-{id}">` for inline panel injection
+  - `dvDurToggle`, `dvRescheduleToggle`, `dvBillingToggle` inject their panels into `#bk-panels-{id} td` (not `insertAdjacentHTML` after a div row)
+  - `dvJumpToBooking(id)` finds `#bk-{id}`, adds `bk-highlight` CSS class, opens billing panel via `[data-billing-toggle]`
+  - `dvMoreToggle(id)` shows/hides the ⋯ dropdown, auto-closes on outside click
+
+- **Partial Payment Tracking (`[[PAID:amt:mode]]`):**
+  - Format: `[[PAID:2500:cash]]` appended to `notes` (alongside existing `[[SP:...]]` if applicable)
+  - `parsePaidFromNotes()` / `stripPaidNote()` / `buildPaidTag()` helpers (backward-compatible, no schema change)
+  - `dvDurSave()` detects upgrade (new price > old price, payment already collected) and writes `[[PAID:amt:mode]]` + sets `payment_method = 'pending'`
+  - `dvBillingToggle()` shows partial banner + pre-fills balance amount in the billing panel
+  - `dvBillingSave()` strips `[[PAID:...]]` tag on completion (booking is now fully paid)
+  - `dvKpi()` NET REVENUE includes partially-collected amounts; pending shows only the balance
+
 ---
 
 ## 5. WHAT FAILED AND WHY (STRICT GUARDRAILS)
@@ -171,7 +188,6 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
 ## Document Metadata
 
 - **Generated:** 2026-12-01
-- **Branch:** `main` (deployed)
-- **Commit:** `7ad3e38`
-- **Status:** Live production, v7 feature set
-- **Next Review:** After Module A deployment
+- **Branch:** `feat/desktop-ui-and-roster`
+- **Status:** Batch 2 implemented (Excel table, inline name edit, partial payment tracking)
+- **Next Review:** After Batch 2 QA / Module A dashboard
