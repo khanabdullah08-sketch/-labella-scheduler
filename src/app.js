@@ -1309,9 +1309,11 @@ function dvGrid() {
             <tbody>${body}</tbody></table>`;
         return;
     } else {
-        /* ---- TRUE-MINUTE PROPORTIONAL ROOM VIEW ---- */
+        /* ---- TRUE-MINUTE PROPORTIONAL ROOM VIEW (flexbox multi-column) ---- */
         const PX = 2;                               // 2px per minute
-        const totalH = (hrs.close - hrs.open) * PX;
+        const openMin  = hrs.open;
+        const closeMin = hrs.close;
+        const totalH   = (closeMin - openMin) * PX;
         const k = capOf(DV.branch);
         const inSession = x => isToday && x.start_min <= n && (x.actual_end_min || x.end_min) > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
@@ -1324,42 +1326,48 @@ function dvGrid() {
             const t2 = t2name ? esc(t2name) : '';
             return (t1 && t2) ? t1 + ' + ' + t2 : (t1 || t2);
         };
-        /* 30-min gridlines in the time-axis column */
-        let axisHtml = '';
-        for (let t = hrs.open; t < hrs.close; t += 30) {
-            const top = (t - hrs.open) * PX;
-            const isCur = isToday && n >= t && n < t + 30;
-            axisHtml += `<div style="position:absolute;top:${top}px;left:0;right:0;height:${30*PX}px;` +
-                `border-top:1px solid ${isCur?'#fbbf24':'#e5e7eb'};background:${isCur?'rgba(251,191,36,0.07)':'transparent'};box-sizing:border-box;pointer-events:none;">` +
-                `<span style="position:absolute;left:2px;top:1px;font-size:9px;color:#9ca3af;white-space:nowrap;">${minsToText(t)}</span></div>`;
+
+        /* ---- Time column: one explicit 60px block per 30-min slot ---- */
+        let timeCells = '';
+        for (let t = openMin; t < closeMin; t += 30) {
+            timeCells += `<div style="height:60px;border-bottom:1px solid #e2e8f0;padding:2px 4px;` +
+                `box-sizing:border-box;font-size:9px;color:#9ca3af;white-space:nowrap;">${minsToText(t)}</div>`;
         }
-        if (isToday && n >= hrs.open && n < hrs.close) {
-            axisHtml += `<div style="position:absolute;top:${(n-hrs.open)*PX}px;left:0;right:0;height:2px;background:#ef4444;z-index:10;pointer-events:none;">` +
-                `<span style="position:absolute;right:2px;top:-8px;font-size:9px;color:#ef4444;font-weight:700;">NOW</span></div>`;
-        }
-        /* Unassigned column header (placeholder, actual head built below) */
-        const unHead = `<th class="px-2 py-1.5 font-bold text-amber-800 text-[11px] whitespace-nowrap" style="min-width:90px;">Unassigned</th>`;
-        const roomHeads = Array.from({ length: k }, (_, i) => {
+        /* NOW line: overlay inside time column + a bare bar for each data column */
+        const nowLineTop = (isToday && n >= openMin && n < closeMin) ? (n - openMin) * PX : -1;
+        const nowOverlay = nowLineTop >= 0
+            ? `<div style="position:absolute;top:${nowLineTop}px;left:0;right:0;height:2px;background:#ef4444;z-index:10;pointer-events:none;">` +
+              `<span style="position:absolute;right:2px;top:-8px;font-size:9px;color:#ef4444;font-weight:700;">NOW</span></div>`
+            : '';
+        const nowBar = nowLineTop >= 0
+            ? `<div style="position:absolute;top:${nowLineTop}px;left:0;right:0;height:2px;background:#ef4444;z-index:10;pointer-events:none;"></div>`
+            : '';
+        const timeCol = `<div style="width:76px;flex-shrink:0;position:relative;border-right:1px solid #e2e8f0;">${timeCells}${nowOverlay}</div>`;
+
+        /* ---- Sticky header cells ---- */
+        const unHeader = `<div style="flex:1;min-width:140px;padding:4px 6px;font-weight:700;font-size:11px;` +
+            `color:#92400e;border-right:1px solid #e2e8f0;white-space:nowrap;">Unassigned</div>`;
+        const roomHeaders = Array.from({length:k},(_,i) => {
             const busy = live.some(x => x.room_no === i + 1 && inSession(x));
-            return `<th class="px-2 py-1.5 font-bold text-brand-900 text-[11px] whitespace-nowrap" style="min-width:90px;">Room ${i+1}` +
-                (isToday ? `<div class="text-[10px] font-semibold ${busy?'text-rose-700':'text-emerald-700'}">${busy?'Busy':'Free'}</div>` : '') + '</th>';
+            return `<div style="flex:1;min-width:140px;padding:4px 6px;font-weight:700;font-size:11px;` +
+                `color:#1e3a5f;border-right:1px solid #e2e8f0;white-space:nowrap;">Room ${i+1}` +
+                (isToday ? `<div style="font-size:10px;font-weight:600;color:${busy?'#be123c':'#047857'};">${busy?'Busy':'Free'}</div>` : '') + '</div>';
         }).join('');
 
-        /* Booking block builder */
+        /* ---- Booking block builder ---- */
         const makeBlock = (b, isUn) => {
-            const effEnd = b.actual_end_min || b.end_min;
-            const top = (b.start_min - hrs.open) * PX;
-            const h   = Math.max((effEnd - b.start_min) * PX, 18);
-            const tn  = therNames(b);
-            const dur = b.duration ? b.duration + 'm' : '';
+            const top  = (b.start_min - openMin) * PX;
+            const h    = Math.max(b.duration * 2 - 2, 24);
+            const tn   = therNames(b);
+            const dur  = b.duration ? b.duration + 'm' : '';
             const pend = isPending(b)
                 ? '<span style="font-size:8px;background:#fecaca;color:#7f1d1d;border-radius:3px;padding:0 2px;margin-left:2px;font-weight:700;">PENDING</span>'
                 : '';
             if (isUn) {
-                return `<div data-bid="${b.id}" style="position:absolute;top:${top}px;left:2px;right:2px;height:${h}px;` +
+                return `<div data-bid="${b.id}" style="position:absolute;top:${top}px;left:3px;right:3px;height:${h}px;` +
                     `background:${inSession(b)?'#fef3c7':'#fef9c3'};border:1px solid #f59e0b;border-radius:4px;` +
                     `overflow:hidden;padding:2px 3px;box-sizing:border-box;cursor:pointer;z-index:2;" ` +
-                    `title="Click: assign room · Dbl-click: open booking" ` +
+                    `title="Click: assign room \xB7 Dbl-click: open booking" ` +
                     `onclick="dvUnassignedClick('${b.id}',this,event)" ondblclick="dvUnassignedDblClick('${b.id}',event)">` +
                     `<div style="font-size:9px;font-weight:700;line-height:1.3;">${minsToText(b.start_min)} ${first(b)}` +
                     (dur?`<span style="font-size:8px;opacity:0.7;margin-left:2px;">${esc(dur)}</span>`:'') + pend + '</div>' +
@@ -1367,7 +1375,7 @@ function dvGrid() {
             } else {
                 const bg  = inSession(b) ? '#fee2e2' : '#d1fae5';
                 const brd = inSession(b) ? '#f87171' : '#34d399';
-                return `<div style="position:absolute;top:${top}px;left:2px;right:2px;height:${h}px;` +
+                return `<div style="position:absolute;top:${top}px;left:3px;right:3px;height:${h}px;` +
                     `background:${bg};border:1px solid ${brd};border-radius:4px;` +
                     `overflow:hidden;padding:2px 3px;box-sizing:border-box;cursor:pointer;z-index:2;" ` +
                     `title="Click to open billing" onclick="dvJumpToBooking('${b.id}')">` +
@@ -1378,22 +1386,23 @@ function dvGrid() {
             }
         };
 
-        const colStyle = `style="position:relative;min-width:90px;width:100px;height:${totalH}px;vertical-align:top;border-left:1px solid #e5e7eb;"`;
-        const unCol   = `<td ${colStyle}>${live.filter(x=>!x.room_no).map(b=>makeBlock(b,true)).join('')}</td>`;
+        /* ---- Data columns: repeating 30-min gridlines via CSS gradient ---- */
+        const dataColStyle = `flex:1;min-width:140px;position:relative;border-right:1px solid #e2e8f0;height:${totalH}px;` +
+            `background:repeating-linear-gradient(to bottom,transparent 0px,transparent 59px,#e2e8f0 59px,#e2e8f0 60px);`;
+        const unCol    = `<div style="${dataColStyle}">${live.filter(x=>!x.room_no).map(b=>makeBlock(b,true)).join('')}${nowBar}</div>`;
         const roomCols = Array.from({length:k},(_,i) =>
-            `<td ${colStyle}>${live.filter(x=>x.room_no===i+1).map(b=>makeBlock(b,false)).join('')}</td>`
+            `<div style="${dataColStyle}">${live.filter(x=>x.room_no===i+1).map(b=>makeBlock(b,false)).join('')}${nowBar}</div>`
         ).join('');
 
         document.getElementById('dvGrid').innerHTML =
             `<div style="font-size:11px;overflow-x:auto;">` +
-            `<table style="border-collapse:collapse;table-layout:fixed;width:100%;">` +
-            `<thead><tr style="background:#f3f4f6;">` +
-            `<th style="width:36px;padding:4px 6px;text-align:left;color:#6b7280;font-size:10px;white-space:nowrap;vertical-align:top;">Time</th>` +
-            unHead + roomHeads + `</tr></thead>` +
-            `<tbody><tr>` +
-            `<td style="width:36px;padding:0;position:relative;vertical-align:top;">` +
-            `<div style="position:relative;height:${totalH}px;">${axisHtml}</div></td>` +
-            unCol + roomCols + `</tr></tbody></table></div>`;
+            /* sticky header row */
+            `<div style="display:flex;width:100%;position:sticky;top:0;z-index:20;background:#f1f5f9;border-bottom:1px solid #e2e8f0;">` +
+            `<div style="width:76px;flex-shrink:0;padding:4px 6px;font-size:10px;color:#6b7280;border-right:1px solid #e2e8f0;">Time</div>` +
+            unHeader + roomHeaders + `</div>` +
+            /* body */
+            `<div style="display:flex;width:100%;height:${totalH}px;">` +
+            timeCol + unCol + roomCols + `</div></div>`;
     }
 }
 

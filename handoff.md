@@ -24,10 +24,10 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 - ✅ **Persistent roster with editable arrival times** (therapist list shows current arrival, staff can update expected arrival for next slot)
 - ✅ **Smart auto-assign by fewest completions + earliest arrival** (system prioritizes therapist with fewest sessions completed today, then by earliest expected arrival time)
 
-**In progress on `feat/desktop-ui-and-roster`:**
+**All Batch 1 + Batch 2 features now merged to `main`:**
 - ✅ **Desktop full-width layout** (removed `max-w-6xl` cap; Room View, Roster, Bookings List use full screen width with `px-4 md:px-8` padding)
 - ✅ **New Booking Form: locked to today + banner** (no center/date inputs; `aDate` hidden & locked to today; banner shows active branch + today's real date, e.g. `Booking for: Defence Colony · Tue, 01 Dec 2026`)
-- ✅ **True-minute proportional Room View** (2px/min, booking blocks sized by exact duration/start; staggered/back-to-back sessions never overlap; 30-min gridlines as background visual; red NOW line)
+- ✅ **True-minute proportional Room View — flexbox multi-column** (`dvGrid()` rebuilt as sticky-header flexbox: `76px` Time column + `flex:1; min-width:140px` Unassigned/Room columns; body uses `display:flex` row with explicit `60px` per 30-min time slot; data columns use `repeating-linear-gradient` gridlines every 60px; booking blocks positioned `position:absolute; left:3px; right:3px; top:(start_min-openMin)*2px; height:max(duration*2-2,24)px`; full desktop width, no horizontal scroll needed for centres with many rooms)
 - ✅ **Single-click vs double-click on Unassigned** (220ms `clearTimeout` timer: single-click → room picker, double-click → `dvJumpToBooking()`)
 - ✅ **Hide/Show Roster toggle** (matching the Room View toggle button)
 - ✅ **Daily Auto-Rollover** (when today's roster is empty on load, copies all active therapists from most recent previous date with `arrival_min = null`; blank `--:--` time input)
@@ -36,6 +36,11 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 - ✅ **Excel-style compact booking table** (`dvList()` redesigned from tall multi-line cards to 1-row-per-booking `<table>`; columns: Time & ID | Client & Phone | Therapy & Mins | Room | Therapist(s) | Amount & Payment | Actions; inline Room dropdown, 💳 Billing, ■ End buttons; secondary actions in ⋯ More dropdown; `id="bk-{id}"` on each `<tr>` for `dvJumpToBooking()` scroll+highlight)
 - ✅ **Click client name to edit inline** (clicking name in table row replaces it with an `<input>`; Enter saves to Supabase `bookings.name`, updates in-memory list, re-renders dvList+dvGrid; Escape cancels; no modal needed)
 - ✅ **Partial payment & balance due on upgrades** (`[[PAID:amt:mode]]` metadata tag in `notes`; when therapy/duration upgraded with existing payment, prior paid amount preserved; `Amount & Payment` cell shows `Paid ₹X · ₹Y Pending`; room-view PENDING badge on balance bookings; billing panel shows partial banner and pre-fills balance; GST applied only to new non-cash balance portion; dvKpi NET REVENUE counts already-collected partial amounts)
+
+**Immediate next step — Modularise `src/app.js` into `src/js/*.js`:**
+- `src/app.js` has grown to ~2900 lines; split into focused modules: `src/js/state.js` (DV/TH globals), `src/js/booking-form.js` (dvAddBooking, handleFormSubmit), `src/js/room-view.js` (dvGrid, dvKpi, dvList), `src/js/roster.js` (thLoad, thRollover, thCandidates), `src/js/billing.js` (dvBillingToggle, dvBillingSave, computeGstAmt), `src/js/utils.js` (esc, money, minsToText, parsePaidFromNotes, etc.)
+- Build script (`scripts/build.mjs`) to concatenate modules in dependency order before injecting into template
+- No runtime framework change — still vanilla JS; modules are build-time concatenation, not ES module imports (avoids CSP/CORS issues with Supabase-hosted HTML)
 
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
@@ -188,6 +193,6 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
 ## Document Metadata
 
 - **Generated:** 2026-12-01
-- **Branch:** `feat/desktop-ui-and-roster`
-- **Status:** Batch 2 implemented (Excel table, inline name edit, partial payment tracking)
-- **Next Review:** After Batch 2 QA / Module A dashboard
+- **Branch:** `main`
+- **Status:** Batch 1 + Batch 2 fully merged to main; Room View rebuilt as full-width flexbox grid
+- **Next Review:** After modularising `src/app.js` → `src/js/*.js` / Module A dashboard
