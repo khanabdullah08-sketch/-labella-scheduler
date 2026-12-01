@@ -24,6 +24,16 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 - ✅ **Persistent roster with editable arrival times** (therapist list shows current arrival, staff can update expected arrival for next slot)
 - ✅ **Smart auto-assign by fewest completions + earliest arrival** (system prioritizes therapist with fewest sessions completed today, then by earliest expected arrival time)
 
+**In progress on `feat/desktop-ui-and-roster`:**
+- ✅ **Desktop full-width layout** (removed `max-w-6xl` cap; Room View, Roster, Bookings List use full screen width with `px-4 md:px-8` padding)
+- ✅ **New Booking Form: locked to today + banner** (no center/date inputs; `aDate` hidden & locked to today; banner shows active branch + today's real date, e.g. `Booking for: Defence Colony · Tue, 01 Dec 2026`)
+- ✅ **True-minute proportional Room View** (2px/min, booking blocks sized by exact duration/start; staggered/back-to-back sessions never overlap; 30-min gridlines as background visual; red NOW line)
+- ✅ **Single-click vs double-click on Unassigned** (220ms `clearTimeout` timer: single-click → room picker, double-click → `dvJumpToBooking()`)
+- ✅ **Hide/Show Roster toggle** (matching the Room View toggle button)
+- ✅ **Daily Auto-Rollover** (when today's roster is empty on load, copies all active therapists from most recent previous date with `arrival_min = null`; blank `--:--` time input)
+- ✅ **Not Arrived / Off Duty** status for null-arrival therapists (excluded from auto-assign and therapist dropdowns until reception enters arrival time)
+- ✅ **Auto-Assign Count Fix** (`thCandidates()` now counts `confirmed + completed + ended` bookings today for `todayCount ASC, arrival_min ASC` ranking)
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)

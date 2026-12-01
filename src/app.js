@@ -612,18 +612,28 @@ const aLocId = () => {
     return (v && v !== 'all') ? v : (LOCATIONS[0] ? LOCATIONS[0].id : v);
 };
 
-/* Update the "booking for branch X" banner inside the walk-in form. */
+/* Update the "booking for branch X · Today's date" banner inside the walk-in form.
+   New bookings ALWAYS save for today's actual calendar date regardless of dvDate. */
 function aUpdateBranchLabel() {
     const el = document.getElementById('aBranchLabel');
     if (!el) return;
     const locId = aLocId();
     const loc   = branchOf(locId);
-    el.innerText = loc ? ('Booking for: ' + loc.name) : 'Booking for: (select a branch above)';
+    const today = new Date();
+    const dayStr = today.toLocaleDateString(CFG.locale.numberLocale, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+    el.innerText = loc
+        ? ('Booking for: ' + loc.name + ' · ' + dayStr)
+        : 'Booking for: (select a branch above) · ' + dayStr;
 }
 function dvInitPickers() {
     const today = ymdLocal(new Date());
     document.getElementById('dvDate').value = today;
-    document.getElementById('aDate').value  = today;
+    /* aDate is always locked to today — new bookings always go on today's date.
+       The dvDate selector is only for viewing historical data. */
+    const aDateEl = document.getElementById('aDate');
+    aDateEl.value = today;
+    aDateEl.readOnly = true;
+    aDateEl.style.display = 'none';   // hide the date input from the form
     document.getElementById('dvBranch').innerHTML = '<option value="all">All branches</option>' +
         LOCATIONS.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
     /* aLoc (duplicate branch selector) has been removed — dvBranch is the single source of truth. */
@@ -741,6 +751,13 @@ function dvGridToggle() {
     if (!wrap || !btn) return;
     const hidden = wrap.classList.toggle('hidden');
     btn.innerText = hidden ? 'Show Room View' : 'Hide Room View';
+}
+function thGridToggle() {
+    const wrap = document.getElementById('thGridWrap');
+    const btn  = document.getElementById('thGridToggle');
+    if (!wrap || !btn) return;
+    const hidden = wrap.classList.toggle('hidden');
+    btn.innerText = hidden ? 'Show Roster' : 'Hide Roster';
 }
 
 /* ============================================================
@@ -1222,20 +1239,22 @@ function dvKpi() {
         kCard('In session now', isToday ? busy + ' / ' + total : '—', isToday ? 'rooms occupied' : 'not today');
 }
 
+/* Click-timer state for unassigned blocks (single-click vs double-click) */
+const _dvClickTimers = {};
+
 function dvGrid() {
     const live = DV.rows.filter(b => b.status === 'confirmed');
-    const times = [];
     const hrs = DV.branch === 'all'
         ? { open: Math.min(...LOCATIONS.map(l => openOf(l.id))), close: Math.max(...LOCATIONS.map(l => closeOf(l.id))) }
         : { open: openOf(DV.branch), close: closeOf(DV.branch) };
-    for (let t = hrs.open; t < hrs.close; t += SLOT_STEP) times.push(t);
     const isToday = DV.date === ymdLocal(new Date());
     const n = nowMins();
-    let head, body;
 
     if (DV.branch === 'all') {
-        head = LOCATIONS.map(l => `<th class="px-2 py-1.5 font-bold text-brand-900 whitespace-nowrap">${esc(l.shortName || l.name)}</th>`).join('');
-        body = times.map(t => {
+        const times = [];
+        for (let t = hrs.open; t < hrs.close; t += SLOT_STEP) times.push(t);
+        const head = LOCATIONS.map(l => `<th class="px-2 py-1.5 font-bold text-brand-900 whitespace-nowrap">${esc(l.shortName || l.name)}</th>`).join('');
+        const body = times.map(t => {
             const rowCls = isToday && n >= t && n < t + SLOT_STEP ? 'bg-amber-50' : '';
             return `<tr class="${rowCls}"><td class="px-2 py-1 text-sand-800 whitespace-nowrap border-t border-sand-100">${minsToText(t)}</td>` +
                 LOCATIONS.map(l => {
@@ -1245,68 +1264,108 @@ function dvGrid() {
                     return `<td class="px-2 py-1 text-center border-t border-l border-sand-100 ${cls}">${c}/${k}</td>`;
                 }).join('') + '</tr>';
         }).join('');
+        document.getElementById('dvGrid').innerHTML = `<table class="border-collapse w-full">
+            <thead><tr class="bg-sand-100"><th class="px-2 py-1.5 text-left text-sand-800">Time</th>${head}</tr></thead>
+            <tbody>${body}</tbody></table>`;
+        return;
     } else {
+        /* ---- TRUE-MINUTE PROPORTIONAL ROOM VIEW ---- */
+        const PX = 2;                               // 2px per minute
+        const totalH = (hrs.close - hrs.open) * PX;
         const k = capOf(DV.branch);
-        /* a booking with no room yet is shown in its own "Unassigned" column */
         const inSession = x => isToday && x.start_min <= n && (x.actual_end_min || x.end_min) > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
         const isPending = x => !x.payment_method || x.payment_method === 'pending';
-        /* FIX #1/#2: resolve therapist names using TH.roster (now pre-loaded) */
         const therNames = b => {
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
-            const t2name = b.therapist_id_2
-                ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '')
-                : '';
+            const t2name = b.therapist_id_2 ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '') : '';
             const t2 = t2name ? esc(t2name) : '';
-            if (t1 && t2) return t1 + ' + ' + t2;
-            return t1 || t2;
+            return (t1 && t2) ? t1 + ' + ' + t2 : (t1 || t2);
         };
-        /* FIX #2: Unassigned column is FIRST (right after Time) */
-        const unHead = `<th class="px-2 py-1.5 font-bold text-amber-800">Unassigned</th>`;
+        /* 30-min gridlines in the time-axis column */
+        let axisHtml = '';
+        for (let t = hrs.open; t < hrs.close; t += 30) {
+            const top = (t - hrs.open) * PX;
+            const isCur = isToday && n >= t && n < t + 30;
+            axisHtml += `<div style="position:absolute;top:${top}px;left:0;right:0;height:${30*PX}px;` +
+                `border-top:1px solid ${isCur?'#fbbf24':'#e5e7eb'};background:${isCur?'rgba(251,191,36,0.07)':'transparent'};box-sizing:border-box;pointer-events:none;">` +
+                `<span style="position:absolute;left:2px;top:1px;font-size:9px;color:#9ca3af;white-space:nowrap;">${minsToText(t)}</span></div>`;
+        }
+        if (isToday && n >= hrs.open && n < hrs.close) {
+            axisHtml += `<div style="position:absolute;top:${(n-hrs.open)*PX}px;left:0;right:0;height:2px;background:#ef4444;z-index:10;pointer-events:none;">` +
+                `<span style="position:absolute;right:2px;top:-8px;font-size:9px;color:#ef4444;font-weight:700;">NOW</span></div>`;
+        }
+        /* Unassigned column header (placeholder, actual head built below) */
+        const unHead = `<th class="px-2 py-1.5 font-bold text-amber-800 text-[11px] whitespace-nowrap" style="min-width:90px;">Unassigned</th>`;
         const roomHeads = Array.from({ length: k }, (_, i) => {
             const busy = live.some(x => x.room_no === i + 1 && inSession(x));
-            return `<th class="px-2 py-1.5 font-bold text-brand-900">Room ${i + 1}` +
-                (isToday ? `<div class="text-[10px] font-semibold ${busy ? 'text-rose-700' : 'text-emerald-700'}">${busy ? 'Busy' : 'Free'}</div>` : '') + '</th>';
+            return `<th class="px-2 py-1.5 font-bold text-brand-900 text-[11px] whitespace-nowrap" style="min-width:90px;">Room ${i+1}` +
+                (isToday ? `<div class="text-[10px] font-semibold ${busy?'text-rose-700':'text-emerald-700'}">${busy?'Busy':'Free'}</div>` : '') + '</th>';
         }).join('');
-        head = unHead + roomHeads;
 
-        body = times.map(t => {
-            const rowCls = isToday && n >= t && n < t + SLOT_STEP ? 'bg-amber-50' : '';
-            const hit = x => x.start_min < t + SLOT_STEP && (x.actual_end_min || x.end_min) > t;
-            const starts = x => x.start_min >= t && x.start_min < t + SLOT_STEP;
-            /* FIX #2: Unassigned cell — click opens inline room picker */
-            const un = live.filter(x => !x.room_no && hit(x));
-            const unCell = `<td class="px-1 py-1 border-t border-l border-sand-100 ${un.length ? 'bg-amber-100 text-amber-900' : 'bg-white'}" style="min-width:70px">` +
-                un.filter(starts).map(x => {
-                    const tn = therNames(x);
-                    const dur = x.duration ? x.duration + 'm' : '';
-                    const pend = isPending(x) ? '<span class="inline-block px-1 py-0 bg-rose-200 text-rose-900 rounded text-[9px] font-bold ml-0.5">PENDING</span>' : '';
-                    return `<div class="leading-tight cursor-pointer hover:bg-amber-200 rounded px-0.5" onclick="dvOpenRoomPicker('${x.id}',this)" title="Click to assign room">` +
-                        `<span class="font-bold">${minsToText(x.start_min)}</span> ${first(x)}` +
-                        (dur ? `<span class="text-[9px] ml-0.5 opacity-70">${esc(dur)}</span>` : '') +
-                        pend + (tn ? `<div class="text-[9px] opacity-70">${tn}</div>` : '') + `</div>`;
-                }).join('') + '</td>';
-            /* FIX #2: Assigned room cells — click jumps to booking card */
-            const roomCells = Array.from({ length: k }, (_, i) => {
-                const b = live.find(x => x.room_no === i + 1 && hit(x));
-                if (!b) return '<td class="px-1 py-1 border-t border-l border-sand-100 bg-white" style="min-width:70px"></td>';
-                const cls = inSession(b) ? 'bg-rose-100 text-rose-900' : 'bg-emerald-100 text-emerald-900';
-                const tn = therNames(b);
-                const dur = b.duration ? b.duration + 'm' : '';
-                const pend = isPending(b) ? '<span class="inline-block px-1 py-0 bg-rose-200 text-rose-900 rounded text-[9px] font-bold ml-0.5">PENDING</span>' : '';
-                return `<td class="px-1 py-1 border-t border-l border-sand-100 ${cls} cursor-pointer hover:opacity-80" style="min-width:70px" onclick="dvJumpToBooking('${b.id}')" title="Click to open billing">` +
-                    (starts(b) ? `<div class="font-bold leading-tight">${minsToText(b.start_min)} ${first(b)}` +
-                        (dur ? `<span class="text-[9px] ml-0.5 opacity-70">${esc(dur)}</span>` : '') + pend + `</div>` +
-                        `<div class="leading-tight text-[10px]">${esc(String(b.service_name || '').slice(0, 18))}</div>` +
-                        (tn ? `<div class="text-[9px] leading-tight opacity-80">${tn}</div>` : '') : '') + '</td>';
-            }).join('');
-            return `<tr class="${rowCls}"><td class="px-2 py-1 text-sand-800 whitespace-nowrap border-t border-sand-100">${minsToText(t)}</td>${unCell}${roomCells}</tr>`;
-        }).join('');
+        /* Booking block builder */
+        const makeBlock = (b, isUn) => {
+            const effEnd = b.actual_end_min || b.end_min;
+            const top = (b.start_min - hrs.open) * PX;
+            const h   = Math.max((effEnd - b.start_min) * PX, 18);
+            const tn  = therNames(b);
+            const dur = b.duration ? b.duration + 'm' : '';
+            const pend = isPending(b)
+                ? '<span style="font-size:8px;background:#fecaca;color:#7f1d1d;border-radius:3px;padding:0 2px;margin-left:2px;font-weight:700;">PENDING</span>'
+                : '';
+            if (isUn) {
+                return `<div data-bid="${b.id}" style="position:absolute;top:${top}px;left:2px;right:2px;height:${h}px;` +
+                    `background:${inSession(b)?'#fef3c7':'#fef9c3'};border:1px solid #f59e0b;border-radius:4px;` +
+                    `overflow:hidden;padding:2px 3px;box-sizing:border-box;cursor:pointer;z-index:2;" ` +
+                    `title="Click: assign room · Dbl-click: open booking" ` +
+                    `onclick="dvUnassignedClick('${b.id}',this,event)" ondblclick="dvUnassignedDblClick('${b.id}',event)">` +
+                    `<div style="font-size:9px;font-weight:700;line-height:1.3;">${minsToText(b.start_min)} ${first(b)}` +
+                    (dur?`<span style="font-size:8px;opacity:0.7;margin-left:2px;">${esc(dur)}</span>`:'') + pend + '</div>' +
+                    (tn&&h>28?`<div style="font-size:8px;opacity:0.7;line-height:1.2;">${tn}</div>`:'') + '</div>';
+            } else {
+                const bg  = inSession(b) ? '#fee2e2' : '#d1fae5';
+                const brd = inSession(b) ? '#f87171' : '#34d399';
+                return `<div style="position:absolute;top:${top}px;left:2px;right:2px;height:${h}px;` +
+                    `background:${bg};border:1px solid ${brd};border-radius:4px;` +
+                    `overflow:hidden;padding:2px 3px;box-sizing:border-box;cursor:pointer;z-index:2;" ` +
+                    `title="Click to open billing" onclick="dvJumpToBooking('${b.id}')">` +
+                    `<div style="font-size:9px;font-weight:700;line-height:1.3;">${minsToText(b.start_min)} ${first(b)}` +
+                    (dur?`<span style="font-size:8px;opacity:0.7;margin-left:2px;">${esc(dur)}</span>`:'') + pend + '</div>' +
+                    (h>22?`<div style="font-size:8px;line-height:1.2;">${esc(String(b.service_name||'').slice(0,20))}</div>`:'') +
+                    (tn&&h>36?`<div style="font-size:8px;opacity:0.7;line-height:1.2;">${tn}</div>`:'') + '</div>';
+            }
+        };
+
+        const colStyle = `style="position:relative;min-width:90px;width:100px;height:${totalH}px;vertical-align:top;border-left:1px solid #e5e7eb;"`;
+        const unCol   = `<td ${colStyle}>${live.filter(x=>!x.room_no).map(b=>makeBlock(b,true)).join('')}</td>`;
+        const roomCols = Array.from({length:k},(_,i) =>
+            `<td ${colStyle}>${live.filter(x=>x.room_no===i+1).map(b=>makeBlock(b,false)).join('')}</td>`
+        ).join('');
+
+        document.getElementById('dvGrid').innerHTML =
+            `<div style="font-size:11px;overflow-x:auto;">` +
+            `<table style="border-collapse:collapse;table-layout:fixed;width:100%;">` +
+            `<thead><tr style="background:#f3f4f6;">` +
+            `<th style="width:36px;padding:4px 6px;text-align:left;color:#6b7280;font-size:10px;white-space:nowrap;vertical-align:top;">Time</th>` +
+            unHead + roomHeads + `</tr></thead>` +
+            `<tbody><tr>` +
+            `<td style="width:36px;padding:0;position:relative;vertical-align:top;">` +
+            `<div style="position:relative;height:${totalH}px;">${axisHtml}</div></td>` +
+            unCol + roomCols + `</tr></tbody></table></div>`;
     }
+}
 
-    document.getElementById('dvGrid').innerHTML = `<table class="border-collapse w-full">
-        <thead><tr class="bg-sand-100"><th class="px-2 py-1.5 text-left text-sand-800">Time</th>${head}</tr></thead>
-        <tbody>${body}</tbody></table>`;
+/* Single-click on Unassigned block: 220ms timer → open room picker.
+   Double-click cancels timer and jumps to booking row instead. */
+function dvUnassignedClick(id, el, e) {
+    e.stopPropagation();
+    clearTimeout(_dvClickTimers[id]);
+    _dvClickTimers[id] = setTimeout(() => { dvOpenRoomPicker(id, el); }, 220);
+}
+function dvUnassignedDblClick(id, e) {
+    e.stopPropagation();
+    clearTimeout(_dvClickTimers[id]);
+    dvJumpToBooking(id);
 }
 
 /* FIX #2: Click on Unassigned block → inline room-picker popover */
@@ -1457,7 +1516,8 @@ async function dvAddBooking(btn) {
     const srv   = menuFor(locId).find(s => s.id === sid);
     const duration = Number(durStr), price = Number(priceStr);
     if (!srv) { alert('Choose a treatment first (this branch may have no active treatments).'); return; }
-    const date  = document.getElementById('aDate').value;
+    /* Always use today's real calendar date for new bookings. */
+    const date  = ymdLocal(new Date());
     const start = textToMins(document.getElementById('aTime').value);
     const name  = document.getElementById('aName').value.trim();
     const rawPhone = document.getElementById('aPhone').value.trim();
@@ -1663,9 +1723,42 @@ async function thLoad() {
 
     if (error) { box.innerHTML = '<div class="p-4 text-red-700">Could not load roster: ' + esc(error.message) + '</div>'; return; }
 
-    TH.roster = (data || [])
+    let roster = (data || [])
         .map(r => ({ ...r, name: r.therapists ? r.therapists.name : '—' }))
-        .sort((a, b) => a.arrival_min - b.arrival_min || (a.seq || 0) - (b.seq || 0));
+        .sort((a, b) => (a.arrival_min ?? 9999) - (b.arrival_min ?? 9999) || (a.seq || 0) - (b.seq || 0));
+
+    /* DAILY AUTO-ROLLOVER: if today's roster is empty, copy from most recent previous date */
+    const isToday = DV.date === ymdLocal(new Date());
+    if (isToday && roster.length === 0) {
+        const { data: prevData } = await sb.from('therapist_days')
+            .select('therapist_id,therapists(name,active)')
+            .eq('loc_id', DV.branch)
+            .lt('date', DV.date)
+            .order('date', { ascending: false })
+            .limit(50);
+        if (prevData && prevData.length) {
+            /* Collect unique therapist_ids from most recent date that had entries */
+            const uniqueMap = new Map();
+            for (const r of prevData) {
+                if (r.therapists && r.therapists.active !== false && !uniqueMap.has(r.therapist_id)) {
+                    uniqueMap.set(r.therapist_id, r.therapists.name || '—');
+                }
+            }
+            if (uniqueMap.size) {
+                const inserts = [...uniqueMap.entries()].map(([tid, name]) => ({
+                    therapist_id: tid, loc_id: DV.branch, date: DV.date,
+                    arrival_min: null, shift_end_min: null
+                }));
+                const { data: inserted } = await sb.from('therapist_days')
+                    .insert(inserts)
+                    .select('id,therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)');
+                roster = (inserted || [])
+                    .map(r => ({ ...r, name: r.therapists ? r.therapists.name : '—' }));
+            }
+        }
+    }
+
+    TH.roster = roster;
     TH.bookings = DV.rows.filter(b => b.status === 'confirmed' && (b.therapist_id || b.therapist_id_2));
 
     document.getElementById('tLoc').value = DV.branch;
@@ -1680,6 +1773,9 @@ function thStatus(r) {
     if (r.on_leave) return { label: 'On Leave', cls: 'bg-sand-100 text-sand-800', sub: '' };
     if (ended && (!isToday || n >= r.shift_end_min))
         return { label: 'On Leave', cls: 'bg-sand-100 text-sand-800', sub: 'shift ended ' + minsToText(r.shift_end_min) };
+    /* Blank arrival_min (null) = not yet arrived / off duty — excluded from auto-assign */
+    if (r.arrival_min === null || r.arrival_min === undefined)
+        return { label: 'Not Arrived / Off Duty', cls: 'bg-sand-200 text-sand-900', sub: 'enter arrival time to activate' };
     if (!isToday) return { label: 'Available', cls: 'bg-emerald-100 text-emerald-800', sub: 'scheduled' };
     if (n < r.arrival_min) return { label: 'Not Arrived', cls: 'bg-amber-100 text-amber-800', sub: 'due ' + minsToText(r.arrival_min) };
     const live = TH.bookings.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min <= n && b.end_min > n);
@@ -1705,8 +1801,10 @@ function thRenderGrid() {
               '<button onclick="thEndShift(\'' + r.id + '\')" class="ml-1.5 px-2 py-0.5 rounded bg-brand-100 text-brand-800 font-semibold">End shift</button>'
             : '<span class="font-semibold">' + minsToText(r.shift_end_min) + '</span>' +
               '<button onclick="thReopen(\'' + r.id + '\')" class="ml-1.5 underline text-sand-800">reopen</button>';
-        /* FIX #6: editable arrival time input */
-        const arrHHMM = pad2(Math.floor(r.arrival_min / 60)) + ':' + pad2(r.arrival_min % 60);
+        /* FIX #6: editable arrival time input — blank when arrival_min is null */
+        const arrHHMM = (r.arrival_min !== null && r.arrival_min !== undefined)
+            ? pad2(Math.floor(r.arrival_min / 60)) + ':' + pad2(r.arrival_min % 60)
+            : '';
         return '<tr class="border-t border-sand-100">' +
             '<td class="px-2 py-2 font-bold text-brand-900 whitespace-nowrap">' + esc(r.name) +
                 '<span class="font-normal text-sand-800"> · ' + next + ' today</span></td>' +
@@ -1847,19 +1945,21 @@ async function thCandidates(locId, date, start, dur) {
           .select('therapist_id,therapist_id_2,start_min,end_min')
           .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
           .eq('status', 'confirmed').not('therapist_id', 'is', null),
-        /* Count completed (ended) bookings today for load-balancing */
+        /* Count all non-cancelled sessions today (confirmed+completed+ended) for load-balancing */
         sb.from('bookings')
           .select('therapist_id,therapist_id_2')
           .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
-          .in('status', ['completed', 'ended', 'noshow'])
+          .in('status', ['confirmed', 'completed', 'ended'])
     ]);
     const bk   = bkRes.data  || [];
     const done = doneRes.data || [];
-    /* Count of completed sessions per therapist_id (primary OR secondary) */
+    /* Total today sessions per therapist (primary OR secondary) */
     const countDone = tid => done.filter(b => b.therapist_id === tid || b.therapist_id_2 === tid).length;
     return (rosterRes.data || []).map(r => {
         let why = '';
-        if (r.on_leave)                 why = 'on leave';
+        /* Therapists with null arrival_min are not yet active — exclude from auto-assign */
+        if (r.arrival_min === null || r.arrival_min === undefined) why = 'not arrived / off duty';
+        else if (r.on_leave)                 why = 'on leave';
         else if (start < r.arrival_min) why = 'arrives ' + minsToText(r.arrival_min);
         else if (r.shift_end_min !== null && end > r.shift_end_min) why = 'shift ended ' + minsToText(r.shift_end_min);
         else {
@@ -1867,7 +1967,7 @@ async function thCandidates(locId, date, start, dur) {
             if (clash) why = 'busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min);
         }
         return { id: r.therapist_id, name: r.therapists ? r.therapists.name : '—',
-                 arrival: r.arrival_min, seq: r.seq || 0, done: countDone(r.therapist_id), ok: !why, why: why };
+                 arrival: r.arrival_min ?? 9999, seq: r.seq || 0, done: countDone(r.therapist_id), ok: !why, why: why };
     }).sort((a, b) => a.arrival - b.arrival || a.seq - b.seq);
 }
 
