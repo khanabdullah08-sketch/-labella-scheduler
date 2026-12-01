@@ -337,6 +337,45 @@ async function area3(t, S) {
     run('dvUnassignedClick')('U1', makeEl('x'), e); run('dvUnassignedDblClick')('U1', e); await sleep(330);
     assert.deepEqual([...S.ctx.__ev], ['jump:U1'], 'double click: ' + JSON.stringify(S.ctx.__ev));
   }, defLine('dvUnassignedDblClick'));
+  await check('dvOpenRoomPicker mounts ONE floating popover (position:fixed, z-index 9999) on document.body; grid layout untouched', () => {
+    run('dvOpenRoomPicker=__orig.dvOpenRoomPicker; dvJumpToBooking=__orig.dvJumpToBooking');   // undo stubs from the click-timer test
+    const docH = S.ctx.document; const handlers = {};
+    docH.addEventListener = (t, f) => { handlers[t] = f; }; docH.removeEventListener = (t) => { delete handlers[t]; };
+    run(`DV.rows=${JSON.stringify(rows)}; DV.branch=${JSON.stringify(b0.id)}`); run('dvGrid()');
+    const before = getEl('dvGrid').innerHTML;
+    const anchor = makeEl('anchor'); anchor.getBoundingClientRect = () => ({ left: 300, right: 440, top: 200, bottom: 260 });
+    const bodyBefore = docH.body.children.length;
+    run('dvOpenRoomPicker')('U1', anchor); run('dvOpenRoomPicker')('U1', anchor);        // twice → still only one
+    const pickers = docH.body.children.filter(c => !c.removed && /dv-room-picker/.test(c.className));
+    assert.equal(pickers.length, 1, `expected exactly 1 live popover on body, found ${pickers.length}`);
+    assert.equal(docH.body.children.length - bodyBefore, 2, 'popover must be appended to document.body');
+    const pk = pickers[0];
+    assert.ok(/position:fixed/.test(pk.style.cssText) && /z-index:9999/.test(pk.style.cssText), 'not a fixed, z-index 9999 popover: ' + pk.style.cssText);
+    assert.equal(anchor.children.length, 0, 'popover was inserted inside the Unassigned block (shifts layout)');
+    assert.equal(getEl('dvGrid').innerHTML, before, 'dvGrid markup changed when picker opened');
+    for (let r = 1; r <= k; r++) assert.ok(pk.innerHTML.includes('Room ' + r + ' — '), `Room ${r} not listed`);
+    assert.ok(/Free/.test(pk.innerHTML), 'no Free status shown');
+    assert.ok(pk.innerHTML.includes(`dvAssignRoomFromGrid('U1',3,`), 'free room 3 does not call dvAssignRoomFromGrid');   // rooms 1-2 overlap U1 in the fixture
+  }, defLine('dvOpenRoomPicker'));
+  await check('room picker lists a clashing room as Busy (no click handler) and closes on outside click / Escape', async () => {
+    const docH = S.ctx.document; const handlers = {};
+    docH.addEventListener = (t, f) => { handlers[t] = f; }; docH.removeEventListener = (t) => { delete handlers[t]; };
+    const clash = bk({ id: 'C1', loc_id: b0.id, start_min: 990, duration: 60, room_no: 1, payment_method: 'cash' });
+    run(`DV.rows=${JSON.stringify([...rows, clash])}`);
+    const anchor = makeEl('anchor2'); anchor.getBoundingClientRect = () => ({ left: 10, right: 100, top: 10, bottom: 50 });
+    run('dvOpenRoomPicker')('U1', anchor); const pk = docH.body.children.filter(c => !c.removed).pop();
+    assert.ok(/Room 1 — Busy/.test(pk.innerHTML), 'Room 1 should be Busy'); assert.ok(!pk.innerHTML.includes(`dvAssignRoomFromGrid('U1',1,`), 'busy room is still clickable');
+    await sleep(30); assert.ok(handlers.click && handlers.keydown, 'outside-click / Escape handlers not registered');
+    pk.contains = () => false; handlers.click({ target: {} });
+    assert.equal(pk.removed, true, 'outside click did not close popover');
+    run('dvOpenRoomPicker')('U1', anchor); const pk2 = docH.body.children.filter(c => !c.removed).pop(); await sleep(30);
+    handlers.keydown({ key: 'Escape' }); assert.equal(pk2.removed, true, 'Escape did not close popover');
+    run('dvOpenRoomPicker')('U1', anchor); const pk3 = docH.body.children.filter(c => !c.removed).pop();
+    S.mock.rpc = () => ({ data: 'ok', error: null }); run('dvLoad = async function(){}');
+    await run('dvAssignRoomFromGrid')('U1', 2, pk3);
+    assert.equal(pk3.removed, true, 'choosing a room did not close popover');
+    assert.ok(S.mock.calls.some(c => c.rpc === 'assign_room' && c.args.p_room === 2 && c.args.p_booking_id === 'U1'), 'assign_room(U1, 2) not called');
+  }, defLine('dvCloseRoomPicker'));
 }
 
 /* ================================================================== AREA 4 — 2nd therapist name */
@@ -490,6 +529,47 @@ async function area6(t, S) {
     assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes), 'notes missing [[PAID:2500:cash]]: ' + upd.args[0].notes);
     assert.equal(upd.args[0].payment_method, 'pending');
   }, defLine('dvDurSave'));
+  const upgradeCase = async (label, booking, price, expect) => {
+    S.reset(); run(`DV.rows=[${JSON.stringify(booking)}]; dvLoad=async function(){}`);
+    S.mock.rpc = () => ({ data: 'ok', error: null });
+    S.mock.handler = (tbl, ops) => ({ data: [{ price }], error: null });
+    return { booking };
+  };
+  await check('Change Duration (dvDurSave): upgrade above paid → [[PAID]] + payment_method=pending + "Updated! … Pending payment." message', async () => {
+    const b = bk({ id: 'U9', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
+    await upgradeCase('dur', b, 3500); S.setVals({ 'dd-U9': '60', 'dp-U9': '3500' });
+    await run('dvDurSave')('U9');
+    const upd = S.mock.calls.find(c => c.table === 'bookings' && c.op === 'update');
+    assert.ok(upd, 'no update; alerts=' + JSON.stringify(S.dialogs.alerts));
+    assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes) && upd.args[0].payment_method === 'pending', JSON.stringify(upd.args[0]));
+    const want = `Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`;
+    assert.ok(S.dialogs.alerts.includes(want), `missing message "${want}"; got ${JSON.stringify(S.dialogs.alerts)}`);
+  }, defLine('dvDurSave'));
+  await check('Change Therapy/Time (dvRescheduleSave): upgrade above paid → [[PAID]] + payment_method=pending + same message', async () => {
+    const b = bk({ id: 'U8', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
+    await upgradeCase('rs', b, 3500); S.setVals({ 'rs-srv-U8': 'opt-uuid', 'rs-date-U8': ymd(new Date()), 'rs-time-U8': '15:00' });
+    await run('dvRescheduleSave')('U8', makeEl('btn'));
+    const upd = S.mock.calls.find(c => c.table === 'bookings' && c.op === 'update');
+    assert.ok(S.mock.calls.some(c => c.rpc === 'reschedule_booking'), 'reschedule_booking rpc not called');
+    assert.ok(upd, 'no bookings.update after reschedule (upgrade not tracked); alerts=' + JSON.stringify(S.dialogs.alerts));
+    assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes) && upd.args[0].payment_method === 'pending', JSON.stringify(upd.args[0]));
+    assert.ok(S.dialogs.alerts.includes(`Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`), 'message missing: ' + JSON.stringify(S.dialogs.alerts));
+  }, defLine('dvRescheduleSave'));
+  await check('upgrade of a SPLIT-paid booking (₹3,000 cash + ₹2,000 upi, then ₹6,000): PAID=5000:split, old [[SP]] stripped, balance ₹1,000', async () => {
+    for (const fn of ['dur', 'rs']) {
+      const b = bk({ id: 'U7', loc_id: b0, start_min: 700, duration: 60, price: 5000, payment_method: 'upi', notes: 'Note [[SP:cash:3000:upi:2000]]' });
+      await upgradeCase(fn, b, 6000);
+      if (fn === 'dur') { S.setVals({ 'dd-U7': '60', 'dp-U7': '6000' }); await run('dvDurSave')('U7'); }
+      else { S.setVals({ 'rs-srv-U7': 'o', 'rs-date-U7': ymd(new Date()), 'rs-time-U7': '15:00' }); await run('dvRescheduleSave')('U7', makeEl('b')); }
+      const upd = S.mock.calls.find(c => c.table === 'bookings' && c.op === 'update'); assert.ok(upd, fn + ': no update');
+      const n = upd.args[0].notes; assert.ok(/\[\[PAID:5000:split\]\]/.test(n) && !/\[\[SP:/.test(n), fn + ': notes=' + n); assert.equal(upd.args[0].payment_method, 'pending');
+      assert.ok(S.dialogs.alerts.some(a => a.includes(money(5000)) && a.includes(money(1000) + ' Pending')), fn + ': message');
+    }
+  }, defLine('applyUpgradeBalanceMeta'));
+  await check('no upgrade tracking when price does not exceed paid amount, or nothing was paid yet', async () => {
+    const cases = [bk({ id: 'N1', loc_id: b0, price: 2500, payment_method: 'cash' }), bk({ id: 'N2', loc_id: b0, price: 2500, payment_method: 'pending' })];
+    for (const [i, b] of cases.entries()) { const r = run(`applyUpgradeBalanceMeta(${JSON.stringify(b)}, ${i === 0 ? 2000 : 3500})`); assert.equal(r.isUpgrade, false, `case ${i}`); assert.equal(r.payment_method, b.payment_method); }
+  }, defLine('applyUpgradeBalanceMeta'));
 }
 
 /* ================================================================== AREA 7 — split payments + GST */

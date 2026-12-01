@@ -374,31 +374,47 @@ function dvUnassignedDblClick(id, e) {
     dvJumpToBooking(id);
 }
 
-/* FIX #2: Click on Unassigned block → inline room-picker popover */
-function dvOpenRoomPicker(id, el) {
-    document.querySelectorAll('.dv-room-picker').forEach(p => p.remove());
+/* Click on Unassigned block → FLOATING room picker mounted on document.body (position:fixed), so nothing in the
+   grid changes size or moves. Closes on outside click / Escape / after choosing a room. */
+function dvOpenRoomPicker(id, anchorEl) {
+    dvCloseRoomPicker();
     const b = DV.rows.find(r => r.id === id); if (!b) return;
     const k = capOf(b.loc_id);
     const opts = Array.from({ length: k }, (_, i) => {
         const r = i + 1;
         const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed'
             && x.room_no === r && x.start_min < b.end_min && x.end_min > b.start_min);
-        const label = 'Room ' + r + (clash ? ' — busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min) : ' — FREE');
+        const label = 'Room ' + r + (clash ? ' — Busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min) : ' — Free');
         const dis = clash ? ' opacity-40 cursor-not-allowed' : ' hover:bg-amber-200 cursor-pointer';
         return `<div class="px-3 py-1.5 text-xs font-semibold${dis}" ${clash ? '' : `onclick="dvAssignRoomFromGrid('${b.id}',${r},this.closest('.dv-room-picker'))"`}>${esc(label)}</div>`;
     }).join('');
     const picker = document.createElement('div');
-    picker.className = 'dv-room-picker absolute z-50 bg-white border border-amber-300 rounded-xl shadow-lg py-1 min-w-max text-left';
-    picker.style.cssText = 'top:100%;left:0;margin-top:2px';
+    picker.className = 'dv-room-picker bg-white border border-amber-300 rounded-xl shadow-lg py-1 min-w-max text-left';
+    const rect = anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: 0, bottom: 0 };
+    const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+    const estH = 34 + k * 30;
+    const left = Math.max(4, Math.min(rect.left, vw - 220));
+    const top  = (rect.bottom + estH > vh) ? Math.max(4, rect.top - estH) : rect.bottom + 2;
+    picker.style.cssText = 'position:fixed;z-index:9999;left:' + Math.round(left) + 'px;top:' + Math.round(top) + 'px';
     picker.innerHTML = `<div class="px-3 py-1 text-[10px] font-bold text-amber-800 uppercase tracking-wide border-b border-amber-100">Assign Room — ${esc(b.name)}</div>` +
-        opts + `<div class="px-3 py-1.5 text-xs text-sand-800 hover:bg-sand-100 cursor-pointer border-t border-sand-100 mt-1" onclick="this.closest('.dv-room-picker').remove()">Cancel</div>`;
-    el.style.position = 'relative';
-    el.appendChild(picker);
-    setTimeout(() => document.addEventListener('click', function _c(e) {
-        if (!picker.contains(e.target) && !el.contains(e.target)) { picker.remove(); document.removeEventListener('click', _c); }
-    }), 10);
+        opts + `<div class="px-3 py-1.5 text-xs text-sand-800 hover:bg-sand-100 cursor-pointer border-t border-sand-100 mt-1" onclick="dvCloseRoomPicker()">Cancel</div>`;
+    document.body.appendChild(picker);
+    dvRoomPickerEl = picker;
+    setTimeout(() => {
+        if (dvRoomPickerEl !== picker) return;
+        dvRoomPickerOutside = e => { if (!picker.contains(e.target)) dvCloseRoomPicker(); };
+        dvRoomPickerKey = e => { if (e.key === 'Escape') dvCloseRoomPicker(); };
+        document.addEventListener('click', dvRoomPickerOutside);
+        document.addEventListener('keydown', dvRoomPickerKey);
+    }, 10);
+}
+function dvCloseRoomPicker() {
+    if (dvRoomPickerEl) { dvRoomPickerEl.remove(); dvRoomPickerEl = null; }
+    if (dvRoomPickerOutside) { document.removeEventListener('click', dvRoomPickerOutside); dvRoomPickerOutside = null; }
+    if (dvRoomPickerKey) { document.removeEventListener('keydown', dvRoomPickerKey); dvRoomPickerKey = null; }
 }
 async function dvAssignRoomFromGrid(id, room, pickerEl) {
+    dvCloseRoomPicker();
     if (pickerEl) pickerEl.remove();
     const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
     if (error) alert('Could not assign: ' + error.message);
@@ -701,22 +717,15 @@ async function dvDurSave(id) {
     if (!dur || dur < DUR_MIN || dur > DUR_MAX) { alert('Enter a duration between ' + DUR_MIN + ' and ' + DUR_MAX + ' minutes.'); return; }
     if (isNaN(price) || price < 0)              { alert('Enter a valid amount.'); return; }
 
-    /* Feature 3: detect if booking already has a collected payment less than new price */
-    const oldNet = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
-    const newNet = price + (b.addon_amt || 0) - (b.discount_amt || 0);
-    const existingPaid = parsePaidFromNotes(b.notes);
-    const alreadyPaid  = existingPaid ? existingPaid.amt
-                       : (b.payment_method && b.payment_method !== 'pending' && !parseSplitFromNotes(b.notes)) ? oldNet
-                       : parseSplitFromNotes(b.notes) ? parseSplitFromNotes(b.notes).reduce((s, p) => s + p.amt, 0) : 0;
-    const isUpgrade    = price > b.price && alreadyPaid > 0 && alreadyPaid < newNet;
+    /* Shared upgrade/partial-payment logic (also used by Change Therapy / Time) */
+    const up = applyUpgradeBalanceMeta(b, price);
 
     let confirmMsg = 'CHANGE SESSION — ' + b.name + '\n\n' +
                      'From: ' + b.duration + ' min · ' + money(b.price) + '  (ends ' + minsToText(b.end_min) + ')\n' +
                      'To:   ' + dur + ' min · ' + money(price) + '  (ends ' + minsToText(b.start_min + dur) + ')\n\n' +
                      'Revenue changes by ' + money(price - b.price) + '.';
-    if (isUpgrade) {
-        const bal = newNet - alreadyPaid;
-        confirmMsg += '\n\nGuest already paid ' + money(alreadyPaid) + '. Balance due: ' + money(bal) + '.\nThis will be shown as PENDING in the billing row.';
+    if (up.isUpgrade) {
+        confirmMsg += '\n\nGuest already paid ' + money(up.alreadyPaid) + '. Balance due: ' + money(up.balance) + '.\nThis will be shown as PENDING in the billing row.';
     }
     if (!confirm(confirmMsg + ' OK to save?')) return;
 
@@ -739,13 +748,11 @@ async function dvDurSave(id) {
     if (msg) { alert(msg); return; }
     else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
 
-    /* Feature 3: if upgrading and prior payment was collected, write [[PAID:amt:mode]] */
-    if (isUpgrade && !existingPaid) {
-        const paidMode = parseSplitFromNotes(b.notes) ? 'split' : (b.payment_method || 'cash');
-        const cleanedNotes = stripAllMeta(b.notes || '');
-        const spTag = parseSplitFromNotes(b.notes) ? (' ' + b.notes.match(/\[\[SP:[^\]]+\]\]/)[0]) : '';
-        const newNotes = cleanedNotes + spTag + buildPaidTag(alreadyPaid, paidMode);
-        await sb.from('bookings').update({ notes: newNotes, payment_method: 'pending' }).eq('id', id);
+    /* Upgrade above what was already paid: keep [[PAID:amt:mode]] and flag the balance as pending */
+    if (up.isUpgrade) {
+        const { error: pErr } = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
+        if (pErr) alert('Session changed, but the balance could not be recorded: ' + pErr.message);
+        else alert(up.message);
     }
     dvLoad();
 }
@@ -856,6 +863,19 @@ async function dvRescheduleSave(id, btn) {
         no_booking: 'Booking not found or not yours to change.' }[data];
     if (rsMsg) alert(rsMsg);
     else if (data !== 'ok') alert('Unexpected result: ' + data);
+    else {
+        /* The database re-prices the booking from the new treatment: read the new price back and, if it is
+           higher than what the guest already paid, track the balance exactly like Change Duration. */
+        const { data: fresh } = await sb.from('bookings').select('price').eq('id', id).maybeSingle();
+        if (fresh && typeof fresh.price === 'number') {
+            const up = applyUpgradeBalanceMeta(b, fresh.price);
+            if (up.isUpgrade) {
+                const { error: pErr } = await sb.from('bookings').update({ notes: up.notes, payment_method: 'pending' }).eq('id', id);
+                if (pErr) alert('Booking changed, but the balance could not be recorded: ' + pErr.message);
+                else alert(up.message);
+            }
+        }
+    }
     dvLoad();
 }
 

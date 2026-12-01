@@ -100,6 +100,33 @@ function therapistNameById(id) {
     if (r && r.name && r.name !== '—') return r.name;
     return TH.therapistMap[id] || 'Unknown Therapist';
 }
+const PAID_MODES = ['cash', 'upi', 'upi2', 'card', 'membership'];
+/** Shared by Change Duration and Change Therapy/Time. Pure: no I/O.
+ *  Works out how much the guest has ALREADY paid and, when the new price exceeds it, returns the notes +
+ *  payment_method to write so the row shows "Paid X / Y Pending", the Pay button, the PENDING badge and
+ *  the KPI counts only the collected amount.
+ *  Returns { isUpgrade, alreadyPaid, paidMode, newNet, balance, notes, payment_method, message }. */
+function applyUpgradeBalanceMeta(booking, newGrossPrice) {
+    const addon = booking.addon_amt || 0, disc = booking.discount_amt || 0;
+    const oldNet = (booking.price || 0) + addon - disc;
+    const newNet = Math.max(0, (newGrossPrice || 0) + addon - disc);
+    const tag = parsePaidFromNotes(booking.notes);
+    const split = parseSplitFromNotes(booking.notes);
+    const pm = booking.payment_method;
+    const pmPaid = PAID_MODES.includes(pm);
+    let alreadyPaid = 0, paidMode = pm || 'cash';
+    if (tag)                    { alreadyPaid = tag.amt; paidMode = tag.mode; }
+    else if (split && pmPaid)   { alreadyPaid = split.reduce((s, p) => s + p.amt, 0); paidMode = 'split'; }
+    else if (pmPaid)            { alreadyPaid = oldNet; paidMode = pm; }
+    const isUpgrade = alreadyPaid > 0 && newNet > alreadyPaid;
+    const balance = isUpgrade ? newNet - alreadyPaid : 0;
+    return {
+        isUpgrade, alreadyPaid, paidMode, newNet, balance,
+        notes: isUpgrade ? (stripAllMeta(booking.notes || '') + buildPaidTag(alreadyPaid, paidMode)).trim() : booking.notes,
+        payment_method: isUpgrade ? 'pending' : pm,
+        message: isUpgrade ? 'Updated! ' + money(alreadyPaid) + ' already paid — ' + money(balance) + ' Pending payment.' : ''
+    };
+}
 
 const capOf = id => ROOMS[id] || 4;
 const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };

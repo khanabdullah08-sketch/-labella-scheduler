@@ -41,6 +41,10 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **2nd-therapist name resolution:** `TH.therapistMap` (`{id: name}`, all branches, filled in `thLoad()` from the `therapists` table) + `therapistNameById(id)` in `utils.js` (roster -> map -> `'Unknown Therapist'`, never a UUID) used by `dvList`, `dvGrid`, `dvCsv`. The Therapist(s) cell shows `2nd: <name>` when only `therapist_id_2` is set.
 
+**Room picker (Unassigned single-click):** `dvOpenRoomPicker(id, anchorEl)` mounts ONE `position:fixed; z-index:9999` popover on `document.body` (positioned from `getBoundingClientRect()`), so no grid block shifts. Lists Room 1..N with Free/Busy; closes via `dvCloseRoomPicker()` on outside click, Escape, Cancel or after `dvAssignRoomFromGrid()`. State vars live in `state.js`.
+
+**Upgrade balance tracking:** `applyUpgradeBalanceMeta(booking, newGrossPrice)` in `utils.js` (pure) is used by BOTH `dvDurSave()` and `dvRescheduleSave()` (the latter re-reads the new price from `bookings` after `reschedule_booking`). If already-paid > 0 and new net > paid: notes = clean notes (old `[[SP]]` stripped) + `[[PAID:amt:mode]]`, `payment_method='pending'`, alert `Updated! ₹X already paid — ₹Y Pending payment.`
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
@@ -144,7 +148,7 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
-  # FAST VERIFICATION (standard, run after every change; 104 checks, both tenants, no network):
+  # FAST VERIFICATION (standard, run after every change; 116 checks, both tenants, no network):
   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check
