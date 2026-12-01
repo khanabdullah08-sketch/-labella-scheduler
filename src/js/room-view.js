@@ -277,7 +277,7 @@ function dvGrid() {
             || (parsePaidFromNotes(x.notes) && Math.max(0, (x.price||0)+(x.addon_amt||0)-(x.discount_amt||0) - parsePaidFromNotes(x.notes).amt) > 0);
         const therNames = b => {
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
-            const t2name = b.therapist_id_2 ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || '') : '';
+            const t2name = b.therapist_id_2 ? therapistNameById(b.therapist_id_2) : '';
             const t2 = t2name ? esc(t2name) : '';
             return (t1 && t2) ? t1 + ' + ' + t2 : (t1 || t2);
         };
@@ -445,9 +445,7 @@ function dvList() {
         const grandTotal = netTotal + gstAmt;
         const endedEarly = b.ended_early_at && b.actual_end_min;
         const effEnd     = endedEarly ? b.actual_end_min : b.end_min;
-        const th2name    = b.therapist_id_2
-            ? (TH.roster.find(r => r.therapist_id === b.therapist_id_2)?.name || b.therapist_id_2)
-            : '';
+        const th2name    = therapistNameById(b.therapist_id_2);
         const splitData  = parseSplitFromNotes(b.notes);
         const paidInfo   = parsePaidFromNotes(b.notes);
         const balance    = paidInfo ? Math.max(0, netTotal - paidInfo.amt) : 0;
@@ -494,8 +492,10 @@ function dvList() {
             + (hasBalance ? '💳 Pay ' + money(balance) : '💳 Billing') + '</button>';
         const endBtn = (dead || endedEarly) ? '' :
             '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2 py-1 bg-rose-100 text-rose-800 rounded text-[11px] font-semibold hover:bg-rose-200">■ End</button>';
-        const therCell = b.therapist_name
-            ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700">+' + esc(th2name) + '</span>' : '')
+        const therCell = (b.therapist_name || b.therapist_id_2)
+            ? (b.therapist_name
+                ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700">+' + esc(th2name) + '</span>' : '')
+                : '<span class="text-[10px] text-purple-700">2nd: ' + esc(th2name) + '</span>')
               + (b.therapist_requested ? '<br><span class="text-[9px] text-purple-500">★ req</span>' : '')
             : '<span class="text-amber-700 text-[10px]">unassigned</span>';
         const clientCell =
@@ -619,7 +619,7 @@ function dvCsv() {
             : c === 'gst_amt'       ? gst
             : c === 'grand_total'   ? gt
             : c === 'split_payment' ? splitLabel
-            : c === 'therapist_2'   ? (r.therapist_id_2 ? (TH.roster.find(x => x.therapist_id === r.therapist_id_2)?.name || r.therapist_id_2) : '')
+            : c === 'therapist_2'   ? therapistNameById(r.therapist_id_2)
             : c === 'notes'         ? stripSplitNote(r.notes)
             : r[c])).join(',');
     }).join('\n');

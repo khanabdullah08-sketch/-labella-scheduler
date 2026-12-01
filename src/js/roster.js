@@ -39,6 +39,11 @@ async function thLoadDir() {
 
 async function thLoad() {
     TH.date = DV.date; TH.loc = DV.branch;
+    /* Global id -> name map (all branches, active + inactive, independent of the date's roster) */
+    try {
+        const { data: allT } = await sb.from('therapists').select('id,name');
+        (allT || []).forEach(t => { TH.therapistMap[t.id] = t.name; });
+    } catch (e) { /* non-fatal: names fall back to the roster or 'Unknown Therapist' */ }
     const box = document.getElementById('thGrid');
     const cnt = document.getElementById('thCount');
 

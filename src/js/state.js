@@ -101,7 +101,7 @@ let DV = { date: null, branch: 'all', rows: [] };
 let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null };
 /* Click-timer state for unassigned blocks (single-click vs double-click) */
 const _dvClickTimers = {};
-let TH = { date: null, loc: null, roster: [], bookings: [], cands: [] };
+let TH = { date: null, loc: null, roster: [], bookings: [], cands: [], therapistMap: {} };   // therapistMap: { [therapist_id]: name } for ALL branches
 let aTherTimer = null;
 let aTher2Timer = null;
 let EXP = { rows: [], canEdit: false, uuidCache: {} };

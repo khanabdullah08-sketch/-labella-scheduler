@@ -39,6 +39,8 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 
 **Modularisation DONE — `src/app.js` is now `src/js/*.js`** (see file map in section 3). `scripts/build.mjs` concatenates them in exact order into one classic script `dist/app.js` (no ES modules, no runtime imports). All globals are shared; order only matters for load-time statements.
 
+**2nd-therapist name resolution:** `TH.therapistMap` (`{id: name}`, all branches, filled in `thLoad()` from the `therapists` table) + `therapistNameById(id)` in `utils.js` (roster -> map -> `'Unknown Therapist'`, never a UUID) used by `dvList`, `dvGrid`, `dvCsv`. The Therapist(s) cell shows `2nd: <name>` when only `therapist_id_2` is set.
+
 **Tech Stack:**
 - Frontend: Vanilla JavaScript (no frameworks), Supabase real-time subscriptions
 - Backend: Dual support — Thalasso uses `legacy` schema (single-tenant), LaBella uses `v2` schema (shared multi-tenant)
@@ -62,6 +64,7 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 | `tenants/thalasso/catalog.json` | Thalasso service menu (therapies, durations, prices) |
 | `tenants/labella/tenant.json` | LaBella config: 2 branches, `GST_PCT: 5`, `bufferMins: 0`, v2 backend |
 | `tenants/labella/catalog.json` | LaBella service menu (treatments, durations, prices) |
+| `scripts/verify-today.mjs` | Zero-dep verification (node:vm + fake DOM + mocked Supabase): builds thalasso+labella to a temp dir and checks 10 feature areas; prints PASS/FAIL with src/js file:line; exit 1 on failure |
 | `scripts/build.mjs` | Multi-tenant bundler; `JS_MODULES` array defines concat order (state, utils, booking-form, room-view, roster, billing, admin); injects config into `dist/` |
 | `supabase/migrations/` | Database schemas (legacy & v2) |
 
@@ -141,6 +144,8 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
   grep or find across workspace
 
 ✅ ONLY USE:
+  # FAST VERIFICATION (standard, run after every change; 104 checks, both tenants, no network):
+  ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
   node --check src/js/<file>.js        # Syntax validation (each module)
   TENANT=<name> node scripts/build.mjs # Build & runtime check
   git --no-pager <cmd>                 # Git with --no-pager

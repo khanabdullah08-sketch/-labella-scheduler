@@ -1,0 +1,700 @@
+#!/usr/bin/env node
+/**
+ * verify-today.mjs — zero-dependency functional verification of today's features.
+ *
+ *   ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs
+ *   (or plain `node scripts/verify-today.mjs` where node is on PATH)
+ *
+ * - Builds BOTH tenants (thalasso, labella) into a throw-away temp dir using a dummy Supabase URL / anon JWT
+ *   (dist/ is not touched, no real credentials are read).
+ * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
+ *   Supabase client. NO network calls are possible.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 10 areas. READ-ONLY: never edits app code.
+ * Only uses node:vm, node:fs, node:assert, node:os, node:path.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { build } from './build.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const JS_DIR = path.join(ROOT, 'src', 'js');
+const TENANTS = ['thalasso', 'labella'];
+
+/* ------------------------------------------------------------------ source index (for file:line reporting) */
+const SRC = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js')).sort()
+  .map(f => ({ file: 'src/js/' + f, lines: fs.readFileSync(path.join(JS_DIR, f), 'utf8').split('\n') }));
+const defLine = name => {
+  const re = new RegExp('^(?:async\\s+)?function\\s+' + name + '\\b|^(?:const|let)\\s+' + name + '\\b');
+  for (const s of SRC) { const i = s.lines.findIndex(l => re.test(l)); if (i >= 0) return `${s.file}:${i + 1}`; }
+  return '(definition not found)';
+};
+const lineOf = snippet => {
+  for (const s of SRC) { const i = s.lines.findIndex(l => l.includes(snippet)); if (i >= 0) return `${s.file}:${i + 1}`; }
+  return '(not found)';
+};
+
+/* ------------------------------------------------------------------ reporting */
+const results = [];           // {tenant, area, name, ok, detail, note}
+let curTenant = '-', curArea = 0;
+const AREAS = {
+  1: 'DOM ID & handler wiring audit', 2: 'Booking form: single branch selector + fixed today date',
+  3: 'Room View flexbox / true-minute positioning / unassigned-left', 4: '2nd therapist name resolution',
+  5: 'Excel-style booking table + inline name edit', 6: 'Revenue gate (pending excluded) + partial upgrade balance',
+  7: 'Split payments + LaBella 5% GST on non-cash only', 8: 'Roster rollover / hide toggle / editable arrival',
+  9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer'
+};
+const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
+async function check(name, fn, onFailLoc = '') {
+  try { const note = await fn(); record(name, true, '', typeof note === 'string' ? note : ''); }
+  catch (e) {
+    const d = e && e.message ? e.message.split('\n').slice(0, 6).join(' | ') : String(e);
+    record(name, false, d + (onFailLoc ? `  [@ ${onFailLoc}]` : ''));
+  }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const unhandled = [];
+process.on('unhandledRejection', e => unhandled.push(e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : String(e)));
+
+/* ------------------------------------------------------------------ build both tenants (dummy creds, temp dir) */
+const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+const DUMMY_URL = 'https://test.supabase.co';
+/* NOTE: scripts/build.mjs validates the anon key as a JWT (role=anon, ref inside URL) — a bare 'test-key' is
+   rejected by that validation, so a structurally valid dummy JWT is used instead. */
+const DUMMY_KEY = [b64u({ alg: 'HS256', typ: 'JWT' }), b64u({ role: 'anon', ref: 'test' }), 'dummysig'].join('.');
+const saved = { u: process.env.SUPABASE_URL, k: process.env.SUPABASE_ANON_KEY };
+process.env.SUPABASE_URL = DUMMY_URL; process.env.SUPABASE_ANON_KEY = DUMMY_KEY;
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-today-'));
+const builds = {};
+for (const t of TENANTS) {
+  const out = path.join(TMP, t);
+  try { build({ tenant: t, outDir: out, quiet: true }); builds[t] = { out }; }
+  catch (e) { builds[t] = { err: e.message }; }
+}
+if (saved.u === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = saved.u;
+if (saved.k === undefined) delete process.env.SUPABASE_ANON_KEY; else process.env.SUPABASE_ANON_KEY = saved.k;
+
+/* ------------------------------------------------------------------ fake DOM + mocked Supabase */
+function makeEl(id) {
+  const cls = new Set();
+  const el = {
+    id, value: '', innerHTML: '', innerText: '', textContent: '', className: '', checked: false, disabled: false,
+    readOnly: false, style: {}, dataset: {}, children: [], listeners: {}, tagName: 'DIV', isConnected: true,
+    classList: {
+      add: (...c) => c.forEach(x => cls.add(x)), remove: (...c) => c.forEach(x => cls.delete(x)),
+      toggle: (c, f) => { const w = f === undefined ? !cls.has(c) : !!f; w ? cls.add(c) : cls.delete(c); return w; },
+      contains: c => cls.has(c)
+    },
+    addEventListener(t, f) { (el.listeners[t] = el.listeners[t] || []).push(f); },
+    removeEventListener() {}, appendChild(c) { el.children.push(c); return c; }, insertBefore(c) { el.children.push(c); return c; },
+    insertAdjacentHTML() {}, remove() { el.removed = true; }, closest() { return el._closest || null; },
+    querySelector() { return null; }, querySelectorAll() { return []; }, focus() {}, select() {}, click() {},
+    scrollIntoView() {}, setAttribute() {}, getAttribute() { return null; }
+  };
+  return el;
+}
+
+function makeSandbox(tenant) {
+  const dir = builds[tenant].out;
+  const dom = { map: new Map(), cells: new Map(), created: [] };
+  const getEl = id => { if (!dom.map.has(id)) dom.map.set(id, makeEl(id)); return dom.map.get(id); };
+  const mock = { calls: [], handler: () => ({ data: [], error: null }), rpc: () => ({ data: 'ok', error: null }) };
+
+  const builder = table => {
+    const ops = [];
+    const settle = () => Promise.resolve(mock.handler(table, ops));
+    const b = new Proxy({}, {
+      get(_, k) {
+        if (k === 'then') { const p = settle(); return p.then.bind(p); }
+        if (k === 'single' || k === 'maybeSingle') return () => { ops.push([k]); return settle().then(r => ({ ...r, data: Array.isArray(r.data) ? r.data[0] : r.data })); };
+        return (...a) => { ops.push([String(k), ...a]); if (k === 'update' || k === 'insert' || k === 'delete') mock.calls.push({ table, op: String(k), args: a, ops }); return b; };
+      }
+    });
+    return b;
+  };
+  const sb = {
+    from: builder,
+    rpc: (name, args) => { mock.calls.push({ rpc: name, args }); return Promise.resolve(mock.rpc(name, args)); },
+    auth: { getSession: async () => ({ data: { session: {} } }), getUser: async () => ({ data: { user: { email: 'verify@test' } } }), signOut: async () => ({}) },
+    channel() { const c = { on() { return c; }, subscribe() { return c; } }; return c; }
+  };
+
+  const document = {
+    getElementById: getEl,
+    querySelector: sel => { const m = /^#(bk-panels-.+) td$/.exec(sel); if (m) { if (!dom.cells.has(m[1])) dom.cells.set(m[1], makeEl(m[1] + '-td')); return dom.cells.get(m[1]); } return null; },
+    querySelectorAll: () => [], createElement: tag => { const e = makeEl('(new ' + tag + ')'); e.tagName = tag.toUpperCase(); dom.created.push(e); return e; },
+    body: makeEl('body'), addEventListener() {}, removeEventListener() {}
+  };
+  const dialogs = { alerts: [], confirms: [] };
+  const ctx = {
+    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, Intl, document,
+    supabase: { createClient: () => sb }, location: { hash: '', pathname: '/' }, history: { replaceState() {} },
+    alert: m => dialogs.alerts.push(String(m)), confirm: m => { dialogs.confirms.push(String(m)); return true; }, prompt: () => null,
+    Blob: class { constructor(parts) { this.text = parts.join(''); } },
+    URL: { createObjectURL: b => { ctx.__lastBlob = b; return 'blob:verify'; } },
+    navigator: { userAgent: 'verify' }, localStorage: { getItem: () => null, setItem() {} }
+  };
+  ctx.addEventListener = () => {}; ctx.removeEventListener = () => {};
+  ctx.window = ctx; ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(dir, 'config.js'), 'utf8'), ctx, { filename: 'dist/config.js' });
+  vm.runInContext(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), ctx, { filename: 'dist/app.js' });
+  const run = code => vm.runInContext(code, ctx);
+  /* tests temporarily stub some app functions; snapshot originals so reset() can restore them between areas */
+  run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking"].forEach(n=>{__orig[n]=globalThis[n]})');
+  const setVals = o => Object.entries(o).forEach(([k, v]) => { getEl(k).value = v; });
+  const reset = () => { run('for(const n in __orig){globalThis[n]=__orig[n]}'); dom.map.clear(); dom.cells.clear(); dom.created.length = 0; mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0; mock.handler = () => ({ data: [], error: null }); mock.rpc = () => ({ data: 'ok', error: null }); run('DV.rows=[];DV.date=null;DV.branch="all";TH.roster=[];TH.bookings=[];TH.cands=[];'); };
+  return { ctx, run, getEl, dom, mock, dialogs, setVals, reset, cfg: ctx.APP_CONFIG };
+}
+
+/* ------------------------------------------------------------------ shared fixtures */
+const pad2 = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+const UUID2 = '3f2b9c1e-7a44-4d0e-9b61-0c5d8e2f1a77';
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const bk = (o) => ({ id: 'bk' + Math.random().toString(36).slice(2, 8), kind: 'booking', status: 'confirmed', loc_id: 'x', loc_name: 'X', service_id: 's', service_name: 'Test Therapy (60 Mins)',
+  duration: 60, price: 1000, addon_amt: 0, discount_amt: 0, payment_method: 'cash', notes: 'None', name: 'Guest One', phone: '9876543210',
+  therapist_id: null, therapist_name: null, therapist_id_2: null, room_no: null, source: 'walk-in', ref: 'REF1', date: ymd(new Date()), ...o,
+  end_min: (o.start_min || 0) + (o.duration || 60) });
+
+/* ================================================================== AREA 1 — wiring audit */
+async function area1(t, S) {
+  curArea = 1;
+  const html = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const inlineDefs = new Set();
+  for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) for (const f of m[1].matchAll(/function\s+([\w$]+)/g)) inlineDefs.add(f[1]);
+  const lineAt = (s, idx) => s.slice(0, idx).split('\n').length;
+  const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async']);
+  const refs = [];            // {fn, where}
+  const idRefs = [];          // {id, where, guarded}
+  const stripTpl = s => s.replace(/\$\{[^}]*\}/g, '');
+  const scanHandlers = (text, label, lines) => {
+    for (const m of text.matchAll(/\bon(click|change|dblclick|input)\s*=\s*(?:\\)?"([^"]*)"/g)) {
+      const body = stripTpl(m[2]);
+      for (const c of body.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g))
+        if (!KEYWORDS.has(c[1])) refs.push({ fn: c[1], where: `${label}:${lines ? lineAt(text, m.index) : lineAt(text, m.index)}`, ev: 'on' + m[1] });
+    }
+  };
+  scanHandlers(html, `${t}/dist/index.html`);
+  const htmlIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]));
+  for (const m of html.matchAll(/getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)) idRefs.push({ id: m[1], where: `${t}/dist/index.html:${lineAt(html, m.index)}` });
+  const jsStaticIds = new Set();
+  for (const s of SRC) {
+    const text = s.lines.join('\n');
+    scanHandlers(text, s.file);
+    for (const m of text.matchAll(/\bid=\\?"([A-Za-z][\w-]*)\\?"/g)) jsStaticIds.add(m[1]);
+    for (const m of text.matchAll(/\.id\s*=\s*['"]([A-Za-z][\w-]*)['"]/g)) jsStaticIds.add(m[1]);   // el.id = 'x' (created on demand)
+    s.lines.forEach((ln, i) => {
+      for (const m of ln.matchAll(/getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        const guarded = /\bif\s*\(.*getElementById|getElementById\([^)]*\)\s*(\?|&&|\|\|)|\?\.|\(\s*!?\s*(el|wrap|btn|box|row|lbl|sel|note|cnt)\b/.test(ln);
+        idRefs.push({ id: m[1], where: `${s.file}:${i + 1}`, guarded });
+      }
+    });
+  }
+  await check('every onclick/onchange/ondblclick/oninput target function exists in global scope', () => {
+    const bad = [], seen = new Set();
+    for (const r of refs) {
+      if (inlineDefs.has(r.fn)) continue;
+      const ty = S.run(`typeof ${r.fn}`);
+      if (ty !== 'function') { const k = r.fn + r.where; if (!seen.has(k)) { seen.add(k); bad.push(`${r.fn}() [${r.ev}] referenced at ${r.where} but typeof=${ty}`); } }
+    }
+    assert.equal(bad.length, 0, `${bad.length} broken handler ref(s): ` + bad.slice(0, 12).join('; '));
+    return `${refs.length} handler call-refs checked (${new Set(refs.map(r => r.fn)).size} distinct functions)`;
+  });
+  const seenId = new Set();
+  const missingHard = [], missingGuarded = [], jsOnly = [];
+  for (const r of idRefs) {
+    if (htmlIds.has(r.id)) continue;
+    const k = r.id + '@' + r.where; if (seenId.has(k)) continue; seenId.add(k);
+    if (jsStaticIds.has(r.id)) jsOnly.push(r); else if (r.guarded) missingGuarded.push(r); else missingHard.push(r);
+  }
+  await check('every static document.getElementById(\'…\') id exists in dist/index.html', () => {
+    assert.equal(missingHard.length, 0, `${missingHard.length} id(s) not in dist/index.html (unguarded): ` + missingHard.slice(0, 15).map(r => `#${r.id} @ ${r.where}`).join('; '));
+    const notes = [];
+    if (jsOnly.length) notes.push(`${new Set(jsOnly.map(r => r.id)).size} id(s) exist only in JS-generated markup (ok): ` + [...new Set(jsOnly.map(r => '#' + r.id))].slice(0, 8).join(', '));
+    if (missingGuarded.length) notes.push(`${missingGuarded.length} missing-but-guarded ref(s): ` + missingGuarded.slice(0, 6).map(r => `#${r.id}@${r.where}`).join(', '));
+    return `${idRefs.length} static getElementById refs checked. ` + notes.join(' | ');
+  });
+  await check('ids defined in dist/index.html are unique (no duplicate ids)', () => {
+    const all = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
+    const dup = all.filter((x, i) => all.indexOf(x) !== i);
+    assert.equal(dup.length, 0, 'duplicate ids: ' + [...new Set(dup)].join(', '));
+  });
+}
+
+/* ================================================================== AREA 2 — booking form */
+async function area2(t, S) {
+  curArea = 2; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const branches = S.cfg.branches, b0 = branches[0], b1 = branches[1] || branches[0];
+  const html = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const today = new Date();
+  await check('no duplicate branch dropdown in booking form (#aLoc absent from dist/index.html)', () => {
+    assert.ok(!/\sid="aLoc"/.test(html), 'dist/index.html still contains <… id="aLoc"> (duplicate branch selector)');
+    assert.ok(/\sid="dvBranch"/.test(html), '#dvBranch (top selector) missing');
+  });
+  await check('aLocId() reads #dvBranch (and falls back to first branch for "all")', () => {
+    getEl('dvBranch').value = b1.id; assert.equal(run('aLocId()'), b1.id);
+    getEl('dvBranch').value = 'all'; assert.equal(run('aLocId()'), b0.id, 'with "all" expected first branch');
+  }, defLine('aLocId'));
+  await check('#aBranchLabel renders "Booking for: <Branch> · <Today>"', () => {
+    getEl('dvBranch').value = b1.id; run('aUpdateBranchLabel()');
+    const txt = getEl('aBranchLabel').innerText;
+    assert.ok(txt.startsWith('Booking for: ' + b1.name + ' · '), `got "${txt}"`);
+    assert.ok(txt.includes(String(today.getFullYear())) && txt.includes(pad2(today.getDate())), `date part wrong in "${txt}"`);
+    return txt;
+  }, defLine('aUpdateBranchLabel'));
+  await check('dvInitPickers() locks #aDate to today and hides it', () => {
+    run('dvInitPickers()');
+    const a = getEl('aDate');
+    assert.equal(a.value, ymd(today)); assert.equal(a.readOnly, true); assert.equal(a.style.display, 'none');
+  }, defLine('dvInitPickers'));
+  await check('dvAddBooking() saves for TODAY even when #dvDate = yesterday', async () => {
+    S.reset();
+    const y = new Date(today); y.setDate(y.getDate() - 1);
+    const menu = run(`menuFor(${JSON.stringify(b0.id)})`); const svc = menu[0], opt = svc.options[0];
+    const start = run(`openOf(${JSON.stringify(b0.id)})`) + 30;
+    S.setVals({ dvBranch: b0.id, dvDate: ymd(y), aDate: ymd(y), aSrv: `${svc.id}|${opt.duration}|${opt.price}`,
+      aTime: pad2(Math.floor(start / 60)) + ':' + pad2(start % 60), aName: 'Verify Guest', aPhone: '9876543210', aSource: 'walk-in', aPayMethod: 'cash' });
+    run('dvLoad = async function(){}');            // isolate: we only inspect the write
+    mock.rpc = (n) => n === 'staff_create_booking' ? { data: { status: 'ok', id: 'new1', ref: 'R1' }, error: null } : { data: 'ok', error: null };
+    mock.handler = (table, ops) => ({ data: table === 'bookings' ? { id: 'new1' } : [], error: null });
+    const btn = makeEl('btn');
+    await run('dvAddBooking')(btn);
+    const rpc = mock.calls.find(c => c.rpc === 'staff_create_booking');
+    const ins = mock.calls.find(c => c.table === 'bookings' && c.op === 'insert');
+    const saved = rpc ? rpc.args.p_date : ins ? ins.args[0].date : undefined;
+    assert.ok(saved !== undefined, 'no booking write observed; alerts=' + JSON.stringify(dialogs.alerts));
+    assert.equal(saved, ymd(today), `booking written for "${saved}" but today is "${ymd(today)}" (dvDate was ${ymd(y)})`);
+    return (rpc ? 'v2 rpc staff_create_booking' : 'legacy insert') + ' wrote date ' + saved;
+  }, defLine('dvAddBooking'));
+}
+
+/* ================================================================== AREA 3 — Room View */
+async function area3(t, S) {
+  curArea = 3; S.reset();
+  const { run, getEl } = S;
+  const b0 = S.cfg.branches[0]; const open = run(`openOf(${JSON.stringify(b0.id)})`); const k = run(`capOf(${JSON.stringify(b0.id)})`);
+  const rows = [
+    bk({ id: 'A1', loc_id: b0.id, name: 'Aarti Shah', start_min: 915, duration: 60, room_no: 1, payment_method: 'card', therapist_name: 'Mahi' }),
+    bk({ id: 'A2', loc_id: b0.id, name: 'Bina Rao', start_min: 940, duration: 60, room_no: 1, payment_method: 'cash', therapist_name: 'Anjali' }),
+    bk({ id: 'U1', loc_id: b0.id, name: 'Chitra Jain', start_min: 990, duration: 60, room_no: null, payment_method: 'pending' }),
+    bk({ id: 'P1', loc_id: b0.id, name: 'Divya Nair', start_min: 1020, duration: 90, room_no: Math.min(2, k), payment_method: 'pending' })
+  ];
+  S.setVals({ dvBranch: b0.id });
+  run(`DV.date=${JSON.stringify(ymd(new Date()))};DV.branch=${JSON.stringify(b0.id)};DV.rows=${JSON.stringify(rows)}`);
+  run('dvGrid()');
+  const g = getEl('dvGrid').innerHTML;
+  await check('Unassigned column renders BEFORE Room 1', () => {
+    const iu = g.indexOf('>Unassigned<'), ir = g.indexOf('>Room 1');
+    assert.ok(iu > -1 && ir > -1, `header missing (Unassigned@${iu}, Room 1@${ir})`);
+    assert.ok(iu < ir, `Unassigned header at ${iu} comes after Room 1 at ${ir}`);
+    const bu = g.indexOf("data-bid=\"U1\""), br = g.indexOf("dvJumpToBooking('A1')");
+    assert.ok(bu > -1 && br > -1 && bu < br, 'unassigned block is not in a column left of the room-1 block');
+  }, defLine('dvGrid'));
+  await check('side-by-side flex columns (Time + Unassigned + N rooms), no stacked table', () => {
+    assert.ok(!g.includes('<table'), 'single-branch Room View rendered a <table> (expected flex)');
+    const flexRows = (g.match(/display:flex;width:100%/g) || []).length;
+    assert.ok(flexRows >= 2, `expected header-row + body-row flex containers, found ${flexRows}`);
+    const dataCols = (g.match(/flex:1;min-width:140px;position:relative/g) || []).length;
+    assert.equal(dataCols, k + 1, `expected ${k + 1} data columns (Unassigned + ${k} rooms), found ${dataCols}`);
+    assert.ok(g.includes('width:76px;flex-shrink:0'), 'Time column (76px) missing');
+    return `${dataCols} data columns + Time column`;
+  }, defLine('dvGrid'));
+  const blocks = [...g.matchAll(/position:absolute;top:(-?\d+)px;left:3px;right:3px;height:(\d+)px;[\s\S]*?(?:dvJumpToBooking|dvUnassignedClick)\('([^']+)'/g)]
+    .map(m => ({ id: m[3], top: +m[1], h: +m[2] }));
+  await check('block top = (start_min − openMin) × 2 and height ≈ duration × 2 (staggered 15:15 + 15:40, 90m, unassigned)', () => {
+    assert.equal(blocks.length, rows.length, `parsed ${blocks.length}/${rows.length} blocks`);
+    const bad = [], notes = [];
+    for (const r of rows) {
+      const b = blocks.find(x => x.id === r.id); const eTop = (r.start_min - open) * 2;
+      const eH = Math.max(r.duration * 2 - 2, 24);
+      if (b.top !== eTop) bad.push(`${r.id}: top ${b.top}px, expected ${eTop}px`);
+      if (b.h !== eH) bad.push(`${r.id}: height ${b.h}px, expected ${eH}px`);
+      if (b.h !== r.duration * 2) notes.push(`${r.id}:${b.h}px`);
+    }
+    assert.equal(bad.length, 0, bad.join('; '));
+    return `NOTE: height is duration×2 − 2px by design (1px gap between back-to-back blocks) [${notes.join(' ')}]. 15:15→top ${(915 - open) * 2}px, 15:40→top ${(940 - open) * 2}px`;
+  }, defLine('dvGrid'));
+  await check('duration badge (60m / 90m) and PENDING badge render', () => {
+    assert.ok(g.includes('>60m<') || /60m<\/span>/.test(g), 'no "60m" badge'); assert.ok(/90m<\/span>/.test(g), 'no "90m" badge');
+    const pend = (g.match(/>PENDING</g) || []).length;
+    assert.equal(pend, 2, `expected 2 PENDING badges (U1, P1), found ${pend}`);
+  }, defLine('dvGrid'));
+  await check('unassigned block has onclick=dvUnassignedClick + ondblclick=dvUnassignedDblClick', () => {
+    assert.ok(g.includes(`onclick="dvUnassignedClick('U1',this,event)"`), 'missing onclick');
+    assert.ok(g.includes(`ondblclick="dvUnassignedDblClick('U1',event)"`), 'missing ondblclick');
+  }, defLine('dvUnassignedClick'));
+  await check('single-click opens room picker after ~220ms; double-click cancels it and jumps to booking', async () => {
+    run('globalThis.__ev=[]; dvOpenRoomPicker=(id)=>__ev.push("picker:"+id); dvJumpToBooking=(id)=>__ev.push("jump:"+id);');
+    const e = { stopPropagation() {} };
+    run('dvUnassignedClick')('U1', makeEl('x'), e); await sleep(330);
+    assert.deepEqual([...S.ctx.__ev], ['picker:U1'], 'single click: ' + JSON.stringify(S.ctx.__ev));
+    S.ctx.__ev.length = 0;
+    run('dvUnassignedClick')('U1', makeEl('x'), e); run('dvUnassignedDblClick')('U1', e); await sleep(330);
+    assert.deepEqual([...S.ctx.__ev], ['jump:U1'], 'double click: ' + JSON.stringify(S.ctx.__ev));
+  }, defLine('dvUnassignedDblClick'));
+}
+
+/* ================================================================== AREA 4 — 2nd therapist name */
+async function area4(t, S) {
+  curArea = 4; S.reset();
+  const { run, getEl, mock } = S; const b0 = S.cfg.branches[0].id;
+  const today = ymd(new Date());
+  const rowsDb = [bk({ id: 'T1', loc_id: b0, start_min: 800, duration: 60, room_no: 1, therapist_id: 'tid-mahi', therapist_name: 'Mahi', therapist_id_2: UUID2, payment_method: 'cash' })];
+  mock.handler = (table, ops) => {
+    if (table === 'bookings') return { data: JSON.parse(JSON.stringify(rowsDb)), error: null };
+    if (table === 'therapist_days') return { data: [{ id: 'd1', therapist_id: 'tid-mahi', arrival_min: 660, shift_end_min: null, on_leave: false, seq: 1, therapists: { name: 'Mahi' } },
+      { id: 'd2', therapist_id: UUID2, arrival_min: 660, shift_end_min: null, on_leave: false, seq: 2, therapists: { name: 'Anjali' } }], error: null };
+    if (table === 'therapists') return { data: [{ id: 'tid-mahi', name: 'Mahi' }, { id: UUID2, name: 'Anjali' }, { id: 'tid-other-branch', name: 'Priya' }], error: null };
+    return { data: [], error: null };
+  };
+  S.setVals({ dvDate: today, dvBranch: b0 });
+  run('globalThis.__ord=[]; globalThis.__o={thLoad,dvGrid,dvList,dvKpi,expLoad};');
+  run(`thLoad=async function(){__ord.push('thLoad:start');await new Promise(r=>setTimeout(r,40));await __o.thLoad();__ord.push('thLoad:end')};
+       dvGrid=function(){__ord.push('dvGrid');return __o.dvGrid()}; dvList=function(){__ord.push('dvList');return __o.dvList()}; expLoad=async function(){}`);
+  await run('dvLoad')();
+  const ord = [...S.ctx.__ord];
+  await check('dvLoad() awaits thLoad() before dvGrid()/dvList()', () => {
+    const iEnd = ord.indexOf('thLoad:end'), iG = ord.indexOf('dvGrid'), iL = ord.indexOf('dvList');
+    assert.ok(iEnd > -1 && iG > -1 && iL > -1, 'sequence incomplete: ' + ord.join(' > '));
+    assert.ok(iEnd < iG && iEnd < iL, 'render ran before roster finished: ' + ord.join(' > '));
+    return ord.join(' > ');
+  }, lineOf('await thLoad();'));
+  run('dvGrid=__o.dvGrid; dvList=__o.dvList; thLoad=__o.thLoad');
+  await check('therapist_id_2 shows the NAME (never the UUID) in booking table, Room View and CSV', () => {
+    const list = getEl('dvList').innerHTML, grid = getEl('dvGrid').innerHTML;
+    run('dvCsv()'); const csv = S.ctx.__lastBlob.text;
+    for (const [where, txt] of [['dvList', list], ['dvGrid', grid], ['dvCsv', csv]]) {
+      assert.ok(txt.includes('Anjali'), `${where}: 2nd therapist name "Anjali" not rendered`);
+      assert.ok(!txt.includes(UUID2), `${where}: raw UUID leaked`);
+    }
+  }, defLine('dvList'));
+  await check('dvLoad()/thLoad() fills TH.therapistMap from the therapists table (all branches)', () => {
+    const m = run('TH.therapistMap');
+    assert.equal(m[UUID2], 'Anjali'); assert.equal(m['tid-other-branch'], 'Priya', 'other-branch therapist missing from global map');
+  }, lineOf('TH.therapistMap[t.id]'));
+  await check('therapistNameById(): roster first, then global map, else "Unknown Therapist" (never the UUID)', () => {
+    run(`TH.roster=[{therapist_id:'r1',name:'RosterName'}]; TH.therapistMap={r1:'MapName',m1:'MapOnly'}`);
+    assert.equal(run("therapistNameById('r1')"), 'RosterName'); assert.equal(run("therapistNameById('m1')"), 'MapOnly');
+    assert.equal(run(`therapistNameById(${JSON.stringify(UUID2)})`), 'Unknown Therapist'); assert.equal(run('therapistNameById(null)'), '');
+  }, defLine('therapistNameById'));
+  await check('"All branches" / past date (roster empty): 2nd therapist resolves via global map in table, Room View and CSV', () => {
+    run(`TH.roster=[]; TH.therapistMap={${JSON.stringify(UUID2)}:'Anjali'}; DV.rows=${JSON.stringify(rowsDb)}; DV.branch=${JSON.stringify(b0)}`);
+    run('dvList()'); run('dvGrid()'); run('dvCsv()');
+    for (const [w, txt] of [['dvList', getEl('dvList').innerHTML], ['dvGrid', getEl('dvGrid').innerHTML], ['dvCsv', S.ctx.__lastBlob.text]]) {
+      assert.ok(txt.includes('Anjali'), w + ': name not resolved via map'); assert.ok(!txt.includes(UUID2), w + ': raw UUID leaked');
+    }
+  }, defLine('dvList'));
+  await check('truly unknown 2nd therapist shows "Unknown Therapist", never a raw UUID (table + CSV)', () => {
+    run(`TH.roster=[]; TH.therapistMap={}; DV.rows=${JSON.stringify(rowsDb)}`);
+    run('dvList()'); run('dvGrid()'); run('dvCsv()');
+    for (const [w, txt] of [['dvList', getEl('dvList').innerHTML], ['dvGrid', getEl('dvGrid').innerHTML], ['dvCsv', S.ctx.__lastBlob.text]]) assert.ok(!txt.includes(UUID2), w + ': raw UUID leaked');
+    assert.ok(getEl('dvList').innerHTML.includes('Unknown Therapist') && S.ctx.__lastBlob.text.includes('Unknown Therapist'));
+  }, lineOf('function therapistNameById'));
+  await check('booking with only a 2nd therapist (no primary) renders "2nd: <name>" instead of "unassigned"', () => {
+    run(`TH.roster=[{therapist_id:${JSON.stringify(UUID2)},name:'Anjali'}]; DV.rows=${JSON.stringify([{ ...rowsDb[0], therapist_id: null, therapist_name: null }])}`);
+    run('dvList()'); const h = getEl('dvList').innerHTML;
+    assert.ok(h.includes('2nd: Anjali'), 'expected "2nd: Anjali"'); assert.ok(!h.includes('unassigned'), 'still shows "unassigned"');
+  }, lineOf('const therCell'));
+}
+
+/* ================================================================== AREA 5 — Excel table + name edit */
+async function area5(t, S) {
+  curArea = 5; S.reset();
+  const { run, getEl, mock } = S; const b0 = S.cfg.branches[0].id;
+  const rows = [bk({ id: 'X1', loc_id: b0, start_min: 700, name: 'Original Name', therapist_name: 'Mahi', room_no: 1, payment_method: 'cash', client_code: '1234' }),
+                bk({ id: 'X2', loc_id: b0, start_min: 780, name: 'Second Guest', payment_method: 'pending' })];
+  run(`DV.date=${JSON.stringify(ymd(new Date()))};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(rows)};TH.roster=[]`);
+  run('dvList()');
+  const h = getEl('dvList').innerHTML;
+  await check('dvList renders a <table> with id="bk-{id}" and id="bk-panels-{id}" per booking', () => {
+    assert.ok(h.includes('<table'), 'no <table>');
+    for (const id of ['X1', 'X2']) { assert.ok(h.includes(`<tr id="bk-${id}"`), `missing <tr id="bk-${id}">`); assert.ok(h.includes(`<tr id="bk-panels-${id}"`), `missing bk-panels-${id}`); }
+  }, defLine('dvList'));
+  await check('all 7 columns present', () => {
+    const cols = ['Time &amp; ID', 'Client &amp; Phone', 'Therapy &amp; Mins', 'Room', 'Therapist(s)', 'Amount &amp; Payment', 'Actions'];
+    const miss = cols.filter(c => !h.includes('>' + c + '<')); assert.equal(miss.length, 0, 'missing headers: ' + miss.join(', '));
+    const th = (h.match(/<th /g) || []).length; assert.equal(th, 7, `expected 7 <th>, found ${th}`);
+    const tds = (h.match(/<tr id="bk-X1"[\s\S]*?<\/tr>/) || [''])[0].match(/<td /g) || []; assert.equal(tds.length, 7, `row has ${tds.length} <td>, expected 7`);
+  }, defLine('dvList'));
+  await check('⋯ More dropdown (dvMoreToggle) rendered per row and toggles', () => {
+    assert.ok(h.includes(`onclick="dvMoreToggle('X1')"`), 'no dvMoreToggle button'); assert.ok(h.includes('id="more-menu-X1"'), 'no more-menu-X1');
+    const menu = makeEl('m'); S.getEl('more-menu-X1'); const real = S.getEl('more-menu-X1'); real.classList.add('hidden');
+    run('dvMoreToggle')('X1'); assert.equal(real.classList.contains('hidden'), false, 'menu did not open');
+  }, defLine('dvMoreToggle'));
+  await check('inline client-name edit: click → <input>, Enter saves to bookings.name, row re-renders', async () => {
+    const cell = makeEl('td'); const span = makeEl('span'); span._closest = cell;
+    run('dvGuestNameEdit')('X1', span);
+    const inp = cell.children[0]; assert.ok(inp && inp.value === 'Original Name', 'input not created with current name');
+    inp.value = 'Renamed Guest';
+    mock.handler = () => ({ data: [], error: null });
+    for (const f of inp.listeners.keydown || []) f({ key: 'Enter', preventDefault() {} });
+    await sleep(30);
+    const upd = mock.calls.find(c => c.table === 'bookings' && c.op === 'update');
+    assert.ok(upd && upd.args[0].name === 'Renamed Guest', 'no bookings.update({name}) call: ' + JSON.stringify(upd && upd.args));
+    assert.ok(upd.ops.some(o => o[0] === 'eq' && o[1] === 'id' && o[2] === 'X1'), 'update not scoped to .eq("id","X1")');
+    assert.equal(run('DV.rows.find(r=>r.id==="X1").name'), 'Renamed Guest', 'in-memory row not updated');
+    assert.ok(getEl('dvList').innerHTML.includes('Renamed Guest'), 'table not re-rendered with new name');
+  }, defLine('dvGuestNameEdit'));
+  await check('inline edit: Escape cancels without saving', async () => {
+    mock.calls.length = 0; const cell = makeEl('td'); const span = makeEl('span'); span._closest = cell;
+    run('dvGuestNameEdit')('X2', span); const inp = cell.children[0]; inp.value = 'Should Not Save';
+    for (const f of inp.listeners.keydown || []) f({ key: 'Escape', preventDefault() {} });
+    await sleep(20); assert.ok(!mock.calls.some(c => c.op === 'update'), 'Escape still triggered an update');
+  }, defLine('dvGuestNameEdit'));
+}
+
+/* ================================================================== AREA 6 — revenue gate + partial */
+async function area6(t, S) {
+  curArea = 6; S.reset();
+  const { run, getEl } = S; const b0 = S.cfg.branches[0].id;
+  const rows = [
+    bk({ id: 'R1', loc_id: b0, start_min: 700, price: 1000, payment_method: 'card' }),                                         // paid
+    bk({ id: 'R2', loc_id: b0, start_min: 760, price: 2000, payment_method: 'pending' }),                                      // pending, nothing collected
+    bk({ id: 'R3', loc_id: b0, start_min: 820, price: 3500, payment_method: 'pending', notes: 'None [[PAID:2500:cash]]' })     // upgraded 2500 → 3500
+  ];
+  run(`DV.date=${JSON.stringify(ymd(new Date()))};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(rows)};TH.roster=[]`);
+  run('dvKpi()'); run('dvList()');
+  const kpi = getEl('dvKpi').innerHTML, list = getEl('dvList').innerHTML;
+  const money = n => S.run(`money(${n})`);
+  await check('NET REVENUE excludes pending (₹2,000) but counts collected partial ₹2,500 → ₹3,500 total', () => {
+    const m = /Net Revenue<\/div>\s*<div[^>]*>([^<]*)<\/div>\s*<div[^>]*>([^<]*)<\/div>/.exec(kpi); assert.ok(m, 'Net Revenue card not found');
+    assert.equal(m[1], money(3500), `Net Revenue shows ${m[1]}, expected ${money(3500)} (₹1,000 paid + ₹2,500 collected partial; pending ₹2,000 excluded)`);
+    assert.ok(m[2].includes(money(3000)), `pending subtitle "${m[2]}" should include ${money(3000)} (₹2,000 + ₹1,000 balance)`);
+    return `card: ${m[1]} · "${m[2]}"`;
+  }, defLine('dvKpi'));
+  await check('upgraded row shows "Paid ₹2,500", "₹1,000 Pending" and "Pay ₹1,000" button', () => {
+    const r3 = (list.match(/<tr id="bk-R3"[\s\S]*?<\/tr>/) || [''])[0];
+    const txt = r3.replace(/<[^>]+>/g, ' · ').replace(/(\s*·\s*)+/g, ' · ');
+    assert.ok(txt.includes('Paid ' + money(2500)), `no "Paid ${money(2500)}" in row text: ${txt}`);
+    assert.ok(txt.includes(money(1000) + ' Pending'), `no "${money(1000)} Pending" in row text`);
+    assert.ok(txt.includes('Pay ' + money(1000)), `no "Pay ${money(1000)}" button`);
+    return 'NOTE: Paid/Pending render as two stacked lines (not one literal "Paid ₹2,500 · ₹1,000 Pending" string)';
+  }, defLine('dvList'));
+  await check('billing panel pre-fills partial banner: previously collected ₹2,500 / remaining ₹1,000', () => {
+    run('dvBillingToggle')('R3', makeEl('b'));
+    const cell = S.dom.cells.get('bk-panels-R3'); assert.ok(cell && cell.innerHTML, 'panel not rendered into #bk-panels-R3 td');
+    assert.ok(cell.innerHTML.includes('Previously collected') && cell.innerHTML.includes(money(2500)) && cell.innerHTML.includes(money(1000)), 'partial banner missing/wrong');
+  }, defLine('dvBillingToggle'));
+  await check('dvDurSave upgrade ₹2,500 → ₹3,500 writes [[PAID:2500:cash]] and payment_method=pending', async () => {
+    S.reset(); const b = bk({ id: 'D1', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
+    run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`);
+    S.setVals({ 'dd-D1': '60', 'dp-D1': '3500' });
+    await run('dvDurSave')('D1');
+    const upd = S.mock.calls.find(c => c.table === 'bookings' && c.op === 'update');
+    assert.ok(upd, 'no bookings.update after adjust_session; alerts=' + JSON.stringify(S.dialogs.alerts));
+    assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes), 'notes missing [[PAID:2500:cash]]: ' + upd.args[0].notes);
+    assert.equal(upd.args[0].payment_method, 'pending');
+  }, defLine('dvDurSave'));
+}
+
+/* ================================================================== AREA 7 — split payments + GST */
+async function area7(t, S) {
+  curArea = 7; S.reset();
+  const { run, getEl } = S; const gstPct = run('GST_PCT'); const b0 = S.cfg.branches[0].id;
+  const money = n => run(`money(${n})`);
+  const lb = gstPct === 5;
+  await check(`GST_PCT is ${lb ? 5 : 0} for ${t}`, () => assert.equal(gstPct, lb ? 5 : 0, `GST_PCT=${gstPct}`), 'src/js/state.js (GST_PCT)');
+  const sp = bk({ price: 5000, payment_method: 'upi', notes: 'None [[SP:cash:2000:upi:3000]]' });
+  await check(lb ? 'LaBella: ₹2,000 cash + ₹3,000 UPI → GST ₹150' : 'Thalasso: split ₹2,000 cash + ₹3,000 UPI → GST ₹0', () =>
+    assert.equal(run(`computeGstAmt(${JSON.stringify(sp)})`), lb ? 150 : 0), defLine('computeGstAmt'));
+  await check(lb ? 'LaBella: 100% cash → GST ₹0' : 'Thalasso: cash → GST ₹0', () =>
+    assert.equal(run(`computeGstAmt(${JSON.stringify(bk({ price: 5000, payment_method: 'cash' }))})`), 0), defLine('computeGstAmt'));
+  await check(lb ? 'LaBella: 100% card → 5% of full ₹5,000 = ₹250 (control)' : 'Thalasso: card / upi / split → GST ₹0 (any mode)', () => {
+    for (const pm of ['card', 'upi', 'upi2', 'cheque'])
+      assert.equal(run(`computeGstAmt(${JSON.stringify(bk({ price: 5000, payment_method: pm }))})`), lb ? 250 : 0, `mode ${pm}`);
+  }, defLine('computeGstAmt'));
+  await check('buildSplitPayload(cash 2000 + upi 3000 of 5000) → tag [[SP:cash:2000:upi:3000]], dominant=upi', () => {
+    const r = run(`buildSplitPayload('cash',2000,'upi',3000,5000,true)`);
+    assert.equal(r.err, null, r.err); assert.equal(r.noteTag, ' [[SP:cash:2000:upi:3000]]'); assert.equal(r.dominant, 'upi');
+    assert.equal(run(`buildSplitPayload('cash',2000,'upi',2500,5000,true)`).err !== null, true, 'mismatched total should be rejected');
+    assert.equal(run(`buildSplitPayload('upi',2000,'upi',3000,5000,true)`).err !== null, true, 'same mode twice should be rejected');
+  }, defLine('buildSplitPayload'));
+  await check('booking-form split UI (aGstRefresh): cash ₹2,000 + UPI remainder', () => {
+    const menuSvc = run(`menuFor(${JSON.stringify(b0)})[0]`);
+    S.setVals({ aPayMethod: 'cash', aSrv: `${menuSvc.id}|60|5000`, aSplitMode: 'upi', aSplitAmt1: '2000' });
+    getEl('aSplitToggle').checked = true; getEl('aGstPreview').classList.add('hidden'); getEl('aGstPreview').innerText = '';
+    run('aGstRefresh()');
+    if (!lb) { assert.equal(getEl('aGstPreview').innerText, '', 'Thalasso must not show a GST preview'); return; }
+    const txt = getEl('aGstPreview').innerText;
+    assert.ok(txt.includes(money(3000)) && txt.includes(money(150)) && txt.includes(money(5150)), `preview "${txt}" should show non-cash ${money(3000)}, GST ${money(150)}, Grand Total ${money(5150)}`);
+    return txt;
+  }, defLine('aGstRefresh'));
+  await check('booking table row + KPI show Grand Total ₹5,150 (LaBella) / ₹5,000 (Thalasso) for the split booking', () => {
+    run(`DV.date=${JSON.stringify(ymd(new Date()))};DV.branch=${JSON.stringify(b0)};DV.rows=[${JSON.stringify({ ...sp, id: 'S1', loc_id: b0, start_min: 700, end_min: 760, status: 'confirmed', duration: 60 })}];TH.roster=[]`);
+    run('dvList()'); run('dvKpi()');
+    const want = money(lb ? 5150 : 5000);
+    assert.ok(getEl('dvList').innerHTML.includes(want), `row missing grand total ${want}`);
+    if (lb) assert.ok(getEl('dvKpi').innerHTML.includes(want) && getEl('dvKpi').innerHTML.includes('+' + money(150) + ' GST'), 'KPI GST card wrong');
+  }, defLine('dvKpi'));
+  await check('billing panel GST helper (blGstRefresh): new non-cash portion only', () => {
+    if (!lb) return 'n/a for 0% GST';
+    run(`DV.rows=[${JSON.stringify(bk({ id: 'B1', price: 5000, payment_method: 'pending' }))}]`);
+    S.setVals({ 'bl-pm-B1': 'cash', 'bl-sa1-B1': '2000', 'bl-sm2-B1': 'upi', 'bl-addonamt-B1': '0', 'bl-discamt-B1': '0' }); getEl('bl-split-B1').checked = true;
+    run('blGstRefresh')('B1'); const txt = getEl('bl-gst-B1').innerText;
+    assert.ok(txt.includes(money(3000)) && txt.includes(money(150)), `"${txt}" should be GST ${money(150)} on ${money(3000)}`);
+  }, defLine('blGstRefresh'));
+}
+
+/* ================================================================== AREA 8 — roster */
+async function area8(t, S) {
+  curArea = 8; S.reset();
+  const { run, getEl, mock } = S; const b0 = S.cfg.branches[0].id; const today = ymd(new Date());
+  await check('thGridToggle() toggles roster visibility + button label', () => {
+    const wrap = getEl('thGridWrap'), btn = getEl('thGridToggle');
+    run('thGridToggle()'); assert.equal(wrap.classList.contains('hidden'), true, 'not hidden after 1st click'); assert.equal(btn.innerText, 'Show Roster');
+    run('thGridToggle()'); assert.equal(wrap.classList.contains('hidden'), false, 'not visible after 2nd click'); assert.equal(btn.innerText, 'Hide Roster');
+  }, defLine('thGridToggle'));
+  mock.handler = (table, ops) => {
+    if (table !== 'therapist_days') return { data: [], error: null };
+    const has = n => ops.some(o => o[0] === n);
+    if (has('insert')) return { data: ops.find(o => o[0] === 'insert')[1].map((r, i) => ({ id: 'ins' + i, ...r, on_leave: false, seq: i, therapists: { name: ['Mahi', 'Anjali'][i] } })), error: null };
+    if (has('lt')) return { data: [{ therapist_id: 'tm', therapists: { name: 'Mahi', active: true } }, { therapist_id: 'ta', therapists: { name: 'Anjali', active: true } },
+                                    { therapist_id: 'tm', therapists: { name: 'Mahi', active: true } }, { therapist_id: 'tx', therapists: { name: 'Gone', active: false } }], error: null };
+    return { data: [], error: null };
+  };
+  S.setVals({ dvDate: today, dvBranch: b0 }); run(`DV.date=${JSON.stringify(today)};DV.branch=${JSON.stringify(b0)};DV.rows=[]`);
+  run('thLoadDir = async function(){}');
+  await run('thLoad')();
+  await check('thLoad() rolls over previous therapists (unique, active only) with arrival_min = null', () => {
+    const ins = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'insert'); assert.ok(ins, 'no therapist_days insert — rollover did not run');
+    const rows = ins.args[0]; assert.equal(rows.length, 2, `expected 2 rolled-over therapists (dedup + inactive skipped), got ${rows.length}`);
+    assert.ok(rows.every(r => r.arrival_min === null && r.date === today && r.loc_id === b0), 'inserted rows must have arrival_min=null, today, branch: ' + JSON.stringify(rows));
+  }, defLine('thLoad'));
+  await check('rolled-over therapists show "Not Arrived / Off Duty" and a BLANK <input type="time">', () => {
+    const g = getEl('thGrid').innerHTML;
+    assert.equal((g.match(/Not Arrived \/ Off Duty/g) || []).length, 2, 'expected 2 "Not Arrived / Off Duty" badges');
+    assert.equal((g.match(/<input type="time" step="300" value=""/g) || []).length, 2, 'expected 2 blank time inputs');
+  }, defLine('thRenderGrid'));
+  await check('thUpdateArrival() writes arrival_min and status flips to Available', async () => {
+    const hhmm = (() => { const m = Math.max(0, nowMin() - 5); return pad2(Math.floor(m / 60)) + ':' + pad2(m % 60); })();
+    mock.calls.length = 0; run('aFillTherapists = async function(){}');
+    await run('thUpdateArrival')('ins0', hhmm, makeEl('inp'));
+    const upd = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'update');
+    const want = Number(hhmm.split(':')[0]) * 60 + Number(hhmm.split(':')[1]);
+    assert.ok(upd && upd.args[0].arrival_min === want, 'update payload: ' + JSON.stringify(upd && upd.args[0]));
+    const st = run('thStatus(TH.roster.find(r=>r.id==="ins0"))'); assert.equal(st.label, 'Available', `status is "${st.label}" (${st.sub})`);
+    return `arrival ${hhmm} → ${st.label}`;
+  }, defLine('thUpdateArrival'));
+  run('clearTimeout(aTherTimer);clearTimeout(aTher2Timer)');
+}
+
+/* ================================================================== AREA 9 — auto-assign */
+async function area9(t, S) {
+  curArea = 9; S.reset();
+  const { run, getEl, mock } = S; const b0 = S.cfg.branches[0].id; const today = ymd(new Date());
+  const menuSvc = run(`menuFor(${JSON.stringify(b0)})[0]`);
+  const day = (id, name, arr) => ({ therapist_id: id, arrival_min: arr, shift_end_min: null, on_leave: false, seq: 0, therapists: { name } });
+  const roster = [day('mahi', 'Mahi', 660), day('anjali', 'Anjali', 660), day('priya', 'Priya', 630), day('neha', 'Neha', null)];
+  const done = [ // today's sessions: Mahi 2, Anjali 1, Priya 1 (statuses vary; the mock does not filter — query args are asserted separately)
+    { therapist_id: 'mahi', therapist_id_2: null }, { therapist_id: 'mahi', therapist_id_2: null },
+    { therapist_id: 'anjali', therapist_id_2: null }, { therapist_id: 'priya', therapist_id_2: null }];
+  let busy = [];
+  mock.handler = (table, ops) => {
+    if (table === 'therapist_days') return { data: roster, error: null };
+    if (table === 'bookings') return ops.some(o => o[0] === 'in') ? { data: done, error: null } : { data: busy, error: null };
+    return { data: [], error: null };
+  };
+  const setup = () => { S.setVals({ dvBranch: b0, aDate: today, aTime: '12:00', aSrv: `${menuSvc.id}|60|1000` }); };
+  setup();
+  const pick = async () => { setup(); getEl('aTher').value = '';   /* a real <select> resets when its options are rebuilt */
+    await run('aFillTherapists')(); return { sel: getEl('aTher').value, cands: run('TH.cands'), html: getEl('aTher').innerHTML }; };
+  let r1;
+  await check('thCandidates counts confirmed + completed + ended sessions (query status IN list)', async () => {
+    await run('thCandidates')(b0, today, 720, 60);
+    const q = mock.calls; // update/insert only are recorded; inspect via a spy instead
+    let seen = null; const prev = mock.handler;
+    mock.handler = (table, ops) => { const i = ops.find(o => o[0] === 'in'); if (i) seen = i; return prev(table, ops); };
+    await run('thCandidates')(b0, today, 720, 60); mock.handler = prev;
+    assert.ok(seen, 'no .in("status", …) query found'); const list = seen[2];
+    for (const s of ['confirmed', 'completed', 'ended']) assert.ok(list.includes(s), `status list ${JSON.stringify(list)} lacks "${s}"`);
+  }, defLine('thCandidates'));
+  await check('Neha (arrival_min = null) is excluded from auto-assign and never selected', async () => {
+    r1 = await pick(); const neha = r1.cands.find(c => c.id === 'neha');
+    assert.ok(neha && neha.ok === false && /not arrived/i.test(neha.why), 'Neha should be ok=false/"not arrived": ' + JSON.stringify(neha));
+    assert.notEqual(r1.sel, 'neha');
+  }, defLine('aFillTherapists'));
+  await check('1st pick = Priya (arr 10:30, 1 done) — ahead of Anjali (11:00, 1) and Mahi (11:00, 2)', () => {
+    assert.equal(r1.sel, 'priya', `picked "${r1.sel}"; cands=` + JSON.stringify(r1.cands.map(c => [c.id, c.done, c.arrival, c.ok])));
+  }, defLine('aFillTherapists'));
+  await check('with Priya busy → 2nd pick = Anjali (1 done) ahead of Mahi (2 done)', async () => {
+    busy = [{ therapist_id: 'priya', therapist_id_2: null, start_min: 700, end_min: 800 }];
+    const r = await pick(); assert.equal(r.sel, 'anjali', `picked "${r.sel}"`);
+  }, defLine('aFillTherapists'));
+  await check('with Priya + Anjali busy → Mahi', async () => {
+    busy = [{ therapist_id: 'priya', start_min: 700, end_min: 800 }, { therapist_id: 'anjali', start_min: 700, end_min: 800 }];
+    const r = await pick(); assert.equal(r.sel, 'mahi', `picked "${r.sel}"`);
+  }, defLine('aFillTherapists'));
+  await check('everyone busy/absent → no therapist selected', async () => {
+    busy = [{ therapist_id: 'priya', start_min: 700, end_min: 800 }, { therapist_id: 'anjali', start_min: 700, end_min: 800 }, { therapist_id: 'mahi', start_min: 700, end_min: 800 }];
+    const r = await pick(); assert.ok(r.sel === '' || r.sel === undefined, `picked "${r.sel}" although all are busy/not arrived`);
+  }, defLine('aFillTherapists'));
+}
+
+/* ================================================================== AREA 10 — hours + buffer */
+async function area10(t, S) {
+  curArea = 10; S.reset();
+  const { run, getEl } = S;
+  const tj = JSON.parse(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8'));
+  await check('rules.bufferMins === 0 in tenant.json and BUFFER_MINS === 0 at runtime', () => {
+    assert.equal(tj.rules.bufferMins, 0, 'tenant.json rules.bufferMins=' + tj.rules.bufferMins);
+    assert.equal(run('BUFFER_MINS'), 0, 'BUFFER_MINS=' + run('BUFFER_MINS'));
+  }, 'src/js/state.js (BUFFER_MINS)');
+  await check('mpHoursRender() renders open/close <input type="time"> + midnight checkbox + Save for every branch', () => {
+    run('MP.canEdit = true'); run('mpHoursRender()'); const h = getEl('mpHoursBody').innerHTML; const miss = [];
+    for (const b of S.cfg.branches) {
+      if (!new RegExp(`<input type="time" id="mpHoOpen_${b.id}"`).test(h)) miss.push(b.id + ':open');
+      if (!new RegExp(`<input type="time" id="mpHoClose_${b.id}"`).test(h)) miss.push(b.id + ':close');
+      if (!h.includes(`id="mpHoMidnight_${b.id}"`)) miss.push(b.id + ':midnight');
+      if (!h.includes(`mpSaveHours('${b.id}'`)) miss.push(b.id + ':save');
+    }
+    assert.equal(miss.length, 0, 'missing controls: ' + miss.join(', '));
+    return `${S.cfg.branches.length} branches`;
+  }, defLine('mpHoursRender'));
+}
+
+/* ================================================================== run */
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10];
+for (const t of TENANTS) {
+  curTenant = t;
+  if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
+  curArea = 0;
+  await check(`build ${t}: dist/app.js + dist/index.html generated`, () => {
+    for (const f of ['app.js', 'index.html', 'config.js']) assert.ok(fs.statSync(path.join(builds[t].out, f)).size > 1000, f + ' missing/empty');
+    return `app.js ${fs.statSync(path.join(builds[t].out, 'app.js')).size} bytes`;
+  });
+  let S;
+  try { S = makeSandbox(t); record(`load ${t} bundle in vm (no throw at load time)`, true); }
+  catch (e) { record(`load ${t} bundle in vm`, false, e.stack.split('\n').slice(0, 3).join(' | ')); continue; }
+  for (let i = 0; i < runners.length; i++) {
+    try { await runners[i](t, S); } catch (e) { curArea = i + 1; record('area crashed', false, e.stack.split('\n').slice(0, 4).join(' | ')); }
+    await sleep(5);
+  }
+  try { S.run('clearTimeout(aTherTimer);clearTimeout(aTher2Timer)'); } catch {}
+}
+
+/* ------------------------------------------------------------------ report */
+const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[0m' };
+const out = [];
+out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
+let fail = 0, pass = 0;
+for (let a = 0; a <= 10; a++) {
+  const rs = results.filter(r => r.area === a); if (!rs.length) continue;
+  const aFail = rs.filter(r => !r.ok).length;
+  out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);
+  for (const r of rs) {
+    r.ok ? pass++ : fail++;
+    out.push(`   ${r.ok ? C.g + 'PASS' : C.r + 'FAIL'}${C.x} [${r.tenant}] ${r.name}`);
+    if (r.note) out.push(`        ${C.d}${r.note}${C.x}`);
+    if (!r.ok) out.push(`        ${C.y}↳ ${r.detail}${C.x}`);
+  }
+}
+if (unhandled.length) { out.push('', `${C.r}UNHANDLED PROMISE REJECTIONS (${unhandled.length}):${C.x}`, ...unhandled.map(u => '   ' + u)); }
+out.push('', '='.repeat(100), ` TOTAL: ${pass} PASS, ${fail} FAIL${unhandled.length ? `, ${unhandled.length} unhandled rejection(s)` : ''}   (temp build dir: ${TMP})`, '='.repeat(100));
+console.log(out.join('\n'));
+try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
+process.exit(fail || unhandled.length ? 1 : 0);

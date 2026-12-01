@@ -92,6 +92,15 @@ function pendingBalance(b) {
 }
 
 
+/** therapist_id -> display name. Checks today's roster first, then the global map (all branches/dates),
+ *  and never exposes a raw UUID. Returns '' for an empty id. */
+function therapistNameById(id) {
+    if (!id) return '';
+    const r = TH.roster.find(x => x.therapist_id === id);
+    if (r && r.name && r.name !== '—') return r.name;
+    return TH.therapistMap[id] || 'Unknown Therapist';
+}
+
 const capOf = id => ROOMS[id] || 4;
 const nowMins = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 const PHONE_CORE = CFG.locale.phonePattern;   // e.g. [6-9]\d{9}
