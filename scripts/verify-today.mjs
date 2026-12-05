@@ -9,7 +9,7 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 13 areas. READ-ONLY: never edits app code.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 14 areas. READ-ONLY: never edits app code.
  * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
@@ -49,7 +49,8 @@ const AREAS = {
   9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer',
   11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View',
   12: 'Admin tab, membership revenue + branch-locked importer, group booking',
-  13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management'
+  13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management',
+  14: 'Save Hours branch uuid + live branch hours on load'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -1832,8 +1833,65 @@ async function area13(t, S) {
   });
 }
 
+/* ================================================================== AREA 14 — Save Hours (branch uuid) + live hours on load */
+async function area14(t, S) {
+  curArea = 14; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const v2 = S.cfg.backend === 'v2';
+  const b0 = S.cfg.branches[0].id; const k = run(`capOf(${JSON.stringify(b0)})`);
+  const orig = JSON.parse(JSON.stringify(run(`(({openMin,closeMin})=>({openMin,closeMin}))(branchOf(${JSON.stringify(b0)}))`)));
+  const restore = () => run(`(b=>{b.openMin=${JSON.stringify(orig.openMin ?? null)};b.closeMin=${JSON.stringify(orig.closeMin ?? null)};if(b.openMin===null)delete b.openMin;if(b.closeMin===null)delete b.closeMin})(branchOf(${JSON.stringify(b0)}))`);
+  const withBranches = (table) => table === 'branches' ? { data: [{ id: UUID2 }], error: null } : { data: [], error: null };
+  const save = async (open, close, midnight, rpc) => {
+    S.reset(); restore(); mock.handler = withBranches; if (rpc) mock.rpc = rpc;
+    run(`MP.canEdit=true; DV.branch=${JSON.stringify(b0)}; DV.date=${JSON.stringify(ymd(new Date()))}; DV.rows=[]; TH.roster=[]`);
+    S.setVals({ ['mpHoOpen_' + b0]: open, ['mpHoClose_' + b0]: close }); getEl('mpHoMidnight_' + b0).checked = midnight;
+    await run('mpSaveHours')(b0, makeEl('btn'));
+    return mock.calls.find(c => c.rpc === 'manager_update_branch_hours');
+  };
+  await check('Save Hours sends the branch UUID (same lookup as rooms / memberships), never the short code; 10:00 → 00:30 next day = 600 / 1470', async () => {
+    const c = await save('10:00', '00:30', true);
+    assert.ok(c, 'rpc not called; alerts=' + JSON.stringify(dialogs.alerts));
+    assert.deepEqual([c.args.p_branch_id, c.args.p_open_min, c.args.p_close_min], [v2 ? UUID2 : b0, 600, 1470]);
+    if (v2) assert.ok(/^[0-9a-f-]{36}$/.test(c.args.p_branch_id), 'not a uuid: ' + c.args.p_branch_id);
+    assert.equal(run(`openOf(${JSON.stringify(b0)})`), 600); assert.equal(run(`closeOf(${JSON.stringify(b0)})`), 1470);
+    assert.match(dialogs.alerts[0] || '', /10:00 AM – 12:30 AM \(next day\)/);
+    assert.ok(mock.calls.some(c2 => c2.rpc === 'get_catalog') || !v2, 'hours not re-read from the database after saving');
+    restore();
+  }, defLine('mpSaveHours'));
+  await check('Room View timeline uses the saved hours at once (first slot = new opening time, height = (close − open) × 2px)', async () => {
+    await save('09:00', '21:00', false);
+    run(`DV.rows=[]; dvGrid()`); const g = getEl('dvGrid').innerHTML;
+    assert.ok(g.indexOf('>9:00 AM</div>') > -1 && g.indexOf('>8:30 AM</div>') === -1, 'time column does not start at 9:00 AM');
+    assert.ok(g.includes(`height:${(1260 - 540) * 2}px`), 'grid height not (21:00 − 09:00) × 2');
+    restore();
+  }, defLine('mpSaveHours'));
+  await check('Save Hours refusals (forbidden / invalid) are shown and leave the hours unchanged; closing after 06:00 next day refused before the database', async () => {
+    const before = [run(`openOf(${JSON.stringify(b0)})`), run(`closeOf(${JSON.stringify(b0)})`)];
+    await save('10:00', '22:00', false, n => ({ data: n === 'manager_update_branch_hours' ? 'forbidden' : 'ok', error: null }));
+    assert.match(dialogs.alerts[0] || '', /only an owner or manager/); assert.deepEqual([run(`openOf(${JSON.stringify(b0)})`), run(`closeOf(${JSON.stringify(b0)})`)], before);
+    const c = await save('10:00', '07:00', true); assert.equal(c, undefined, 'past-06:00 close reached the database'); assert.match(dialogs.alerts[0] || '', /06:00/);
+    restore();
+  }, defLine('mpSaveHours'));
+  await check('on load, live branches.open_min / close_min from get_catalog override tenant.json (openOf / closeOf → Room View + guest slots); bad values ignored', async () => {
+    S.reset(); restore();
+    if (!v2) return 'legacy: tenant.json hours only';
+    mock.rpc = n => n === 'get_catalog' ? { data: { menus: {}, branches: [{ id: b0, rooms: k, openMin: 540, closeMin: 1440 }, { id: 'nope', openMin: 1, closeMin: 2 }] }, error: null } : { data: 'ok', error: null };
+    assert.equal(await run('loadLiveCatalog')(), true);
+    assert.deepEqual([run(`openOf(${JSON.stringify(b0)})`), run(`closeOf(${JSON.stringify(b0)})`)], [540, 1440]);
+    mock.rpc = n => n === 'get_catalog' ? { data: { menus: {}, branches: [{ id: b0, rooms: k, openMin: 900, closeMin: 800 }] }, error: null } : { data: 'ok', error: null };
+    await run('loadLiveCatalog')(); assert.deepEqual([run(`openOf(${JSON.stringify(b0)})`), run(`closeOf(${JSON.stringify(b0)})`)], [540, 1440], 'invalid live hours applied');
+    const slots = fs.readFileSync(path.join(JS_DIR, 'booking-form.js'), 'utf8');
+    assert.ok(/const openAt = openOf\(bookingState\.location\.id\), closeAt = closeOf\(bookingState\.location\.id\)/.test(slots), 'guest slot generator must use openOf / closeOf');
+    restore(); run('MENU_LIST=CFG.menus; indexMenus()');
+  }, defLine('applyBranchHours'));
+  await check('minsToText wraps past midnight: 1440 → 12:00 AM, 1470 → 12:30 AM (was "PM")', () => {
+    assert.deepEqual([run('minsToText(1440)'), run('minsToText(1470)'), run('minsToText(720)'), run('minsToText(0)')], ['12:00 AM', '12:30 AM', '12:00 PM', '12:00 AM']);
+  }, defLine('minsToText'));
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1857,7 +1915,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 13; a++) {
+for (let a = 0; a <= 14; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

@@ -44,6 +44,16 @@ const ROOMS = Object.fromEntries(LOCATIONS.map(l => [l.id, l.rooms]));
    Source: branches.room_names via get_catalog (v2), else tenant.json "roomNames" (fallback). Bookings store the NUMBER. */
 const ROOM_NAMES = Object.fromEntries(LOCATIONS.map(l => [l.id, Array.isArray(l.roomNames) ? l.roomNames.slice() : []]));
 const roomName = (locId, n) => { const v = String(((ROOM_NAMES[locId] || [])[n - 1]) || '').trim(); return v || 'Room ' + n; };
+/** Apply a branch's live opening hours (branches.open_min / close_min from get_catalog, or an Admin save).
+ *  They override tenant.json, so openOf() / closeOf() — Room View grid, guest time slots, walk-in checks — use them.
+ *  close > 1440 = past midnight (1470 = 00:30 next day, up to 1800). Invalid values are ignored (config stays). */
+function applyBranchHours(locId, openMin, closeMin) {
+    const loc = LOCATIONS.find(l => l.id === locId); if (!loc) return false;
+    const o = Number(openMin), c = Number(closeMin);
+    if (openMin == null || closeMin == null || !Number.isInteger(o) || !Number.isInteger(c) || o < 0 || o > 1439 || c > 1800 || c <= o) return false;
+    loc.openMin = o; loc.closeMin = c;
+    return true;
+}
 /** Apply a branch's live room count + names (get_catalog or an Admin save). */
 function applyBranchRooms(locId, rooms, names) {
     if (!LOCATIONS.some(l => l.id === locId)) return;
@@ -85,7 +95,11 @@ async function loadLiveCatalog() {
                 .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
         }
         /* live room count + room names per branch (Admin → Rooms & Hours) */
-        if (Array.isArray(data.branches)) for (const br of data.branches) if (br && br.id) applyBranchRooms(br.id, br.rooms, br.roomNames);
+        /* live per-branch settings from the branches table win over tenant.json: rooms, room names, opening hours */
+        if (Array.isArray(data.branches)) for (const br of data.branches) if (br && br.id) {
+            applyBranchRooms(br.id, br.rooms, br.roomNames);
+            applyBranchHours(br.id, br.openMin, br.closeMin);
+        }
         MENU_LIST = { ...CFG.menus, ...live };
         indexMenus();
         SERVICES = bookingState.location ? menuFor(bookingState.location.id) : defaultMenu();

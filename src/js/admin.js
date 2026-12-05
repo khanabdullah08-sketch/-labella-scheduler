@@ -268,7 +268,9 @@ function mpHoursAutoMidnight(locId) {
     if (toM(cv) <= toM(ov)) cb.checked = true;
 }
 
-/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id, p_open_min, p_close_min).
+/** Save hours for one branch by calling manager_update_branch_hours(p_branch_id uuid, p_open_min, p_close_min), which writes
+ *  branches.open_min / close_min permanently. p_branch_id is the branch UUID (expResolveBranchUuid — the same lookup as the
+ *  room and membership saves), never the short code. On load, loadLiveCatalog() → applyBranchHours() reads them back.
  *  When "Next day (past midnight)" is checked, 1440 is added so
  *  00:00 saves as 1440 and 00:30 saves as 1470. */
 async function mpSaveHours(locId, btn) {
@@ -283,18 +285,25 @@ async function mpSaveHours(locId, btn) {
     const mnCb = document.getElementById('mpHoMidnight_' + locId);
     if (mnCb ? mnCb.checked : (closeMin <= openMin && closeMin <= 30)) closeMin += 1440;
     if (closeMin <= openMin) { alert('Closing time must be after opening time (or tick "Next day (past midnight)").'); return; }
+    if (closeMin > 1800) { alert('A past-midnight closing time can be 06:00 at the latest.'); return; }
     btn.disabled = true; btn.innerText = 'Saving…';
+    const branchId = await expResolveBranchUuid(locId);
+    if (!branchId) { btn.disabled = false; btn.innerText = 'Save Hours'; alert('Could not save: the branch was not found.'); return; }
     const { data, error } = await sb.rpc('manager_update_branch_hours', {
-        p_branch_id: locId, p_open_min: openMin, p_close_min: closeMin
+        p_branch_id: branchId, p_open_min: openMin, p_close_min: closeMin
     });
     btn.disabled = false; btn.innerText = 'Save Hours';
     if (error) { alert('Could not save: ' + error.message); return; }
-    if (data && data !== 'ok') { alert('Could not save: ' + data); return; }
-    /* Patch the in-memory branch so openOf()/closeOf() reflects the new hours immediately. */
+    const why = { forbidden: 'only an owner or manager can change branch hours', not_found: 'the branch was not found',
+                  invalid: 'opening must be before closing (closing up to 06:00 next day)' }[data];
+    if (data !== 'ok') { alert('Could not save: ' + (why || data)); return; }
+    /* Patch the in-memory branch so openOf()/closeOf() reflect the new hours immediately (the database keeps them for reloads). */
+    applyBranchHours(locId, openMin, closeMin);
     const loc = LOCATIONS.find(l => l.id === locId);
-    if (loc) { loc.openMin = openMin; loc.closeMin = closeMin; }
-    alert('Hours saved for ' + (loc ? loc.name : locId) + '.');
-    await loadLiveCatalog();     // refresh time slots on booking page
+    alert('Hours saved for ' + (loc ? loc.name : locId) + ': ' + minsToText(openMin) + ' – ' + minsToText(closeMin) + (closeMin >= 1440 ? ' (next day)' : '') + '.');
+    await loadLiveCatalog();     // re-read from the database: booking page slots + walk-in form
+    mpHoursRender();
+    if (DV.branch === locId) { dvGrid(); aUpdateEnds(); }   // Room View timeline uses the new hours at once
 }
 
 /** Read menus, treatments and durations (including switched-off ones) straight from the tables. */

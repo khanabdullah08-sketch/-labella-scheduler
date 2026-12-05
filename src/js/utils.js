@@ -5,7 +5,7 @@
 const pad2 = n => String(n).padStart(2, '0');
 const ymdLocal = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
 function minsToText(m) {
-    const h = Math.floor(m / 60), mm = m % 60;
+    const h = Math.floor(m / 60) % 24, mm = m % 60;          // past midnight (≥ 1440) wraps: 1470 → 12:30 AM
     return (h % 12 || 12) + ':' + pad2(mm) + ' ' + (h >= 12 ? 'PM' : 'AM');
 }
 const money = n => CFG.locale.currencySymbol + (Number(n) || 0).toLocaleString(CFG.locale.numberLocale);

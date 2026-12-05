@@ -50,6 +50,12 @@
   - Client: `ROOM_NAMES` + `roomName(locId, n)` + `applyBranchRooms(locId, rooms, names)` (state.js). `loadLiveCatalog()` applies the live `rooms` / `roomNames` (tenant.json `rooms` / optional `roomNames` = fallback). After a save, `ROOMS` / `ROOM_NAMES` are patched and `dvGrid()` / `dvList()` re-render, so the Room View columns and names change immediately. Names are used in the Room View header, room picker, Edit drawer room list, ledger, group-booking room pickers and room errors. Adding a room also raises the branch capacity used by the database overbooking check (`branches.rooms`).
 - verify-today Area 13 (Day View drawer + header revenue, front-desk visibility, Admin sub-tabs, compact 2-column / inline-duration services grid + toolbar filters, room rename / add / two-click remove / room_in_use / live catalog names, migration) → **288 PASS, 0 FAIL**.
 
+**Branch hours persistence (after `b1ab1d3`):**
+- **Save Hours** (`mpSaveHours`, Admin → Rooms & Hours) now resolves the branch UUID with `expResolveBranchUuid(code)` (same lookup as room / membership saves; legacy returns the code) before calling `manager_update_branch_hours(p_branch_id uuid, p_open_min, p_close_min)` — previously it sent the short code and failed with a uuid syntax error on v2. The rpc writes `branches.open_min` / `close_min` (close up to 1800 = 06:00 next day; "Next day" checkbox adds 1440). Refusals (`forbidden` / `not_found` / `invalid`) are explained; a close later than 06:00 next day is refused before the call. On success: in-memory hours patched (`applyBranchHours`), `loadLiveCatalog()` re-reads the database, the hours editor re-renders and, for the Day View branch, `dvGrid()` / `aUpdateEnds()` redraw at once.
+- **Live hours on every load**: `loadLiveCatalog()` (guest page start + staff console `dvGate`) applies each branch's `openMin` / `closeMin` from `get_catalog` through `applyBranchHours(locId, openMin, closeMin)` (state.js; invalid values ignored, tenant.json stays the fallback / legacy source). `openOf()` / `closeOf()` therefore return the database hours for the Room View timeline, the guest time-slot generator (`renderTimeSlots`) and the walk-in / group checks.
+- `minsToText` wraps past midnight (1470 → "12:30 AM", was "12:30 PM").
+- verify-today Area 14 (uuid argument, 600/1470 past-midnight save, Room View redraw, refusals, live hours override + invalid ignored, minsToText) → **298 PASS, 0 FAIL**.
+
 ---
 
 ## 1. THE GOAL
