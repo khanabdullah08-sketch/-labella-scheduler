@@ -187,7 +187,10 @@ function thGridToggle() {
 async function dvLoad() {
     DV.date   = document.getElementById('dvDate').value || ymdLocal(new Date());
     DV.branch = document.getElementById('dvBranch').value;
-    document.getElementById('dvGrid').innerHTML = '<div class="p-6 text-sand-800">Loading…</div>';
+    /* Same day + branch (e.g. after saving an edit): keep the current Room View and its scroll position while reloading. */
+    const loadKey = DV.date + '|' + DV.branch;
+    if (dvLoad._key !== loadKey) document.getElementById('dvGrid').innerHTML = '<div class="p-6 text-sand-800">Loading…</div>';
+    dvLoad._key = loadKey;
 
     let q = sb.from('bookings').select('*').eq('date', DV.date).eq('kind', 'booking');
     if (DV.branch !== 'all') q = q.eq('loc_id', DV.branch);
@@ -255,6 +258,7 @@ function dvKpi() {
 
 
 function dvGrid() {
+    dvDrawerClose();                  // re-rendering replaces the columns, so any open inline drawer goes with them
     const live = DV.rows.filter(b => b.status === 'confirmed');
     const hrs = DV.branch === 'all'
         ? { open: Math.min(...LOCATIONS.map(l => openOf(l.id))), close: Math.max(...LOCATIONS.map(l => closeOf(l.id))) }
@@ -326,8 +330,10 @@ function dvGrid() {
 
         /* ---- Booking card builder ----
            Paid cards: progressive gradient — Sage #DCFCE7 = elapsed (above NOW), Pink #FEE2E2 = remaining (below NOW),
-           sharp stop at pct = clamp((now − start) / duration × 100, 0, 100). Ended (■ End) = full sage.
-           Pending payment: Amber #FEF3C7 + PENDING badge. */
+           sharp stop at pct = clamp((now − start) / duration × 100, 0, 100). Ended (End Therapy) = full sage.
+           Pending payment: Amber #FEF3C7 + PENDING badge.
+           Text (sized for a 27" screen): line 1 "Time · Guest · XXm" · line 2 full therapy name · line 3 "Therapist 1 & Therapist 2".
+           Actions: Edit · Billing · End Therapy · No-Show (Edit / Billing open an inline drawer right under the card). */
         const makeBlock = (b, isUn) => {
             const top  = (b.start_min - openMin) * PX;
             const h    = Math.max(b.duration * 2 - 2, 24);
@@ -336,41 +342,36 @@ function dvGrid() {
             const pct  = dvProgressPct(b, isToday ? n : (DV.date < today ? 1e9 : -1e9));
             const bg   = ended ? '#DCFCE7' : pend ? '#FEF3C7' : dvProgressBg(pct);
             const brd  = isUn ? '1px dashed #F59E0B' : pend ? '1px solid #F59E0B' : ('1px solid ' + (ended || pct >= 100 ? '#16A34A' : '#DC2626'));
-            const dur  = b.duration ? b.duration + 'm' : '';
-            const badge = pend
-                ? '<span style="font-size:8px;background:#FDE68A;color:#78350F;border-radius:3px;padding:0 2px;margin-left:2px;font-weight:700;">PENDING</span>'
-                : '';
+            const badge = pend ? '<span class="dv-cbadge">PENDING</span>' : '';
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
             const t2 = b.therapist_id_2 ? esc(therapistNameById(b.therapist_id_2)) : '';
+            const ther = [t1, t2].filter(Boolean).join(' &amp; ');
+            const srv = esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, ''));
             const btn = (kind, label, title, extra) => `<button type="button" class="dv-cbtn${extra ? ' ' + extra : ''}" title="${title}" ` +
                 `onclick="${stop}dvCardAction('${b.id}','${kind}',this)">${label}</button>`;
-            const therLine = `<div style="font-size:8px;line-height:1.3;">` +
-                `<span class="dv-clink" title="Assign / change 1st therapist" onclick="${stop}dvCardAction('${b.id}','th1',this)">${t1 || '👤 assign'}</span>` +
-                ` <span class="dv-clink" style="color:#6B21A8;" title="Assign / change / remove 2nd therapist" onclick="${stop}dvCardAction('${b.id}','th2',this)">${t2 ? '+ ' + t2 : '+2nd'}</span></div>`;
-            const actions = `<div style="display:flex;flex-wrap:wrap;gap:2px;margin-top:2px;">` +
-                btn('room', b.room_no ? 'R' + b.room_no : '🚪 Room', 'Assign / move room') +
-                btn('billing', '💳', 'Billing') +
-                (ended ? '' : btn('end', '■ End', 'End now — frees room + therapist(s) immediately', 'dv-cbtn-end')) + '</div>';
-            const head = `<div style="display:flex;align-items:flex-start;gap:2px;">` +
-                `<div style="flex:1;min-width:0;font-size:9px;font-weight:700;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${minsToText(b.start_min)} ` +
+            const line1 = `<div class="dv-cl1">${minsToText(b.start_min)} · ` +
                 `<span class="dv-clink" title="Click to edit name" onclick="${stop}dvGuestNameEdit('${b.id}',this)">${first(b)}</span>` +
-                (dur?`<span style="font-size:8px;opacity:0.7;margin-left:2px;">${esc(dur)}</span>`:'') + badge + '</div>' +
-                `<button type="button" class="dv-cbtn" title="More: duration, reschedule, no-show, cancel" onclick="${stop}dvCardMenu('${b.id}',this)">⋯</button></div>`;
-            const body = head +
-                (h>34?`<div style="font-size:8px;line-height:1.2;white-space:nowrap;overflow:hidden;">${esc(String(b.service_name||'').replace(/\s*\(\d+ Mins\)\s*/i,'').slice(0,24))}${ended?' · ended '+minsToText(b.actual_end_min):''}</div>`:'') +
-                (h>48?therLine:'') + (h>=76?actions:'');
+                (b.duration ? ` · <span class="dv-cdur">${b.duration}m</span>` : '') + badge + '</div>';
+            const line2 = `<div class="dv-cl2" title="${srv}">${srv}${ended ? ' · ended ' + minsToText(b.actual_end_min) : ''}</div>`;
+            const line3 = `<div class="dv-cl3">${ther || '<span class="dv-cmuted">No therapist</span>'}</div>`;
+            const actions = `<div class="dv-cacts">` +
+                btn('edit', 'Edit', 'Edit session: therapy, time, duration, room, therapists') +
+                btn('billing', 'Billing', 'Payment, split payment, add-on, discount') +
+                (ended ? '<span class="dv-cbtn dv-cbtn-done">Ended ✓</span>'
+                       : btn('end', 'End Therapy', 'End now: frees the room + therapist(s) immediately', 'dv-cbtn-end')) +
+                btn('noshow', 'No-Show', 'Mark as No-Show (click again to confirm)', 'dv-cbtn-ns') + '</div>';
+            const body = line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + (h >= 84 ? actions : '');
             const common = `position:absolute;top:${top}px;left:3px;right:3px;height:${h}px;` +
-                `background:${bg};border:${brd};border-radius:5px;color:#2C2A29;` +
-                `overflow:hidden;padding:2px 3px;box-sizing:border-box;cursor:pointer;z-index:2;`;
+                `background:${bg};border:${brd};border-radius:6px;color:#2C2A29;` +
+                `overflow:hidden;padding:3px 6px;box-sizing:border-box;cursor:pointer;z-index:2;`;
             if (isUn) {
                 return `<div data-bid="${b.id}" data-pct="${Math.round(pct)}" style="${common}" ` +
-                    `title="Click: assign room \xB7 Dbl-click: open booking" ` +
+                    `title="Click: assign room \xB7 Dbl-click: edit session" ` +
                     `onclick="dvUnassignedClick('${b.id}',this,event)" ondblclick="dvUnassignedDblClick('${b.id}',event)">` + body + '</div>';
             }
             return `<div data-bid="${b.id}" data-pct="${Math.round(pct)}" style="${common}" ` +
-                `title="Click to open billing" onclick="dvJumpToBooking('${b.id}')">` + body + '</div>';
+                `title="Click to edit session" onclick="dvCardClick('${b.id}',event)">` + body + '</div>';
         };
-
         /* ---- Data columns: repeating 30-min gridlines via CSS gradient ---- */
         const dataColStyle = `flex:1;min-width:140px;position:relative;border-right:1px solid #E2DDD5;height:${totalH}px;` +
             `background:repeating-linear-gradient(to bottom,transparent 0px,transparent 59px,#E2DDD5 59px,#E2DDD5 60px);`;
@@ -411,38 +412,30 @@ function dvProgressBg(pct) {
     return `linear-gradient(to bottom,#DCFCE7 0%,#DCFCE7 ${p}%,#FEE2E2 ${p}%,#FEE2E2 100%)`;
 }
 
-/* Inline card actions in the Room View. Panel-based actions (billing, duration, reschedule, 2nd therapist) open
-   the booking's row in the Table View and render their panel there. */
+/* Room View card actions. Everything stays inside the Room View: Edit / Billing open an inline drawer under the card. */
 function dvCardAction(id, kind, el) {
     dvCloseRoomPicker();
-    if (kind === 'room')   return dvOpenRoomPicker(id, el);
-    if (kind === 'end')    return dvEndTherapy(id);
-    if (kind === 'th1')    return dvAssign(id);
-    if (kind === 'noshow') return dvMark(id, 'noshow');
-    if (kind === 'cancel') return dvMark(id, 'cancelled');
-    dvTableShow(true);
-    const row = document.getElementById('bk-' + id);
-    if (row && row.scrollIntoView) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    const actBtn = document.getElementById('bkact-' + id);
-    if (kind === 'billing') return dvBillingToggle(id, actBtn);
-    if (kind === 'dur')     return dvDurToggle(id, actBtn);
-    if (kind === 'resched') return dvRescheduleToggle(id, actBtn);
-    if (kind === 'th2')     return dvAssign2(id);
+    if (kind === 'edit')    return dvEditOpen(id);
+    if (kind === 'billing') return dvBillingToggle(id);
+    if (kind === 'end')     return dvEndTherapy(id);
+    if (kind === 'room')    return dvOpenRoomPicker(id, el);
+    if (kind === 'noshow')  return dvArmThen(el, 'Confirm No-Show?', () => dvMark(id, 'noshow'));
+    if (kind === 'cancel')  return dvArmThen(el, 'Confirm Cancel?', () => dvMark(id, 'cancelled'));
 }
-/* ⋯ menu on a Room View card: floating popover (same mount/close logic as the room picker). */
-function dvCardMenu(id, anchorEl) {
+/* Click on a room card → toggle its inline Edit Session drawer. */
+function dvCardClick(id, e) {
+    if (e && e.stopPropagation) e.stopPropagation();
     dvCloseRoomPicker();
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const ended = !!(b.ended_early_at && b.actual_end_min);
-    const it = (kind, label, cls) => `<div class="px-3 py-1.5 text-xs font-semibold hover:bg-sand-100 cursor-pointer ${cls || ''}" ` +
-        `onclick="dvCardAction('${b.id}','${kind}',this)">${label}</div>`;
-    const html = `<div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wide border-b border-sand-100" style="color:#3B6E5C">${esc(b.name)} · ${minsToText(b.start_min)}</div>` +
-        it('room', '🚪 Room…') + it('th1', '👤 1st therapist') + it('th2', '👥 2nd therapist') + it('billing', '💳 Billing') +
-        (ended ? '' : it('end', '■ End now', 'text-rose-800')) +
-        (FEATURES.adjustSession ? it('dur', '⏱ Duration') : '') + it('resched', '📅 Reschedule') +
-        it('noshow', '🚫 No-Show', 'text-amber-800') + it('cancel', '✖ Cancel', 'text-rose-800') +
-        `<div class="px-3 py-1.5 text-xs text-sand-800 hover:bg-sand-100 cursor-pointer border-t border-sand-100 mt-1" onclick="dvCloseRoomPicker()">Close</div>`;
-    return dvMountFloat(html, anchorEl, 'dv-card-menu', 300);
+    return dvEditOpen(id);
+}
+/* Inline two-step confirm on a button (never window.confirm): the 1st click arms it for 4 s, the 2nd click runs fn. */
+function dvArmThen(btn, label, fn) {
+    if (!btn || btn.dataset.armed === '1') {
+        if (btn) { clearTimeout(btn._armT); btn.dataset.armed = ''; }
+        return fn();
+    }
+    btn.dataset.armed = '1'; btn._orig = btn.innerHTML; btn.innerHTML = label; btn.classList.add('dv-cbtn-armed');
+    btn._armT = setTimeout(() => { btn.dataset.armed = ''; btn.innerHTML = btn._orig; btn.classList.remove('dv-cbtn-armed'); }, 4000);
 }
 /* Mount ONE floating popover on document.body (position:fixed, z-index 9999) next to anchorEl, so nothing in the
    grid changes size or moves. Closes on outside click / Escape (dvCloseRoomPicker). */
@@ -468,6 +461,7 @@ function dvMountFloat(html, anchorEl, cls, estH) {
     return picker;
 }
 
+
 /* Single-click on Unassigned block: 220ms timer → open room picker.
    Double-click cancels timer and jumps to booking row instead. */
 function dvUnassignedClick(id, el, e) {
@@ -478,7 +472,7 @@ function dvUnassignedClick(id, el, e) {
 function dvUnassignedDblClick(id, e) {
     e.stopPropagation();
     clearTimeout(_dvClickTimers[id]);
-    dvJumpToBooking(id);
+    dvEditOpen(id);
 }
 
 /* Click on Unassigned block → FLOATING room picker mounted on document.body (position:fixed), so nothing in the
@@ -517,27 +511,20 @@ async function dvAssignRoomFromGrid(id, room, pickerEl) {
     dvLoad();
 }
 
-/* FIX #2: Click on assigned room block → jump to booking row + open billing section */
+
+/* Ledger row click → scroll the Room View to that booking's card and flash it (the ledger itself is read-only). */
 function dvJumpToBooking(id) {
-    dvTableShow(true);
-    const rowEl = document.getElementById('bk-' + id);
-    if (!rowEl) return;
-    rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    rowEl.classList.add('bk-highlight');
-    setTimeout(() => rowEl.classList.remove('bk-highlight'), 2200);
-    /* Open billing panel: for table rows the panel lives just after the row */
-    const billingBtn = rowEl.querySelector('[data-billing-toggle]');
-    if (billingBtn) {
-        const panelId = 'billing-panel-' + id;
-        if (!document.getElementById(panelId)) billingBtn.click();
-    }
+    const card = document.querySelector('#dvGrid [data-bid="' + id + '"]');
+    if (!card) return;
+    if (card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    card.classList.add('bk-highlight');
+    setTimeout(() => card.classList.remove('bk-highlight'), 2200);
 }
 
 /* ============================================================
-   EXCEL-STYLE COMPACT BOOKING TABLE — dvList()
-   Each booking = 1 scannable row. id="bk-{id}" on <tr> so
-   dvJumpToBooking(id) can scroll & highlight the row.
-   Secondary actions grouped in a ⋯ More dropdown per row.
+   READ-ONLY DAILY LEDGER — dvList()
+   8 columns: Time · Guest Name · Number · Therapy · Room · Therapist · Payment · Payment Mode.
+   No inputs / selects / edit controls: every change is made from the Room View card (Edit / Billing drawers).
    ============================================================ */
 function dvList() {
     const wrap = document.getElementById('dvList');
@@ -545,122 +532,57 @@ function dvList() {
         wrap.innerHTML = '<div class="bg-white border border-sand-200 rounded-xl p-6 text-center text-sand-800 text-sm">No bookings for this day.</div>';
         return;
     }
-    const pmCls = { cash: 'bg-teal-100 text-teal-800', upi: 'bg-cyan-100 text-cyan-800',
-                    upi2: 'bg-cyan-200 text-cyan-900', card: 'bg-sky-100 text-sky-800',
-                    membership: 'bg-indigo-100 text-indigo-800', pending: 'bg-amber-100 text-amber-900' };
+    const pmName = m => ({ cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership', split: 'Split', pending: 'Pending' })[m] || esc(String(m || ''));
+    const small = (txt, cls) => '<div class="text-[10px] ' + (cls || 'text-sand-800') + '">' + txt + '</div>';
     const rows = DV.rows.map(b => {
-        const dead       = b.status !== 'confirmed';
-        const pm         = b.payment_method || 'pending';
-        const netTotal   = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
-        const gstAmt     = computeGstAmt(b);
-        const grandTotal = netTotal + gstAmt;
-        const endedEarly = b.ended_early_at && b.actual_end_min;
-        const effEnd     = endedEarly ? b.actual_end_min : b.end_min;
-        const th2name    = therapistNameById(b.therapist_id_2);
-        const splitData  = parseSplitFromNotes(b.notes);
-        const paidInfo   = parsePaidFromNotes(b.notes);
-        const balance    = paidInfo ? Math.max(0, netTotal - paidInfo.amt) : 0;
-        const hasBalance = paidInfo && balance > 0;
-        const statusCls  = b.status === 'cancelled' ? 'bg-rose-100 text-rose-800'
-                         : b.status === 'noshow'    ? 'bg-amber-100 text-amber-800'
-                                                    : 'bg-emerald-100 text-emerald-800';
-        /* Amount & Payment cell (Feature 3: partial payment) */
-        let amtCell;
-        if (hasBalance) {
-            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
-                      '<div class="text-[10px] text-teal-800">Paid ' + money(paidInfo.amt) + '</div>' +
-                      '<div class="text-[10px] font-bold text-rose-700">' + money(balance) + ' Pending</div>';
-        } else if (splitData) {
-            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
-                      '<div class="text-[10px] px-1 rounded bg-violet-100 text-violet-900 inline-block">' +
-                      esc(pmShort(splitData[0].mode) + ' ' + money(splitData[0].amt) + ' + ' + pmShort(splitData[1].mode) + ' ' + money(splitData[1].amt)) + '</div>';
+        const dead     = b.status !== 'confirmed';
+        const pm       = b.payment_method || 'pending';
+        const net      = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+        const gst      = computeGstAmt(b);
+        const grand    = net + gst;
+        const ended    = b.ended_early_at && b.actual_end_min;
+        const split    = parseSplitFromNotes(b.notes);
+        const paid     = parsePaidFromNotes(b.notes);
+        const balance  = paid ? Math.max(0, net - paid.amt) : 0;
+        const th2      = therapistNameById(b.therapist_id_2);
+        let payCell, modeCell;
+        if (paid && balance > 0) {
+            payCell  = '<div class="font-semibold">Paid ' + money(paid.amt) + '</div>' + small(money(balance) + ' Pending', 'font-bold text-rose-700');
+            modeCell = pmName(paid.mode) + small('partial · balance pending', 'text-amber-800');
+        } else if (pm === 'pending') {
+            payCell  = '<div class="font-bold text-amber-800">' + money(grand) + ' Pending</div>';
+            modeCell = '<span class="text-amber-800 font-semibold">Pending</span>';
         } else {
-            amtCell = '<div class="font-semibold">' + money(grandTotal) + '</div>' +
-                      (gstAmt > 0 ? '<div class="text-[10px] text-sand-800">+GST ' + money(gstAmt) + '</div>' : '') +
-                      '<div><span class="text-[10px] px-1 rounded ' + (pmCls[pm] || 'bg-sand-100 text-sand-800') + '">' +
-                      esc(pm.charAt(0).toUpperCase() + pm.slice(1)) + '</span>' +
-                      (pm === 'pending' ? ' <span class="text-[10px] font-bold text-rose-700">PENDING</span>' : '') + '</div>';
+            payCell  = '<div class="font-semibold">' + money(grand) + '</div>' + (gst > 0 ? small('incl. GST ' + money(gst)) : '');
+            modeCell = split
+                ? 'Split' + small(esc(pmShort(split[0].mode) + ' ' + money(split[0].amt) + ' + ' + pmShort(split[1].mode) + ' ' + money(split[1].amt)), 'text-violet-800')
+                : pmName(pm);
         }
-        const roomCell = FEATURES.roomAssign ? dvRoomSelect(b) : (b.room_no ? 'Room ' + b.room_no : '<span class="text-amber-700">—</span>');
-        const changeNote = b.orig_service_name ? 'Changed: ' + b.orig_service_name
-                         : b.orig_duration ? 'Changed: ' + b.orig_duration + 'min' : '';
-        const mI = [
-            dead ? '' : '<a href="tel:' + CFG.locale.dialCode + esc(b.phone) + '" class="block px-3 py-1.5 hover:bg-sand-100">📞 Call</a>',
-            dead ? '' : '<a href="https://wa.me/' + CFG.locale.countryCode + esc(b.phone) + '" target="_blank" class="block px-3 py-1.5 hover:bg-sand-100 text-emerald-800">💬 WhatsApp</a>',
-            dead ? '' : '<button onclick="dvAssign(\'' + b.id + '\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-indigo-800">' + (b.therapist_name ? '🔄 Change Therapist' : '👤 Assign') + '</button>',
-            dead ? '' : '<button onclick="dvAssign2(\'' + b.id + '\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-purple-800">' + (b.therapist_id_2 ? '🔄 Change 2nd' : '➕ 2nd Therapist') + '</button>',
-            (dead || !FEATURES.adjustSession) ? '' : '<button onclick="dvDurToggle(\'' + b.id + '\', document.getElementById(\'bkact-' + b.id + '\'))" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-violet-800">⏱ Change Duration</button>',
-            dead ? '' : '<button onclick="dvRescheduleToggle(\'' + b.id + '\', document.getElementById(\'bkact-' + b.id + '\'))" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-orange-800">📅 Change Therapy / Time</button>',
-            dead ? '' : '<button onclick="dvMark(\'' + b.id + '\',\'noshow\')" class="block w-full text-left px-3 py-1.5 hover:bg-sand-100 text-amber-800">🚫 No-show</button>',
-        ].filter(Boolean).join('');
-        const moreDd = mI ? (
-            '<div class="relative inline-block">'
-            + '<button onclick="dvMoreToggle(\'' + b.id + '\')" title="More" class="px-2 py-1 bg-sand-100 rounded text-[11px] font-bold hover:bg-sand-200">⋯</button>'
-            + '<div id="more-menu-' + b.id + '" class="hidden absolute right-0 top-full mt-1 z-30 bg-white border border-sand-200 rounded-xl shadow-lg min-w-max text-xs py-1">' + mI + '</div></div>'
-        ) : '';
-        const billingBtn = dead ? '' :
-            '<button data-billing-toggle id="bkact-' + b.id + '" onclick="dvBillingToggle(\'' + b.id + '\', this)" class="px-2 py-1 bg-teal-100 text-teal-800 rounded text-[11px] font-semibold hover:bg-teal-200">'
-            + (hasBalance ? '💳 Pay ' + money(balance) : '💳 Billing') + '</button>';
-        const endBtn = (dead || endedEarly) ? '' :
-            '<button onclick="dvEndTherapy(\'' + b.id + '\')" class="px-2 py-1 bg-rose-100 text-rose-800 rounded text-[11px] font-semibold hover:bg-rose-200">■ End</button>';
-        const therCell = (b.therapist_name || b.therapist_id_2)
-            ? (b.therapist_name
-                ? esc(b.therapist_name) + (th2name ? '<br><span class="text-[10px] text-purple-700 cursor-pointer hover:underline" title="Click to change / remove the 2nd therapist" onclick="dvAssign2(\'' + b.id + '\')">+' + esc(th2name) + '</span>' : '')
-                : '<span class="text-[10px] text-purple-700 cursor-pointer hover:underline" title="Click to change / remove the 2nd therapist" onclick="dvAssign2(\'' + b.id + '\')">2nd: ' + esc(th2name) + '</span>')
-              + (b.therapist_requested ? '<br><span class="text-[9px] text-purple-500">★ req</span>' : '')
-            : '<span class="text-amber-700 text-[10px]">unassigned</span>';
-        const clientCell =
-            '<span class="dv-name-view font-semibold text-brand-900 cursor-pointer hover:underline hover:text-brand-600 group" '
-            + 'onclick="dvGuestNameEdit(\'' + b.id + '\', this)" title="Click to edit">'
-            + esc(b.name) + '<span class="text-[10px] opacity-0 group-hover:opacity-60 ml-0.5">✏</span></span>'
-            + '<div class="text-[10px] text-sand-800">' + esc(b.phone) + '</div>'
-            + (b.client_code ? '<div class="text-[10px] text-brand-500">ID: ' + esc(b.client_code) + '</div>' : '');
-        const srvShort = esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, ''));
-        const therapyCell = '<div class="font-semibold">' + srvShort + '</div>'
-            + '<div class="text-[10px] text-sand-800">' + b.duration + ' min'
-            + (b.addon_text ? ' +' + money(b.addon_amt) : '') + (b.discount_text ? ' -' + money(b.discount_amt) : '') + '</div>'
-            + (changeNote ? '<div class="text-[9px] text-amber-700" title="' + esc(changeNote) + '">⚡ changed</div>' : '')
-            + (b.source && b.source !== 'phone' ? '<div class="text-[9px] text-sand-500">' + esc(b.source) + '</div>' : '');
+        const therCell = b.therapist_name
+            ? esc(b.therapist_name) + (th2 ? ' &amp; ' + esc(th2) : '')
+            : (th2 ? '2nd: ' + esc(th2) : '<span class="text-sand-500">—</span>');
+        const extras = [b.addon_text ? '+' + money(b.addon_amt) + ' ' + esc(b.addon_text) : '', b.discount_text ? '−' + money(b.discount_amt) + ' ' + esc(b.discount_text) : ''].filter(Boolean).join(' · ');
         const timeCell = '<div class="font-bold">' + minsToText(b.start_min) + '</div>'
-            + '<div class="text-[10px] text-sand-800">–' + minsToText(effEnd) + (endedEarly ? ' <span class="text-rose-600">(early)</span>' : '') + '</div>'
-            + '<div class="text-[9px] font-mono text-sand-500">' + esc(b.ref || b.id.slice(0,8)) + '</div>'
-            + '<span class="inline-block text-[9px] px-1 rounded ' + statusCls + ' font-semibold">' + esc(b.status) + '</span>';
-        const rCls = dead ? 'opacity-60' : '';
-        return (
-            '<tr id="bk-' + b.id + '" class="bk-row border-b border-sand-100 hover:bg-brand-50 transition-colors ' + rCls + '">'
+            + small('–' + minsToText(ended ? b.actual_end_min : b.end_min) + (ended ? ' (ended early)' : ''))
+            + (dead ? '<span class="inline-block text-[9px] px-1 rounded font-semibold ' + (b.status === 'noshow' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800') + '">' + esc(b.status) + '</span>' : '');
+        return '<tr id="bk-' + b.id + '" class="bk-row border-b border-sand-100 cursor-pointer' + (dead ? ' opacity-60' : '') + '" onclick="dvJumpToBooking(\'' + b.id + '\')" title="Show in Room View">'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + timeCell + '</td>'
-            + '<td class="px-3 py-2 align-top">' + clientCell + '</td>'
-            + '<td class="px-3 py-2 align-top">' + therapyCell + '</td>'
-            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + roomCell + '</td>'
+            + '<td class="px-3 py-2 align-top font-semibold">' + esc(b.name) + (b.client_code ? small('ID ' + esc(b.client_code)) : '') + '</td>'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + esc(b.phone || '') + '</td>'
+            + '<td class="px-3 py-2 align-top">' + esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, '')) + small(b.duration + ' min' + (extras ? ' · ' + extras : '')) + '</td>'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + (b.room_no ? 'Room ' + b.room_no : '<span class="text-amber-700">Unassigned</span>') + '</td>'
             + '<td class="px-3 py-2 align-top">' + therCell + '</td>'
-            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + amtCell + '</td>'
-            + '<td class="px-3 py-2 align-top no-print"><div class="flex items-center gap-1">' + billingBtn + endBtn + moreDd + '</div></td>'
-            + '</tr><tr id="bk-panels-' + b.id + '" class="' + rCls + '"><td colspan="7" class="px-3 pb-1 pt-0"></td></tr>'
-        );
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + payCell + '</td>'
+            + '<td class="px-3 py-2 align-top">' + modeCell + '</td>'
+            + '</tr>';
     }).join('');
+    const cols = ['Time', 'Guest Name', 'Number', 'Therapy', 'Room', 'Therapist', 'Payment', 'Payment Mode'];
     wrap.innerHTML =
         '<div class="bg-white border border-sand-200 rounded-xl overflow-x-auto">'
-        + '<table class="w-full border-collapse text-xs" style="min-width:700px;">'
+        + '<table class="w-full border-collapse text-xs" style="min-width:760px;">'
         + '<thead><tr class="bg-sand-100 border-b-2 border-sand-200 text-left text-[10px] uppercase tracking-wide text-sand-700">'
-        + '<th class="px-3 py-2">Time &amp; ID</th><th class="px-3 py-2">Client &amp; Phone</th>'
-        + '<th class="px-3 py-2">Therapy &amp; Mins</th><th class="px-3 py-2">Room</th>'
-        + '<th class="px-3 py-2">Therapist(s)</th><th class="px-3 py-2">Amount &amp; Payment</th>'
-        + '<th class="px-3 py-2 no-print">Actions</th>'
+        + cols.map(c => '<th class="px-3 py-2">' + c + '</th>').join('')
         + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
-}
-
-/* Toggle ⋯ More dropdown */
-function dvMoreToggle(id) {
-    const menu = document.getElementById('more-menu-' + id);
-    if (!menu) return;
-    const isOpen = !menu.classList.contains('hidden');
-    document.querySelectorAll('[id^="more-menu-"]').forEach(m => m.classList.add('hidden'));
-    if (!isOpen) {
-        menu.classList.remove('hidden');
-        setTimeout(() => document.addEventListener('click', function _c(e) {
-            if (!menu.contains(e.target)) { menu.classList.add('hidden'); document.removeEventListener('click', _c); }
-        }), 10);
-    }
 }
 
 /* ---- FEATURE 2: Inline guest name edit ---- */
@@ -671,7 +593,8 @@ function dvGuestNameEdit(id, spanEl) {
     inp.type = 'text'; inp.value = currentName;
     inp.className = 'border-b-2 border-brand-500 outline-none text-xs font-semibold text-brand-900 w-32 bg-transparent';
     inp.title = 'Enter to save · Escape to cancel';
-    const cell = spanEl.closest('td');
+    inp.onclick = e => e.stopPropagation();                    // typing in a card must not open the Edit drawer
+    const cell = spanEl.closest('td') || spanEl.parentNode;     // table cell, or the line inside a Room View card
     spanEl.style.display = 'none';
     cell.insertBefore(inp, spanEl);
     inp.focus(); inp.select();
@@ -699,11 +622,13 @@ async function dvGuestNameSave(id, newName) {
 }
 
 
+/* No-Show / Cancel: one click from an armed button (dvArmThen) — no window.confirm(). Staff may UPDATE bookings.status. */
 async function dvMark(id, status) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    if (!confirm('Mark ' + b.name + ' at ' + minsToText(b.start_min) + ' as ' + status + '?')) return;
     const { error } = await sb.from('bookings').update({ status }).eq('id', id);
-    if (error) { alert('Could not save: ' + error.message); return; }
+    if (error) { dvToast('Could not save: ' + error.message, 'err'); return; }
+    dvDrawerClose();
+    dvToast(b.name + ' · ' + minsToText(b.start_min) + ' marked ' + (status === 'noshow' ? 'No-Show' : status) + '.');
     dvLoad();
 }
 
@@ -740,99 +665,247 @@ function dvCsv() {
     document.body.appendChild(link); link.click(); link.remove();
 }
 
+
 /* ============================================================
-   14. ROOMS + CHANGE DURATION  (staff console; switched on per client with features.roomAssign / adjustSession)
+   13. ROOMS + SESSION CHANGES (staff console)
    ============================================================ */
-/** Room picker for one booking. Rooms already in use by another confirmed booking in that time are greyed out. */
-function dvRoomSelect(b) {
-    const k = capOf(b.loc_id);
-    const opts = Array.from({ length: k }, (_, i) => {
-        const r = i + 1;
-        const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed'
-            && x.room_no === r && x.start_min < b.end_min && x.end_min > b.start_min);
-        return `<option value="${r}"${b.room_no === r ? ' selected' : ''}${clash ? ' disabled' : ''}>Room ${r}${clash ? ' (busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min) + ')' : ''}</option>`;
-    }).join('');
-    return `<select onchange="dvAssignRoom('${b.id}', this.value)" class="px-2 py-1 border border-sand-200 rounded-lg text-[11px] font-semibold ${b.room_no ? 'bg-sand-100' : 'bg-amber-100'}">
-        <option value=""${b.room_no ? '' : ' selected'}>${b.room_no ? 'Unassign room' : 'Assign room…'}</option>${opts}</select>`;
-}
-
-async function dvAssignRoom(id, val) {
-    const room = val === '' ? null : Number(val);
-    const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
-    if (error) alert('Could not assign: ' + error.message);
-    else if (data === 'busy') alert('That room is already in use during this session.');
-    else if (data !== 'ok') alert('Not assigned: ' + data);
-    dvLoad();
-}
-
 /** Only an owner / manager may type their own minutes or amount. Front desk picks standard menu options.
  *  (The database enforces the same rule, so hiding the fields is a convenience, not the protection.) */
 const dvCanCustom = () => !V2 || MP.canEdit;
 
-function dvDurToggle(id, btn) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
-    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
-    const open = panelTd ? panelTd.querySelector('.dur-panel') : null;
-    if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
 
-    const srv = menuFor(b.loc_id).find(s => s.id === b.service_id);
-    const chips = (srv ? srv.options : []).map(o =>
-        `<button type="button" onclick="dvDurPick('${id}', ${o.duration}, ${o.price})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-violet-300 text-violet-800">${o.duration} min · ${money(o.price)}</button>`
-    ).join('');
-    const custom = dvCanCustom();
-    const panelHtml = `<div class="dur-panel p-2.5 bg-sand-50 border border-sand-200 rounded-lg space-y-2" data-id="${id}">
-            <div class="text-[11px] text-sand-800">Now: <strong>${b.duration} min · ${money(b.price)}</strong>. ${custom ? 'Tap a menu option, or type your own minutes and amount.' : 'Tap a menu option below. Only an owner or manager can type a custom time or amount.'}</div>
-            <div class="flex flex-wrap gap-1.5">${chips || '<span class="text-[11px] text-sand-800">This treatment is not on the current menu.</span>'}</div>
-            <div class="flex flex-wrap items-center gap-2 text-xs">
-                <input id="dd-${id}" type="number" min="${DUR_MIN}" max="${DUR_MAX}" step="5" value="${b.duration}" ${custom ? '' : 'readonly'} class="w-20 p-2 border border-sand-200 rounded-lg ${custom ? '' : 'bg-sand-100'}"> min
-                <input id="dp-${id}" type="number" min="0" max="100000" step="1" value="${b.price}" ${custom ? '' : 'readonly'} class="w-28 p-2 border border-sand-200 rounded-lg ${custom ? '' : 'bg-sand-100'}"> ${esc(CFG.locale.currencySymbol)}
-                <button onclick="dvDurSave('${id}')" class="px-3 py-1.5 bg-violet-700 text-white rounded-lg font-bold">Save change</button>
+/* ============================================================
+   14. INLINE DRAWER under a Room View card (Edit Session / Billing)
+   ONE drawer at a time, mounted inside the card's column right below the card, so it scrolls with the timeline and the
+   bottom ledger never has to open. Re-rendering the Room View (dvGrid) closes it.
+   ============================================================ */
+let dvDrawerEl = null, dvDrawerKey = '';
+const dvEditMenus = {};             // booking id → [{ code, name, opts: [{ dur, price, uuid }] }]
+
+function dvDrawerClose() {
+    if (dvDrawerEl && dvDrawerEl.remove) dvDrawerEl.remove();
+    dvDrawerEl = null; dvDrawerKey = '';
+}
+function dvDrawerOpen(id, kind, html) {
+    dvDrawerClose();
+    const card = document.querySelector('#dvGrid [data-bid="' + id + '"]');
+    const host = (card && card.parentNode) || document.getElementById('dvGrid');
+    const d = document.createElement('div');
+    d.className = 'dv-drawer dv-drawer-' + kind + ' no-print';
+    d.dataset.id = id;
+    if (card) d.style.cssText = 'position:absolute;z-index:9;left:3px;top:' + (card.offsetTop + card.offsetHeight + 3) + 'px;' +
+        'width:' + Math.max(card.offsetWidth || 0, 480) + 'px;';
+    d.innerHTML = html;
+    host.appendChild(d);
+    dvDrawerEl = d; dvDrawerKey = id + '|' + kind;
+    if (card && d.getBoundingClientRect) {
+        /* keep the drawer inside the visible Room View when the card sits in a right-hand column */
+        const sc = document.getElementById('dvGridScroll');
+        if (sc && sc.getBoundingClientRect) {
+            const over = d.getBoundingClientRect().right - sc.getBoundingClientRect().right + 10;
+            if (over > 0) d.style.left = (3 - over) + 'px';
+        }
+        if (d.scrollIntoView) d.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    return d;
+}
+function dvDrawerHead(b, title) {
+    return `<div class="dv-dr-head"><span>${title} — ${esc(b.name)} · ${minsToText(b.start_min)}</span>` +
+        `<button type="button" class="dv-dr-x" title="Close" onclick="dvDrawerClose()">✕</button></div>`;
+}
+
+/* Therapy menu for the drawer with service_options UUIDs (needed by reschedule_booking). Falls back to the page menu
+   (no UUIDs → only the duration can change, via adjust_session) when the live menu cannot be read. */
+async function dvEditMenu(b) {
+    const local = menuFor(b.loc_id).map(s => ({ code: s.id, name: s.name,
+        opts: (s.options || []).map(o => ({ dur: o.duration, price: o.price, uuid: '' })) }));
+    let list = local;
+    try {
+        const { data: br } = await sb.from('branches').select('menu_id').eq('code', b.loc_id).maybeSingle();
+        if (br && br.menu_id) {
+            const { data: svcs } = await sb.from('services')
+                .select('id, code, name, service_options(id, duration_min, price, active)')
+                .eq('menu_id', br.menu_id).eq('active', true).order('name', { ascending: true });
+            const live = (svcs || []).map(s => ({ code: s.code, name: s.name,
+                opts: (s.service_options || []).filter(o => o.active).sort((a, x) => a.duration_min - x.duration_min)
+                    .map(o => ({ dur: o.duration_min, price: o.price, uuid: o.id })) })).filter(s => s.opts.length);
+            if (live.length) list = live;
+        }
+    } catch (e) { /* keep the page menu */ }
+    list = list.map(s => ({ ...s, opts: s.opts.slice() }));
+    let cur = list.find(s => s.code === b.service_id);
+    if (!cur) { cur = { code: b.service_id, name: String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, ''), opts: [] }; list.unshift(cur); }
+    if (!cur.opts.some(o => o.dur === b.duration)) cur.opts.unshift({ dur: b.duration, price: b.price, uuid: '', current: true });
+    return list;
+}
+function dvEditDurOpts(id, code, wantDur) {
+    const s = (dvEditMenus[id] || []).find(x => x.code === code);
+    const opts = s ? s.opts : [];
+    let pick = opts.findIndex(o => o.dur === wantDur); if (pick < 0) pick = 0;
+    return opts.map((o, i) => `<option value="${o.dur}|${o.price}|${o.uuid}"${i === pick ? ' selected' : ''}>${o.dur} min · ${money(o.price)}${o.current ? ' (current)' : ''}</option>`).join('') +
+        (dvCanCustom() ? '<option value="custom">Custom minutes / amount…</option>' : '');
+}
+function dvEditSrvChange(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const sel = document.getElementById('es-dur-' + id);
+    if (sel) sel.innerHTML = dvEditDurOpts(id, document.getElementById('es-srv-' + id).value, b.duration);
+    dvEditPreview(id);
+}
+/* Selected duration/price: a menu option "dur|price|uuid", or the custom pair (owner / manager only). */
+function dvEditDur(id, b) {
+    const v = String((document.getElementById('es-dur-' + id) || {}).value || '');
+    if (v === 'custom') return { dur: Math.round(Number(document.getElementById('es-cdur-' + id).value)), price: Math.round(Number(document.getElementById('es-cprice-' + id).value)), uuid: '', custom: true };
+    if (!v) return { dur: b.duration, price: Number(b.price) || 0, uuid: '' };
+    const [d, p, u] = v.split('|');
+    return { dur: Number(d), price: Number(p), uuid: u || '' };
+}
+function dvEditPreview(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const sel = document.getElementById('es-dur-' + id);
+    const crow = document.getElementById('es-custom-' + id);
+    if (crow) crow.classList[sel && sel.value === 'custom' ? 'remove' : 'add']('hidden');
+    const tv = (document.getElementById('es-time-' + id) || {}).value;
+    const start = tv ? textToMins(tv) : b.start_min;
+    const { dur } = dvEditDur(id, b);
+    const el = document.getElementById('es-end-' + id);
+    if (el) el.innerText = (start === null || !dur) ? '' : 'Ends ' + minsToText(start + dur) + ' (0-min buffer)';
+}
+
+/* Edit Session drawer: Therapy · Start time · Duration · Room · Therapist 1 · Therapist 2 → Save Changes / Close. */
+async function dvEditOpen(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    if (dvDrawerKey === id + '|edit') return dvDrawerClose();
+    const d = dvDrawerOpen(id, 'edit', dvDrawerHead(b, 'Edit Session') + '<div class="dv-dr-body text-sand-800">Loading…</div>');
+    const [menu, cands] = await Promise.all([dvEditMenu(b), thCandidates(b.loc_id, b.date, b.start_min, b.duration, b.id)]);
+    if (dvDrawerEl !== d) return;                       // closed or replaced while loading
+    dvEditMenus[id] = menu;
+    const ended = !!(b.ended_early_at && b.actual_end_min);
+    const lbl = t => `<span class="dv-dr-lbl">${t}</span>`;
+    /* rooms: zero buffer — a session ended early (actual_end_min) no longer blocks its room */
+    const k = capOf(b.loc_id), bEnd = b.actual_end_min || b.end_min;
+    const roomOpts = '<option value="">Unassigned</option>' + Array.from({ length: k }, (_, i) => {
+        const r = i + 1;
+        const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed' && x.room_no === r
+            && x.start_min < bEnd && (x.actual_end_min || x.end_min) > b.start_min);
+        return `<option value="${r}"${b.room_no === r ? ' selected' : ''}>Room ${r}${clash ? ' — busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min) : ''}</option>`;
+    }).join('');
+    /* therapist 1: everyone on today's roster, busy / not-arrived ones disabled (the current one always selectable) */
+    const t1Known = cands.some(c => c.id === b.therapist_id);
+    const th1Opts = '<option value="">— No therapist —</option>' +
+        (b.therapist_id && !t1Known ? `<option value="${b.therapist_id}" selected>${esc(b.therapist_name || therapistNameById(b.therapist_id))}</option>` : '') +
+        cands.map(c => `<option value="${c.id}"${c.id === b.therapist_id ? ' selected' : ''}${c.ok || c.id === b.therapist_id ? '' : ' disabled'}>` +
+            esc(c.name) + (c.ok ? ' (' + c.done + ' done)' : ' — ' + esc(c.why)) + '</option>').join('');
+    /* therapist 2: type-to-search over arrived + free therapists (never the primary; the current 2nd stays listed) */
+    TH.pick2[id] = cands.filter(c => c.id !== b.therapist_id && (c.ok || c.id === b.therapist_id_2));
+    const cur2 = b.therapist_id_2 ? therapistNameById(b.therapist_id_2) : '';
+    const srvOpts = menu.map(s => `<option value="${esc(s.code)}"${s.code === b.service_id ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+    const hhmm = pad2(Math.floor(b.start_min / 60)) + ':' + pad2(b.start_min % 60);
+    const act = (kind, label, cls) => `<button type="button" class="dv-cbtn ${cls || ''}" onclick="dvCardAction('${id}','${kind}',this)">${label}</button>`;
+    d.innerHTML = dvDrawerHead(b, 'Edit Session') +
+        `<div class="dv-dr-body"><div class="dv-dr-grid">
+            <label class="dv-dr-wide">${lbl('Therapy')}<select id="es-srv-${id}" onchange="dvEditSrvChange('${id}')">${srvOpts}</select></label>
+            <label>${lbl('Start time')}<input id="es-time-${id}" type="time" step="300" value="${hhmm}" oninput="dvEditPreview('${id}')"></label>
+            <label>${lbl('Duration')}<select id="es-dur-${id}" onchange="dvEditPreview('${id}')">${dvEditDurOpts(id, b.service_id, b.duration)}</select></label>
+            <div id="es-custom-${id}" class="dv-dr-wide dv-dr-row hidden">
+                <input id="es-cdur-${id}" type="number" min="${DUR_MIN}" max="${DUR_MAX}" step="5" value="${b.duration}" oninput="dvEditPreview('${id}')" style="width:90px"> min
+                <input id="es-cprice-${id}" type="number" min="0" max="100000" step="1" value="${b.price}" style="width:110px"> ${esc(CFG.locale.currencySymbol)}
             </div>
-        </div>`;
-    if (panelTd) {
-        panelTd.innerHTML = panelHtml;
-    } else {
-        /* Fallback: insert after the btn's closest <tr> */
-        const tr = btn ? btn.closest('tr') : null;
-        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
-    }
+            <div id="es-end-${id}" class="dv-dr-wide dv-dr-note"></div>
+            <label class="dv-dr-wide">${lbl('Room')}<select id="es-room-${id}">${roomOpts}</select></label>
+            <label>${lbl('Therapist 1')}<select id="es-th1-${id}">${th1Opts}</select></label>
+            <label>${lbl('Therapist 2 (type to search)')}<input id="es-th2-${id}" type="text" list="es-th2-dl-${id}" value="${esc(cur2)}" autocomplete="off" placeholder="Type a name, or leave blank"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();dvEditSave('${id}',null)}">
+                <datalist id="es-th2-dl-${id}">${TH.pick2[id].map(c => `<option value="${esc(c.name)}"></option>`).join('')}</datalist></label>
+        </div>
+        <div id="es-msg-${id}" class="dv-dr-msg"></div>
+        <div class="dv-dr-foot">
+            <button type="button" class="dv-dr-save" onclick="dvEditSave('${id}',this)">Save Changes</button>
+            <button type="button" class="dv-dr-close" onclick="dvDrawerClose()">Close</button>
+            <span style="flex:1"></span>
+            ${act('billing', 'Billing')}${ended ? '' : act('end', 'End Therapy', 'dv-cbtn-end')}${act('noshow', 'No-Show', 'dv-cbtn-ns')}${act('cancel', 'Cancel booking', 'dv-cbtn-end')}
+        </div></div>`;
+    dvEditPreview(id);
+    return d;
 }
 
-function dvDurPick(id, dur, price) {
-    document.getElementById('dd-' + id).value = dur;
-    document.getElementById('dp-' + id).value = price;
-}
-
-
-async function dvDurSave(id) {
+/* Save the Edit Session drawer. Order: therapy / start time (reschedule_booking) or duration (adjust_session) first,
+   then room (assign_room), then Therapist 1 / 2 (assign_therapist). Problems are shown inside the drawer — no popups. */
+async function dvEditSave(id, btn) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const dur   = Math.round(Number(document.getElementById('dd-' + id).value));
-    const price = Math.round(Number(document.getElementById('dp-' + id).value));
-    if (!dur || dur < DUR_MIN || dur > DUR_MAX) { alert('Enter a duration between ' + DUR_MIN + ' and ' + DUR_MAX + ' minutes.'); return; }
-    if (isNaN(price) || price < 0)              { alert('Enter a valid amount.'); return; }
+    const val = k => { const el = document.getElementById('es-' + k + '-' + id); return el ? String(el.value == null ? '' : el.value) : ''; };
+    const msgEl = document.getElementById('es-msg-' + id);
+    const say = (m, ok) => { if (msgEl) { msgEl.innerText = m; msgEl.className = 'dv-dr-msg ' + (ok ? 'dv-dr-ok' : 'dv-dr-err'); } };
+    const srv   = val('srv') || b.service_id;
+    const sel   = dvEditDur(id, b);
+    const tv    = val('time');
+    const start = tv ? textToMins(tv) : b.start_min;
+    if (start === null) return say('Enter a valid start time.');
+    if (!sel.dur || sel.dur < DUR_MIN || sel.dur > DUR_MAX) return say('Pick a duration between ' + DUR_MIN + ' and ' + DUR_MAX + ' minutes.');
+    if (isNaN(sel.price) || sel.price < 0) return say('Enter a valid amount.');
+    const roomV = val('room'); const room = roomV === '' ? null : Number(roomV);
+    const th1 = val('th1') || null;
+    const r2 = resolveTherapistByName(val('th2'), TH.pick2[id] || []);
+    if (r2.err) return say(r2.err);
+    const th2 = r2.empty ? null : r2.id;
+    if (th1 && th2 && th1 === th2) return say('Therapist 1 and Therapist 2 must be different people.');
 
-    /* Shared upgrade/partial-payment logic (also used by Change Therapy / Time) */
-    const up = applyUpgradeBalanceMeta(b, price);
+    const moveIt = srv !== b.service_id || start !== b.start_min;
+    const durIt  = !moveIt && (sel.dur !== b.duration || (sel.custom && sel.price !== b.price));
+    if (moveIt && !sel.uuid) return say('Pick a duration from the menu list to change the therapy or start time.');
+    const steps = [];
+    if (moveIt) steps.push(() => dvApplyReschedule(id, sel.uuid, b.date, start));
+    else if (durIt) steps.push(() => dvApplyDuration(id, sel.dur, sel.price));
+    if (room !== (b.room_no || null)) steps.push(async () => {
+        const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
+        if (error) return { err: 'Could not assign the room: ' + error.message };
+        if (data === 'busy') return { err: 'Room ' + room + ' is already in use during this session.' };
+        return data === 'ok' ? {} : { err: 'Room not assigned: ' + data };
+    });
+    const ther = (slot, tid, label) => async () => {
+        const { data, error } = await sb.rpc('assign_therapist', { p_booking_id: id, p_therapist_id: tid, p_slot: slot });
+        if (error) return { err: 'Could not assign ' + label + ': ' + error.message };
+        return data === 'ok' ? {} : { err: label + ' not assigned — ' + thReason(data) + '.' };
+    };
+    /* moving the current 2nd therapist into slot 1: clear slot 2 first so one person is never in both */
+    const clear2First = th1 && th1 !== (b.therapist_id || null) && th1 === b.therapist_id_2;
+    if (clear2First) steps.push(ther('secondary', null, 'Therapist 2'));
+    if (th1 !== (b.therapist_id || null)) steps.push(ther('primary', th1, 'Therapist 1'));
+    if (th2 !== (clear2First ? null : (b.therapist_id_2 || null))) steps.push(ther('secondary', th2, 'Therapist 2'));
+    if (!steps.length) { dvDrawerClose(); dvToast('Nothing changed.'); return; }
 
-    let confirmMsg = 'CHANGE SESSION — ' + b.name + '\n\n' +
-                     'From: ' + b.duration + ' min · ' + money(b.price) + '  (ends ' + minsToText(b.end_min) + ')\n' +
-                     'To:   ' + dur + ' min · ' + money(price) + '  (ends ' + minsToText(b.start_min + dur) + ')\n\n' +
-                     'Revenue changes by ' + money(price - b.price) + '.';
-    if (up.isUpgrade) {
-        confirmMsg += '\n\nGuest already paid ' + money(up.alreadyPaid) + '. Balance due: ' + money(up.balance) + '.\nThis will be shown as PENDING in the billing row.';
+    if (btn) { btn.disabled = true; btn.innerText = 'Saving…'; }
+    let done = 0; const infos = [];
+    for (const step of steps) {
+        const r = (await step()) || {};
+        if (r.info) infos.push(r.info);
+        if (r.err) {
+            if (btn) { btn.disabled = false; btn.innerText = 'Save Changes'; }
+            if (done || r.changed) { dvToast(r.err, 'err'); await dvLoad(); }   // part of it was saved: show the fresh state
+            else say(r.err);
+            return;
+        }
+        done++;
     }
-    if (!confirm(confirmMsg + ' OK to save?')) return;
+    dvDrawerClose();
+    dvToast(infos.length ? infos.join(' ') : 'Saved — ' + b.name + ' · ' + minsToText(start) + '.');
+    await dvLoad();                                     // reloads bookings → roster (thLoad) → cards, KPIs and ledger
+}
 
+/* Change duration (adjust_session). Returns { err } or { info } — the caller shows it. */
+async function dvApplyDuration(id, dur, price) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return { err: 'That booking no longer exists.' };
+    dur = Math.round(Number(dur)); price = Math.round(Number(price));
+    if (!dur || dur < DUR_MIN || dur > DUR_MAX) return { err: 'Enter a duration between ' + DUR_MIN + ' and ' + DUR_MAX + ' minutes.' };
+    if (isNaN(price) || price < 0)              return { err: 'Enter a valid amount.' };
+    /* Shared upgrade/partial-payment logic (also used by the therapy / time change) */
+    const up = applyUpgradeBalanceMeta(b, price);
     const { data, error } = await sb.rpc('adjust_session', { p_booking_id: id, p_duration: dur, p_price: price });
-    if (error) { alert('Could not save: ' + bookingDbErrorText(error)); return; }
-
+    if (error) return { err: 'Could not save: ' + bookingDbErrorText(error) };
     const msg = {
-        ok: null,
         no_change: 'Nothing changed.',
         past_close: 'That would run past closing time (' + minsToText(closeOf(b.loc_id)) + ').',
-        therapist_busy: 'The therapist has another booking in that extra time. Use Change therapist first, then extend.',
-        room_busy: 'This room is booked by another guest in that extra time. Pick another room with the room selector first, then extend.',
+        therapist_busy: 'The therapist has another booking in that extra time. Change the therapist first, then extend.',
+        room_busy: 'This room is booked by another guest in that extra time. Pick another room first, then extend.',
         centre_full: 'The ' + CFG.labels.branchWord + ' is fully booked during the extra time.',
         busy: 'The therapist or room is busy in that extra time.',
         not_confirmed: 'Only confirmed bookings can be changed.',
@@ -840,115 +913,25 @@ async function dvDurSave(id) {
         bad_input: 'Check the minutes and amount.',
         no_booking: 'That booking no longer exists, or is not yours to change.'
     }[data];
-    if (msg) { alert(msg); return; }
-    else if (data !== 'ok') { alert('Unexpected result: ' + data); return; }
-
+    if (msg) return { err: msg };
+    if (data !== 'ok') return { err: 'Unexpected result: ' + data };
     /* Upgrade above what was already paid: keep [[PAID:amt:mode]] and flag the balance as pending */
     if (up.isUpgrade) {
         const pErr = await persistUpgradeBalance(id, up);
-        if (pErr) alert('Session changed, but the balance could not be recorded: ' + pErr);
-        else alert(up.message);
+        return pErr ? { err: 'Session changed, but the balance could not be recorded: ' + pErr, changed: true } : { info: up.message };
     }
-    dvLoad();
+    return {};
 }
 
-/* ============================================================
-   15. CHANGE THERAPY / TIME (reschedule_booking)
-   ============================================================ */
-async function dvRescheduleToggle(id, btn) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
-    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
-    const open = panelTd ? panelTd.querySelector('.reschedule-panel') : null;
-    if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
-
-    const panelHtml = `<div class="reschedule-panel p-2.5 bg-orange-50 border border-orange-200 rounded-lg space-y-2" data-id="${id}">
-            <div class="text-[11px] text-sand-800 font-semibold">Change Therapy / Time — ${esc(b.name)}</div>
-            <div class="text-[11px] text-sand-800">Now: <strong>${esc(b.service_name)}</strong> on ${b.date} @ ${minsToText(b.start_min)}</div>
-            <div class="grid sm:grid-cols-3 gap-2 text-xs">
-                <select id="rs-srv-${id}" class="p-2 border border-sand-200 rounded-lg sm:col-span-3" disabled>
-                    <option>Loading treatments…</option>
-                </select>
-                <input id="rs-date-${id}" type="date" value="${b.date}" class="p-2 border border-sand-200 rounded-lg">
-                <input id="rs-time-${id}" type="time" step="300" value="${pad2(Math.floor(b.start_min/60))}:${pad2(b.start_min%60)}" class="p-2 border border-sand-200 rounded-lg">
-                <button onclick="dvRescheduleSave('${id}', this)" class="py-2 bg-orange-600 text-white rounded-lg font-bold">Save Change</button>
-            </div>
-        </div>`;
-    if (panelTd) {
-        panelTd.innerHTML = panelHtml;
-    } else {
-        const tr = btn ? btn.closest('tr') : null;
-        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
-    }
-
-    // Resolve the branch's menu_id UUID from branches.code (= b.loc_id)
-    const { data: branchRow, error: bErr } = await sb
-        .from('branches').select('menu_id').eq('code', b.loc_id).maybeSingle();
-
-    const sel = document.getElementById('rs-srv-' + id);
-    if (!sel) return;   // panel was closed while loading
-
-    if (bErr || !branchRow || !branchRow.menu_id) {
-        sel.innerHTML = '<option disabled>No treatments available</option>';
-        return;
-    }
-
-    // Fetch services + options for this menu.
-    // service_options columns used: id (UUID), duration_min, price, active — all exist in schema.
-    const { data: svcs, error: sErr } = await sb
-        .from('services')
-        .select('id, code, name, service_options(id, duration_min, price, active)')
-        .eq('menu_id', branchRow.menu_id)
-        .eq('active', true)
-        .order('name', { ascending: true });
-
-    if (!sel.isConnected) return;   // panel closed during async fetch
-
-    if (sErr || !svcs || !svcs.length) {
-        sel.innerHTML = '<option disabled>No treatments available</option>';
-        return;
-    }
-
-    // Flatten to sorted (service name, duration) pairs and emit <option value="{service_option UUID}">
-    // Pre-select by matching services.code = b.service_id AND duration_min = b.duration
-    const flatOpts = svcs.flatMap(s =>
-        (s.service_options || [])
-            .filter(o => o.active)
-            .sort((a, x) => a.duration_min - x.duration_min)
-            .map(o => ({ s, o }))
-    );
-
-    if (!flatOpts.length) {
-        sel.innerHTML = '<option disabled>No treatments available</option>';
-        return;
-    }
-
-    sel.innerHTML = flatOpts.map(({ s, o }) => {
-        const selected = (s.code === b.service_id && o.duration_min === b.duration) ? ' selected' : '';
-        return `<option value="${o.id}"${selected}>${esc(s.name)} — ${o.duration_min}m — ${money(o.price)}</option>`;
-    }).join('');
-    sel.disabled = false;
-}
-
-async function dvRescheduleSave(id, btn) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    // The select option value is now a service_options.id UUID directly
-    const soId   = document.getElementById('rs-srv-' + id).value;
-    const dateVal = document.getElementById('rs-date-' + id).value;
-    const start  = textToMins(document.getElementById('rs-time-' + id).value);
-    if (start === null) { alert('Enter a valid start time.'); return; }
-    if (!soId || soId === 'Loading treatments…') { alert('Please select a valid therapy option.'); return; }
-
-    btn.disabled = true; btn.innerText = 'Saving…';
-
+/* Change therapy and/or start time (reschedule_booking, re-prices from the chosen service option). Returns { err } or { info }. */
+async function dvApplyReschedule(id, soId, dateVal, start) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return { err: 'That booking no longer exists.' };
+    if (start === null || start === undefined) return { err: 'Enter a valid start time.' };
+    if (!soId) return { err: 'Please select a valid therapy option.' };
     const { data, error } = await sb.rpc('reschedule_booking', {
-        p_booking_id: id,
-        p_service_option_id: soId,
-        p_date: dateVal,
-        p_start_min: start
+        p_booking_id: id, p_service_option_id: soId, p_date: dateVal, p_start_min: start
     });
-    btn.disabled = false; btn.innerText = 'Save Change';
-    if (error) { alert('Could not save: ' + bookingDbErrorText(error)); return; }
+    if (error) return { err: 'Could not save: ' + bookingDbErrorText(error) };
     const rsMsg = { no_change: 'Nothing changed.', not_confirmed: 'Only confirmed bookings can be rescheduled.',
         invalid: 'That treatment is not on this branch\'s menu.', closed: 'That time is outside the branch opening hours.',
         therapist_busy: 'The primary therapist has another booking at that time.',
@@ -956,22 +939,19 @@ async function dvRescheduleSave(id, btn) {
         room_busy: 'The room is busy at the new time.',
         centre_full: 'The ' + CFG.labels.branchWord + ' is fully booked at the new time.',
         no_booking: 'Booking not found or not yours to change.' }[data];
-    if (rsMsg) alert(rsMsg);
-    else if (data !== 'ok') alert('Unexpected result: ' + data);
-    else {
-        /* The database re-prices the booking from the new treatment: read the new price back and, if it is
-           higher than what the guest already paid, track the balance exactly like Change Duration. */
-        const { data: fresh } = await sb.from('bookings').select('price').eq('id', id).maybeSingle();
-        if (fresh && typeof fresh.price === 'number') {
-            const up = applyUpgradeBalanceMeta(b, fresh.price);
-            if (up.isUpgrade) {
-                const pErr = await persistUpgradeBalance(id, up);
-                if (pErr) alert('Booking changed, but the balance could not be recorded: ' + pErr);
-                else alert(up.message);
-            }
+    if (rsMsg) return { err: rsMsg };
+    if (data !== 'ok') return { err: 'Unexpected result: ' + data };
+    /* The database re-prices the booking from the new treatment: read the new price back and, if it is higher than
+       what the guest already paid, track the balance exactly like a duration change. */
+    const { data: fresh } = await sb.from('bookings').select('price').eq('id', id).maybeSingle();
+    if (fresh && typeof fresh.price === 'number') {
+        const up = applyUpgradeBalanceMeta(b, fresh.price);
+        if (up.isUpgrade) {
+            const pErr = await persistUpgradeBalance(id, up);
+            return pErr ? { err: 'Booking changed, but the balance could not be recorded: ' + pErr, changed: true } : { info: up.message };
         }
     }
-    dvLoad();
+    return {};
 }
 
 /* ============================================================

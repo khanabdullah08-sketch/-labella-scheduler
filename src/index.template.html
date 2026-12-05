@@ -28,7 +28,7 @@
         .no-scrollbar::-webkit-scrollbar { display: none; }
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         @media print { #holdBar, .no-print { display: none !important; } }
-        /* Excel-style booking table highlight (dvJumpToBooking) */
+        /* Ledger row click → flash the booking's Room View card (dvJumpToBooking) */
         .bk-highlight { outline: 2px solid #f59e0b; outline-offset: -1px; background: #fffbeb !important; }
         /* Alternating row shading for the booking table */
         .bk-row:nth-child(4n+1), .bk-row:nth-child(4n+2) { background: #fff; }
@@ -54,10 +54,40 @@
         .th-cap-busy { background: #FEE2E2; border-color: #DC2626; color: #7F1D1D; font-weight: 700; }
         .th-cap-off  { background: #E5E7EB; border-color: #9CA3AF; color: #374151; font-weight: 500; }
         .th-cap:hover { filter: brightness(0.96); }
-        /* Room View card controls */
-        .dv-cbtn { font-size: 9px; line-height: 1.2; padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,.75); border: 1px solid rgba(44,42,41,.18); color: #2C2A29; font-weight: 700; flex-shrink: 0; }
+        /* Room View cards — text sized for a 27" screen: line 1 time · guest · mins, line 2 therapy, line 3 therapists */
+        .dv-cl1 { font-size: 13.5px; font-weight: 700; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .dv-cl2 { font-size: 12.5px; font-weight: 500; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .dv-cl3 { font-size: 12px; font-weight: 600; line-height: 16px; color: #2F5A4B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .dv-cdur { font-weight: 600; opacity: .75; }
+        .dv-cmuted { opacity: .55; font-weight: 500; color: #2C2A29; }
+        .dv-cbadge { font-size: 9.5px; font-weight: 800; background: #FDE68A; color: #78350F; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
+        .dv-cacts { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+        .dv-cbtn { font-size: 11px; line-height: 1.3; padding: 2px 7px; border-radius: 5px; background: rgba(255,255,255,.85); border: 1px solid rgba(44,42,41,.2); color: #2C2A29; font-weight: 700; flex-shrink: 0; white-space: nowrap; }
         .dv-cbtn:hover { background: #fff; }
         .dv-cbtn-end { color: #7F1D1D; border-color: #DC2626; }
+        .dv-cbtn-ns { color: #78350F; border-color: #D97706; }
+        .dv-cbtn-done { color: #14532D; border-color: #16A34A; background: rgba(220,252,231,.9); cursor: default; }
+        .dv-cbtn-armed { background: #DC2626 !important; border-color: #DC2626 !important; color: #fff !important; }
+        /* Inline Edit Session / Billing drawer under a card */
+        .dv-drawer { background: #FCFBF8; border: 1.5px solid #3B6E5C; border-radius: 10px; box-shadow: 0 10px 28px rgba(44,42,41,.18); color: #2C2A29; font-size: 12.5px; cursor: default; }
+        .dv-dr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #3B6E5C; color: #fff; font-weight: 700; font-size: 12.5px; padding: 6px 10px; border-radius: 8px 8px 0 0; }
+        .dv-dr-x { color: #fff; font-weight: 800; padding: 0 4px; }
+        .dv-dr-body { padding: 10px; }
+        .dv-dr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+        .dv-dr-grid label { display: flex; flex-direction: column; gap: 2px; }
+        .dv-dr-wide { grid-column: 1 / -1; }
+        .dv-dr-row { display: flex; gap: 6px; align-items: center; }
+        .dv-dr-row.hidden { display: none; }
+        .dv-dr-lbl { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #6B655E; }
+        .dv-drawer select, .dv-drawer input { padding: 6px 8px; border: 1px solid #E2DDD5; border-radius: 7px; background: #fff; font-size: 12.5px; }
+        .dv-dr-note { font-size: 11.5px; color: #3B6E5C; font-weight: 600; }
+        .dv-dr-msg { font-size: 12px; font-weight: 600; min-height: 0; margin-top: 6px; }
+        .dv-dr-err { color: #B91C1C; } .dv-dr-ok { color: #166534; }
+        .dv-dr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+        .dv-dr-save { background: #3B6E5C; color: #fff; font-weight: 800; padding: 6px 14px; border-radius: 8px; font-size: 12.5px; }
+        .dv-dr-save:hover { background: #2F5A4B; }
+        .dv-dr-save:disabled { opacity: .6; }
+        .dv-dr-close { border: 1px solid #E2DDD5; background: #fff; font-weight: 700; padding: 6px 12px; border-radius: 8px; font-size: 12.5px; }
         .dv-clink { cursor: pointer; }
         .dv-clink:hover { text-decoration: underline; }
         /* Docked booking panel + vertical BOOKING RIBBON tab */
@@ -415,7 +445,7 @@
             </div>
             <!-- Excel-style ledger, collapsed behind "Show Table View" -->
             <div class="flex items-center justify-between no-print">
-                <strong class="text-xs uppercase tracking-wide text-sand-800">Bookings table</strong>
+                <strong class="text-xs uppercase tracking-wide text-sand-800">Daily ledger (read-only)</strong>
                 <button id="dvTableToggle" onclick="dvTableShow()" class="px-3 py-1 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">Show Table View</button>
             </div>
             <div id="dvList" class="hidden space-y-2"></div>

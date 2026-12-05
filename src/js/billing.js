@@ -5,13 +5,17 @@
 /* ============================================================
    16. BILLING / PAYMENT EDITOR (update_booking_billing)
    ============================================================ */
-function dvBillingToggle(id, btn) {
+/* Billing opens as an inline drawer directly under the booking's Room View card (never in the bottom ledger). */
+function dvBillingToggle(id) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    /* In the Excel table layout, panels inject into the bk-panels-{id} <td> */
-    const panelTd = document.querySelector('#bk-panels-' + id + ' td');
-    const open = panelTd ? panelTd.querySelector('.billing-panel') : null;
-    if (open) { const same = open.dataset.id === id; open.remove(); if (same) return; }
-
+    if (dvDrawerKey === id + '|billing') return dvDrawerClose();
+    const d = dvDrawerOpen(id, 'billing', dvDrawerHead(b, 'Billing / Payment') + '<div class="dv-dr-body">' + blPanelHtml(b) + '</div>');
+    if (parseSplitFromNotes(b.notes)) blSplitCalc2(id);
+    blGstRefresh(id);
+    return d;
+}
+function blPanelHtml(b) {
+    const id = b.id;
     const pmLabels = { pending: 'Pending', cash: 'Cash', upi: 'UPI', upi2: 'UPI 2', card: 'Card', membership: 'Membership / GC' };
     const pmOpts = ['pending','cash','upi','upi2','card','membership'].map(pm =>
         '<option value="' + pm + '"' + ((b.payment_method || 'pending') === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
@@ -34,8 +38,7 @@ function dvBillingToggle(id, btn) {
     const pmOptsSplit = ['cash','upi','upi2','card','membership'].map(pm =>
         '<option value="' + pm + '"' + (splitPm2 === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
     ).join('');
-    const panelHtml = '<div class="billing-panel p-2.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2" data-id="' + id + '">' +
-        '<div class="text-[11px] text-sand-800 font-semibold">Billing / Payment — ' + esc(b.name) + '</div>' +
+    return '<div class="billing-panel space-y-2" data-id="' + id + '">' +
         partialBanner +
         '<div class="grid sm:grid-cols-2 gap-2 text-xs">' +
         '<div class="space-y-1">' +
@@ -64,14 +67,9 @@ function dvBillingToggle(id, btn) {
         '<input type="hidden" id="bl-mid-' + id + '" value="' + esc(curMid) + '">' +
         '<div id="bl-mresult-' + id + '" class="text-[11px] text-indigo-800"></div>' +
         '</div>' +
-        '<button onclick="dvBillingSave(\'' + id + '\', this)" class="w-full py-2 bg-teal-700 text-white rounded-lg font-bold text-xs">Save Billing</button>' +
+        '<div class="dv-dr-foot"><button onclick="dvBillingSave(\'' + id + '\', this)" class="dv-dr-save">Save Billing</button>' +
+        '<button type="button" class="dv-dr-close" onclick="dvDrawerClose()">Close</button></div>' +
         '</div>';
-    if (panelTd) {
-        panelTd.innerHTML = panelHtml;
-    } else {
-        const tr = btn ? btn.closest('tr') : null;
-        if (tr) tr.insertAdjacentHTML('afterend', '<tr><td colspan="7" class="px-3 pb-1 pt-0">' + panelHtml + '</td></tr>');
-    }
 }
 
 /* FIX #4: billing panel split-payment helpers */
@@ -185,6 +183,7 @@ async function dvBillingSave(id, btn) {
         const nErr = await persistBookingNotes(id, newNotes);
         if (nErr) alert('Billing was saved, but the ' + (splitOn ? 'split-payment' : 'payment') + ' note could not be saved: ' + nErr);
     }
+    dvDrawerClose();
     dvLoad();
 }
 

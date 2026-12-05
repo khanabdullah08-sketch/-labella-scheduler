@@ -212,7 +212,7 @@ function makeSandbox(tenant) {
   vm.runInContext(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), ctx, { filename: 'dist/app.js' });
   const run = code => vm.runInContext(code, ctx);
   /* tests temporarily stub some app functions; snapshot originals so reset() can restore them between areas */
-  run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking"].forEach(n=>{__orig[n]=globalThis[n]})');
+  run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking","dvEditOpen"].forEach(n=>{__orig[n]=globalThis[n]})');
   const setVals = o => Object.entries(o).forEach(([k, v]) => { getEl(k).value = v; });
   const reset = () => { run('for(const n in __orig){globalThis[n]=__orig[n]}'); dom.map.clear(); dom.cells.clear(); dom.created.length = 0; mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0; mock.handler = () => ({ data: [], error: null }); mock.rpc = () => ({ data: 'ok', error: null }); mock.rows = {}; mock.constraints = 'post'; mock.rescheduleTo = null; mock.rls = true; run('DV.rows=[];DV.date=null;DV.branch="all";TH.roster=[];TH.bookings=[];TH.cands=[];'); };
   return { ctx, run, getEl, dom, mock, dialogs, setVals, reset, cfg: ctx.APP_CONFIG };
@@ -364,7 +364,7 @@ async function area3(t, S) {
     const iu = g.indexOf('>Unassigned<'), ir = g.indexOf('>Room 1');
     assert.ok(iu > -1 && ir > -1, `header missing (Unassigned@${iu}, Room 1@${ir})`);
     assert.ok(iu < ir, `Unassigned header at ${iu} comes after Room 1 at ${ir}`);
-    const bu = g.indexOf("data-bid=\"U1\""), br = g.indexOf("dvJumpToBooking('A1')");
+    const bu = g.indexOf("data-bid=\"U1\""), br = g.indexOf("dvCardClick('A1'");
     assert.ok(bu > -1 && br > -1 && bu < br, 'unassigned block is not in a column left of the room-1 block');
   }, defLine('dvGrid'));
   await check('side-by-side flex columns (Time + Unassigned + N rooms), no stacked table', () => {
@@ -376,7 +376,7 @@ async function area3(t, S) {
     assert.ok(g.includes('width:76px;flex-shrink:0'), 'Time column (76px) missing');
     return `${dataCols} data columns + Time column`;
   }, defLine('dvGrid'));
-  const blocks = [...g.matchAll(/position:absolute;top:(-?\d+)px;left:3px;right:3px;height:(\d+)px;[\s\S]*?(?:dvJumpToBooking|dvUnassignedClick)\('([^']+)'/g)]
+  const blocks = [...g.matchAll(/position:absolute;top:(-?\d+)px;left:3px;right:3px;height:(\d+)px;[\s\S]*?(?:dvCardClick|dvUnassignedClick)\('([^']+)'/g)]
     .map(m => ({ id: m[3], top: +m[1], h: +m[2] }));
   await check('block top = (start_min − openMin) × 2 and height ≈ duration × 2 (staggered 15:15 + 15:40, 90m, unassigned)', () => {
     assert.equal(blocks.length, rows.length, `parsed ${blocks.length}/${rows.length} blocks`);
@@ -400,14 +400,14 @@ async function area3(t, S) {
     assert.ok(g.includes(`onclick="dvUnassignedClick('U1',this,event)"`), 'missing onclick');
     assert.ok(g.includes(`ondblclick="dvUnassignedDblClick('U1',event)"`), 'missing ondblclick');
   }, defLine('dvUnassignedClick'));
-  await check('single-click opens room picker after ~220ms; double-click cancels it and jumps to booking', async () => {
-    run('globalThis.__ev=[]; dvOpenRoomPicker=(id)=>__ev.push("picker:"+id); dvJumpToBooking=(id)=>__ev.push("jump:"+id);');
+  await check('single-click opens room picker after ~220ms; double-click cancels it and opens the inline Edit drawer', async () => {
+    run('globalThis.__ev=[]; dvOpenRoomPicker=(id)=>__ev.push("picker:"+id); dvEditOpen=(id)=>__ev.push("edit:"+id);');
     const e = { stopPropagation() {} };
     run('dvUnassignedClick')('U1', makeEl('x'), e); await sleep(330);
     assert.deepEqual([...S.ctx.__ev], ['picker:U1'], 'single click: ' + JSON.stringify(S.ctx.__ev));
     S.ctx.__ev.length = 0;
     run('dvUnassignedClick')('U1', makeEl('x'), e); run('dvUnassignedDblClick')('U1', e); await sleep(330);
-    assert.deepEqual([...S.ctx.__ev], ['jump:U1'], 'double click: ' + JSON.stringify(S.ctx.__ev));
+    assert.deepEqual([...S.ctx.__ev], ['edit:U1'], 'double click: ' + JSON.stringify(S.ctx.__ev));
   }, defLine('dvUnassignedDblClick'));
   await check('stacking: Room View is an isolated context (z-index 1); header bar z-30; sticky header z-5 + blocks z-2 stay below; picker z-9999', () => {
     const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
@@ -420,7 +420,7 @@ async function area3(t, S) {
     assert.match(fs.readFileSync(path.join(JS_DIR, 'room-view.js'), 'utf8'), /position:fixed;z-index:9999/, 'picker must stay z-index 9999');
   }, defLine('dvGrid'));
   await check('dvOpenRoomPicker mounts ONE floating popover (position:fixed, z-index 9999) on document.body; grid layout untouched', () => {
-    run('dvOpenRoomPicker=__orig.dvOpenRoomPicker; dvJumpToBooking=__orig.dvJumpToBooking');   // undo stubs from the click-timer test
+    run('dvOpenRoomPicker=__orig.dvOpenRoomPicker; dvEditOpen=__orig.dvEditOpen');   // undo stubs from the click-timer test
     const docH = S.ctx.document; const handlers = {};
     docH.addEventListener = (t, f) => { handlers[t] = f; }; docH.removeEventListener = (t) => { delete handlers[t]; };
     run(`DV.rows=${JSON.stringify(rows)}; DV.branch=${JSON.stringify(b0.id)}`); run('dvGrid()');
@@ -573,38 +573,45 @@ async function area4(t, S) {
     mock.rpc = (n, a) => { if (n === 'assign_therapist' && a.p_slot === 'secondary') { world.b.therapist_id_2 = a.p_therapist_id; world.b.therapist_name_2 = a.p_therapist_id; } return { data: 'ok', error: null }; };
   };
   const statusOf = id => run(`thStatus(TH.roster.find(r=>r.therapist_id===${JSON.stringify(id)})).label`);
-  await check('row picker: typing "priya" sets therapist_id_2 and roster shows Priya "Busy / In Session"; Assign-2nd opens a text input + datalist', async () => {
+  /* Edit drawer: everything except Therapist 2 keeps its current value */
+  const keep = () => S.setVals({ 'es-room-LV1': '1', 'es-th1-LV1': 't-mahi' });
+  await check('Edit drawer: Therapist 2 is a type-to-search input + datalist (arrived + free, never the primary); "priya" + Save → therapist_id_2 set, roster shows Priya busy, ledger + Room View re-render', async () => {
     world.b.therapist_id_2 = null; wire(); await run('dvLoad')();
     assert.equal(statusOf('t-priya'), 'Available');
-    await run('dvAssign2')('LV1'); const panel = S.dom.cells.get('bk-panels-LV1').innerHTML;
-    assert.ok(/<input id="th2-in-LV1" type="text" list="th2-dl-LV1"/.test(panel) && /<datalist id="th2-dl-LV1">/.test(panel), 'panel is not input+datalist');
-    assert.ok(/value="Priya"/.test(panel.split('<datalist')[1]) && !/value="Neha"/.test(panel.split('<datalist')[1]) && !/value="Mahi"/.test(panel.split('<datalist')[1]), 'datalist should list arrived therapists except primary');
-    getEl('th2-in-LV1').value = 'priya'; await run('dvAssign2Save')('LV1');
-    const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary'); assert.ok(c && c.args.p_therapist_id === 't-priya', 'rpc: ' + JSON.stringify(c));
+    await run('dvEditOpen')('LV1'); const panel = run('dvDrawerEl').innerHTML;
+    assert.ok(/<input id="es-th2-LV1" type="text" list="es-th2-dl-LV1"/.test(panel) && /<datalist id="es-th2-dl-LV1">/.test(panel), 'Therapist 2 is not input+datalist');
+    const dl = panel.split('<datalist')[1];
+    assert.ok(/value="Priya"/.test(dl) && !/value="Neha"/.test(dl) && !/value="Mahi"/.test(dl), 'datalist should list arrived, free therapists except the primary');
+    keep(); getEl('es-th2-LV1').value = 'priya'; await run('dvEditSave')('LV1', makeEl('b'));
+    const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary'); assert.ok(c && c.args.p_therapist_id === 't-priya', 'rpc: ' + JSON.stringify(c) + ' msg=' + getEl('es-msg-LV1').innerText);
+    assert.ok(!mock.calls.some(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'primary') && !mock.calls.some(x => x.rpc === 'assign_room'), 'unchanged fields were written');
     assert.equal(run('DV.rows[0].therapist_id_2'), 't-priya'); assert.equal(statusOf('t-priya'), 'Busy / In Session', 'roster tracker did not pick up the assignment');
-    assert.ok(getEl('dvList').innerHTML.includes('Priya'), 'table not re-rendered');
-  }, defLine('dvAssign2'));
-  await check('row picker: CLEARING the name (Save or Clear button) sets therapist_id_2 = null, re-renders table + Room View, roster returns Priya to Available', async () => {
-    for (const how of ['save', 'clear']) {
-      world.b.therapist_id_2 = 't-priya'; wire(); await run('dvLoad')();
-      assert.equal(statusOf('t-priya'), 'Busy / In Session'); assert.ok(getEl('dvList').innerHTML.includes('Priya'));
-      await run('dvAssign2')('LV1'); assert.match(S.dom.cells.get('bk-panels-LV1').innerHTML, /value="Priya"/, 'input should be pre-filled with the current 2nd therapist');
-      mock.calls.length = 0;
-      if (how === 'save') { getEl('th2-in-LV1').value = ''; await run('dvAssign2Save')('LV1'); } else await run('dvAssign2Clear')('LV1');
-      const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary');
-      assert.ok(c && c.args.p_therapist_id === null, how + ': expected assign_therapist(null, secondary): ' + JSON.stringify(c));
-      assert.equal(run('DV.rows[0].therapist_id_2'), null, how + ': row still has a 2nd therapist'); assert.equal(statusOf('t-priya'), 'Available', how + ': roster tracker not refreshed');
-      assert.ok(!getEl('dvList').innerHTML.includes('2nd: Priya') && !getEl('dvList').innerHTML.includes('>+Priya'), how + ': table still shows Priya');
+    assert.ok(getEl('dvList').innerHTML.includes('Mahi &amp; Priya'), 'ledger not re-rendered'); assert.ok(getEl('dvGrid').innerHTML.includes('Mahi &amp; Priya'), 'Room View card not re-rendered');
+    assert.equal(run('dvDrawerEl'), null, 'drawer not closed after save');
+  }, defLine('dvEditSave'));
+  await check('Edit drawer: CLEARING Therapist 2 + Save sets therapist_id_2 = null, re-renders ledger + Room View, roster returns Priya to Available', async () => {
+    world.b.therapist_id_2 = 't-priya'; wire(); await run('dvLoad')();
+    assert.equal(statusOf('t-priya'), 'Busy / In Session');
+    await run('dvEditOpen')('LV1'); assert.match(run('dvDrawerEl').innerHTML, /id="es-th2-LV1"[^>]*value="Priya"/, 'input should be pre-filled with the current 2nd therapist');
+    mock.calls.length = 0; keep(); getEl('es-th2-LV1').value = ''; await run('dvEditSave')('LV1', makeEl('b'));
+    const c = mock.calls.find(x => x.rpc === 'assign_therapist' && x.args.p_slot === 'secondary');
+    assert.ok(c && c.args.p_therapist_id === null, 'expected assign_therapist(null, secondary): ' + JSON.stringify(c));
+    assert.equal(run('DV.rows[0].therapist_id_2'), null); assert.equal(statusOf('t-priya'), 'Available', 'roster tracker not refreshed');
+    assert.ok(!getEl('dvList').innerHTML.includes('Priya') && !getEl('dvGrid').innerHTML.includes('Priya'), 'ledger / Room View still show Priya');
+  }, defLine('dvEditSave'));
+  await check('Edit drawer: unknown / ambiguous Therapist 2 name → message inside the drawer, nothing written, no alert()', async () => {
+    world.b.therapist_id_2 = null; wire(); await run('dvLoad')(); await run('dvEditOpen')('LV1');
+    for (const typed of ['zzz', 'pri', 'Neha']) {
+      keep(); getEl('es-th2-LV1').value = typed; getEl('es-msg-LV1').innerText = ''; mock.calls.length = 0; S.dialogs.alerts.length = 0;
+      await run('dvEditSave')('LV1', makeEl('b'));
+      assert.ok(getEl('es-msg-LV1').innerText && !mock.calls.some(x => x.rpc) && S.dialogs.alerts.length === 0, `"${typed}" → msg="${getEl('es-msg-LV1').innerText}" calls=${mock.calls.length} alerts=${S.dialogs.alerts.length}`);
     }
-  }, defLine('dvAssign2Clear'));
-  await check('row picker: unknown / ambiguous name is rejected with a message and nothing is written', async () => {
-    world.b.therapist_id_2 = null; wire(); await run('dvLoad')(); await run('dvAssign2')('LV1');
-    for (const typed of ['zzz', 'pri', 'Neha']) { getEl('th2-in-LV1').value = typed; mock.calls.length = 0; S.dialogs.alerts.length = 0; await run('dvAssign2Save')('LV1');
-      assert.ok(S.dialogs.alerts.length === 1 && !mock.calls.some(x => x.rpc === 'assign_therapist'), `"${typed}" → ` + JSON.stringify(S.dialogs.alerts)); }
-  }, defLine('dvAssign2Save'));
-  await check('the 2nd-therapist name in the table is clickable to open the picker (click to change / remove)', () => {
-    world.b.therapist_id_2 = 't-priya'; wire(); run(`DV.rows=[${JSON.stringify(world.b)}]; TH.roster=[]; TH.therapistMap={'t-priya':'Priya'}`); run('dvList()');
-    assert.ok(getEl('dvList').innerHTML.includes(`onclick="dvAssign2('LV1')"`), 'no click-to-edit on the 2nd therapist name');
+  }, defLine('dvEditSave'));
+  await check('Room View card line 3 and the ledger Therapist column show both therapists ("Mahi & Priya")', () => {
+    world.b.therapist_id_2 = 't-priya'; wire();
+    run(`DV.date=${JSON.stringify(today)}; DV.branch=${JSON.stringify(b0)}; DV.rows=[${JSON.stringify(world.b)}]; TH.roster=[]; TH.therapistMap={'t-priya':'Priya'}`); run('dvList()'); run('dvGrid()');
+    assert.ok(getEl('dvList').innerHTML.includes('>Mahi &amp; Priya<'), 'ledger: ' + getEl('dvList').innerHTML.slice(0, 200));
+    assert.ok(getEl('dvGrid').innerHTML.includes('<div class="dv-cl3">Mahi &amp; Priya</div>'), 'card line 3 missing');
   }, defLine('dvList'));
 }
 
@@ -617,21 +624,22 @@ async function area5(t, S) {
   run(`DV.date=${JSON.stringify(ymd(new Date()))};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(rows)};TH.roster=[]`);
   run('dvList()');
   const h = getEl('dvList').innerHTML;
-  await check('dvList renders a <table> with id="bk-{id}" and id="bk-panels-{id}" per booking', () => {
+  await check('dvList renders a READ-ONLY <table> with id="bk-{id}" per booking (no <input>, <select>, <textarea> or <button>)', () => {
     assert.ok(h.includes('<table'), 'no <table>');
-    for (const id of ['X1', 'X2']) { assert.ok(h.includes(`<tr id="bk-${id}"`), `missing <tr id="bk-${id}">`); assert.ok(h.includes(`<tr id="bk-panels-${id}"`), `missing bk-panels-${id}`); }
+    for (const id of ['X1', 'X2']) assert.ok(h.includes(`<tr id="bk-${id}"`), `missing <tr id="bk-${id}">`);
+    assert.ok(!/<input|<select|<textarea|<button/.test(h), 'ledger still contains edit controls');
+    assert.ok(!h.includes('bk-panels-'), 'ledger still has inline panel rows');
   }, defLine('dvList'));
-  await check('all 7 columns present', () => {
-    const cols = ['Time &amp; ID', 'Client &amp; Phone', 'Therapy &amp; Mins', 'Room', 'Therapist(s)', 'Amount &amp; Payment', 'Actions'];
-    const miss = cols.filter(c => !h.includes('>' + c + '<')); assert.equal(miss.length, 0, 'missing headers: ' + miss.join(', '));
-    const th = (h.match(/<th /g) || []).length; assert.equal(th, 7, `expected 7 <th>, found ${th}`);
-    const tds = (h.match(/<tr id="bk-X1"[\s\S]*?<\/tr>/) || [''])[0].match(/<td /g) || []; assert.equal(tds.length, 7, `row has ${tds.length} <td>, expected 7`);
+  await check('exactly the 8 ledger columns in order: Time · Guest Name · Number · Therapy · Room · Therapist · Payment · Payment Mode', () => {
+    const heads = [...h.matchAll(/<th [^>]*>([^<]*)<\/th>/g)].map(m => m[1]);
+    assert.deepEqual(heads, ['Time', 'Guest Name', 'Number', 'Therapy', 'Room', 'Therapist', 'Payment', 'Payment Mode']);
+    const tds = (h.match(/<tr id="bk-X1"[\s\S]*?<\/tr>/) || [''])[0].match(/<td /g) || []; assert.equal(tds.length, 8, `row has ${tds.length} <td>, expected 8`);
   }, defLine('dvList'));
-  await check('⋯ More dropdown (dvMoreToggle) rendered per row and toggles', () => {
-    assert.ok(h.includes(`onclick="dvMoreToggle('X1')"`), 'no dvMoreToggle button'); assert.ok(h.includes('id="more-menu-X1"'), 'no more-menu-X1');
-    const menu = makeEl('m'); S.getEl('more-menu-X1'); const real = S.getEl('more-menu-X1'); real.classList.add('hidden');
-    run('dvMoreToggle')('X1'); assert.equal(real.classList.contains('hidden'), false, 'menu did not open');
-  }, defLine('dvMoreToggle'));
+  await check('ledger row values: number, room / Unassigned, therapist, amount paid / pending, payment mode', () => {
+    const r1 = (h.match(/<tr id="bk-X1"[\s\S]*?<\/tr>/) || [''])[0], r2 = (h.match(/<tr id="bk-X2"[\s\S]*?<\/tr>/) || [''])[0];
+    for (const x of ['>Original Name', '>9876543210<', '>Room 1<', '>Mahi<', run('money(1000)'), '>Cash<']) assert.ok(r1.includes(x), 'X1 row lacks ' + x);
+    for (const x of ['Unassigned', run('money(1000)') + ' Pending', '>Pending<']) assert.ok(r2.includes(x), 'X2 row lacks ' + x);
+  }, defLine('dvList'));
   await check('inline client-name edit: click → <input>, Enter saves via rpc update_booking_guest_name (no direct update), row re-renders', async () => {
     S.mock.rows.X1 = { ...rows[0] };
     const cell = makeEl('td'); const span = makeEl('span'); span._closest = cell;
@@ -679,6 +687,10 @@ async function area6(t, S) {
   run('dvKpi()'); run('dvList()');
   const kpi = getEl('dvKpi').innerHTML, list = getEl('dvList').innerHTML;
   const money = n => S.run(`money(${n})`);
+  /* the Edit drawer's duration / therapy-time engines return { err } / { info }; record them like the old alert() calls */
+  const say = r => { for (const m of [r.err, r.info]) if (m) S.dialogs.alerts.push(m); };
+  const durSave = async (id, d, p) => say(await S.run('dvApplyDuration')(id, d, p));
+  const rsSave = async (id, so, date, time) => say(await S.run('dvApplyReschedule')(id, so, date, S.run(`textToMins(${JSON.stringify(time)})`)));
   await check('NET REVENUE excludes pending (₹2,000) but counts collected partial ₹2,500 → ₹3,500 total', () => {
     const m0 = /<div class="dv-kpi" title="([^"]*)"><span class="dv-kpi-l">Net Revenue<\/span>\s*<span class="dv-kpi-v">([^<]*)<\/span>/.exec(kpi); assert.ok(m0, 'Net Revenue chip not found');
     const m = [m0[0], m0[2], m0[1]];
@@ -686,61 +698,61 @@ async function area6(t, S) {
     assert.ok(m[2].includes(money(3000)), `pending subtitle "${m[2]}" should include ${money(3000)} (₹2,000 + ₹1,000 balance)`);
     return `card: ${m[1]} · "${m[2]}"`;
   }, defLine('dvKpi'));
-  await check('upgraded row shows "Paid ₹2,500", "₹1,000 Pending" and "Pay ₹1,000" button', () => {
+  await check('upgraded row shows "Paid ₹2,500" and "₹1,000 Pending" in the read-only ledger', () => {
     const r3 = (list.match(/<tr id="bk-R3"[\s\S]*?<\/tr>/) || [''])[0];
     const txt = r3.replace(/<[^>]+>/g, ' · ').replace(/(\s*·\s*)+/g, ' · ');
     assert.ok(txt.includes('Paid ' + money(2500)), `no "Paid ${money(2500)}" in row text: ${txt}`);
     assert.ok(txt.includes(money(1000) + ' Pending'), `no "${money(1000)} Pending" in row text`);
-    assert.ok(txt.includes('Pay ' + money(1000)), `no "Pay ${money(1000)}" button`);
     return 'NOTE: Paid/Pending render as two stacked lines (not one literal "Paid ₹2,500 · ₹1,000 Pending" string)';
   }, defLine('dvList'));
-  await check('billing panel pre-fills partial banner: previously collected ₹2,500 / remaining ₹1,000', () => {
-    run('dvBillingToggle')('R3', makeEl('b'));
-    const cell = S.dom.cells.get('bk-panels-R3'); assert.ok(cell && cell.innerHTML, 'panel not rendered into #bk-panels-R3 td');
-    assert.ok(cell.innerHTML.includes('Previously collected') && cell.innerHTML.includes(money(2500)) && cell.innerHTML.includes(money(1000)), 'partial banner missing/wrong');
+  await check('Billing opens as an inline Room View drawer (ledger stays hidden) and pre-fills the partial banner: collected ₹2,500 / remaining ₹1,000', () => {
+    getEl('dvList').classList.add('hidden');
+    run('dvBillingToggle')('R3');
+    const d = run('dvDrawerEl'); assert.ok(d && d.innerHTML, 'billing drawer not mounted'); assert.equal(run('dvDrawerKey'), 'R3|billing');
+    assert.equal(getEl('dvList').classList.contains('hidden'), true, 'billing un-hid the ledger');
+    assert.ok(d.innerHTML.includes('Previously collected') && d.innerHTML.includes(money(2500)) && d.innerHTML.includes(money(1000)), 'partial banner missing/wrong');
+    assert.ok(d.innerHTML.includes(`dvBillingSave('R3', this)`) && d.innerHTML.includes('id="bl-split-R3"'), 'drawer lacks Save Billing / split payment');
+    run('dvBillingToggle')('R3'); assert.equal(run('dvDrawerEl'), null, 'second click did not close the drawer');
   }, defLine('dvBillingToggle'));
-  await check('dvDurSave upgrade ₹2,500 → ₹3,500 writes [[PAID:2500:cash]] and payment_method=pending', async () => {
+  await check('Change Duration (dvApplyDuration) upgrade ₹2,500 → ₹3,500 writes [[PAID:2500:cash]] and payment_method=pending', async () => {
     S.reset(); const b = bk({ id: 'D1', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
     run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`);
-    S.setVals({ 'dd-D1': '60', 'dp-D1': '3500' });
-    await run('dvDurSave')('D1');
+    await durSave('D1', 60, 3500);
     const upd = upgradeWrite(S);
     assert.ok(upd, 'no bookings.update after adjust_session; alerts=' + JSON.stringify(S.dialogs.alerts));
     assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes), 'notes missing [[PAID:2500:cash]]: ' + upd.args[0].notes);
     assert.equal(upd.args[0].payment_method, 'pending');
-  }, defLine('dvDurSave'));
+  }, defLine('dvApplyDuration'));
   const upgradeCase = async (label, booking, price, expect) => {
     S.reset(); run(`DV.rows=[${JSON.stringify(booking)}]; dvLoad=async function(){}`);
     S.mock.rpc = () => ({ data: 'ok', error: null });
     S.mock.handler = (tbl, ops) => ({ data: [{ price }], error: null });
     return { booking };
   };
-  await check('Change Duration (dvDurSave): upgrade above paid → [[PAID]] + payment_method=pending + "Updated! … Pending payment." message', async () => {
+  await check('Change Duration (dvApplyDuration): upgrade above paid → [[PAID]] + payment_method=pending + "Updated! … Pending payment." message', async () => {
     const b = bk({ id: 'U9', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
-    await upgradeCase('dur', b, 3500); S.setVals({ 'dd-U9': '60', 'dp-U9': '3500' });
-    await run('dvDurSave')('U9');
+    await upgradeCase('dur', b, 3500); await durSave('U9', 60, 3500);
     const upd = upgradeWrite(S);
     assert.ok(upd, 'no update; alerts=' + JSON.stringify(S.dialogs.alerts));
     assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes) && upd.args[0].payment_method === 'pending', JSON.stringify(upd.args[0]));
     const want = `Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`;
     assert.ok(S.dialogs.alerts.includes(want), `missing message "${want}"; got ${JSON.stringify(S.dialogs.alerts)}`);
-  }, defLine('dvDurSave'));
-  await check('Change Therapy/Time (dvRescheduleSave): upgrade above paid → [[PAID]] + payment_method=pending + same message', async () => {
+  }, defLine('dvApplyDuration'));
+  await check('Change Therapy/Time (dvApplyReschedule): upgrade above paid → [[PAID]] + payment_method=pending + same message', async () => {
     const b = bk({ id: 'U8', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' });
-    await upgradeCase('rs', b, 3500); S.setVals({ 'rs-srv-U8': 'opt-uuid', 'rs-date-U8': ymd(new Date()), 'rs-time-U8': '15:00' });
-    await run('dvRescheduleSave')('U8', makeEl('btn'));
+    await upgradeCase('rs', b, 3500); await rsSave('U8', 'opt-uuid', ymd(new Date()), '15:00');
     const upd = upgradeWrite(S);
     assert.ok(S.mock.calls.some(c => c.rpc === 'reschedule_booking'), 'reschedule_booking rpc not called');
     assert.ok(upd, 'no bookings.update after reschedule (upgrade not tracked); alerts=' + JSON.stringify(S.dialogs.alerts));
     assert.ok(/\[\[PAID:2500:cash\]\]/.test(upd.args[0].notes) && upd.args[0].payment_method === 'pending', JSON.stringify(upd.args[0]));
     assert.ok(S.dialogs.alerts.includes(`Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`), 'message missing: ' + JSON.stringify(S.dialogs.alerts));
-  }, defLine('dvRescheduleSave'));
+  }, defLine('dvApplyReschedule'));
   await check('upgrade of a SPLIT-paid booking (₹3,000 cash + ₹2,000 upi, then ₹6,000): PAID=5000:split, old [[SP]] stripped, balance ₹1,000', async () => {
     for (const fn of ['dur', 'rs']) {
       const b = bk({ id: 'U7', loc_id: b0, start_min: 700, duration: 60, price: 5000, payment_method: 'upi', notes: 'Note [[SP:cash:3000:upi:2000]]' });
       await upgradeCase(fn, b, 6000);
-      if (fn === 'dur') { S.setVals({ 'dd-U7': '60', 'dp-U7': '6000' }); await run('dvDurSave')('U7'); }
-      else { S.setVals({ 'rs-srv-U7': 'o', 'rs-date-U7': ymd(new Date()), 'rs-time-U7': '15:00' }); await run('dvRescheduleSave')('U7', makeEl('b')); }
+      if (fn === 'dur') { await durSave('U7', 60, 6000); }
+      else { await rsSave('U7', 'o', ymd(new Date()), '15:00'); }
       const upd = upgradeWrite(S); assert.ok(upd, fn + ': no update');
       const n = upd.args[0].notes; assert.ok(/\[\[PAID:5000:split\]\]/.test(n) && !/\[\[SP:/.test(n), fn + ': notes=' + n); assert.equal(upd.args[0].payment_method, 'pending');
       assert.ok(S.dialogs.alerts.some(a => a.includes(money(5000)) && a.includes(money(1000) + ' Pending')), fn + ': message');
@@ -770,19 +782,19 @@ async function area6(t, S) {
       S.reset(); const b = seed(bk({ id: 'MD', loc_id: b0, start_min: 1380, duration: 60, price: 2500, payment_method: 'cash' }));
       run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`); S.mock.constraints = 'post'; S.mock.rescheduleTo = { duration: 90, price: 3500 };
       S.mock.handler = () => ({ data: [{ price: S.mock.rows.MD.price }], error: null });
-      if (fn === 'dur') { S.setVals({ 'dd-MD': '90', 'dp-MD': '3500' }); await run('dvDurSave')('MD'); }
-      else { S.setVals({ 'rs-srv-MD': 'o', 'rs-date-MD': ymd(new Date()), 'rs-time-MD': '23:00' }); await run('dvRescheduleSave')('MD', makeEl('b')); }
+      if (fn === 'dur') { await durSave('MD', 90, 3500); }
+      else { await rsSave('MD', 'o', ymd(new Date()), '23:00'); }
       assert.ok(!S.dialogs.alerts.some(a => /Could not|violates/.test(a)), fn + ': ' + JSON.stringify(S.dialogs.alerts));
       const row = S.mock.rows.MD; assert.equal(row.payment_method, 'pending', fn + ': payment_method'); assert.match(row.notes, /\[\[PAID:2500:cash\]\]/, fn + ': notes');
       assert.ok(S.dialogs.alerts.includes(`Updated! ${money(2500)} already paid — ${money(1000)} Pending payment.`), fn + ': message ' + JSON.stringify(S.dialogs.alerts));
     }
-  }, defLine('dvDurSave'));
+  }, defLine('dvApplyDuration'));
   await check('if the migration is NOT applied (old bookings_check ≤ 1440): clear explanation shown, no raw SQL error, no half-written payment state', async () => {
     for (const fn of ['dur', 'rs']) {
       S.reset(); const b = seed(bk({ id: 'MP', loc_id: b0, start_min: 1380, duration: 60, price: 2500, payment_method: 'cash' }));
       run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`); S.mock.constraints = 'pre'; S.mock.rescheduleTo = { duration: 90, price: 3500 };
-      if (fn === 'dur') { S.setVals({ 'dd-MP': '90', 'dp-MP': '3500' }); await run('dvDurSave')('MP'); }
-      else { S.setVals({ 'rs-srv-MP': 'o', 'rs-date-MP': ymd(new Date()), 'rs-time-MP': '23:00' }); await run('dvRescheduleSave')('MP', makeEl('b')); }
+      if (fn === 'dur') { await durSave('MP', 90, 3500); }
+      else { await rsSave('MP', 'o', ymd(new Date()), '23:00'); }
       const a = S.dialogs.alerts.join(' | ');
       assert.ok(/20261201000100_fix_bookings_check_midnight/.test(a) && /midnight/.test(a), fn + ': no explanation: ' + a);
       assert.ok(!/violates check constraint/.test(a), fn + ': raw SQL error leaked: ' + a);
@@ -806,8 +818,8 @@ async function area6(t, S) {
       S.reset(); const b = seed(bk({ id: 'RP', loc_id: b0, start_min: 700, duration: 60, price: 2500, payment_method: 'cash' }));
       run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`); S.mock.rescheduleTo = { duration: 90, price: 3500 };
       S.mock.handler = () => ({ data: [{ price: S.mock.rows.RP.price }], error: null });
-      if (fn === 'dur') { S.setVals({ 'dd-RP': '90', 'dp-RP': '3500' }); await run('dvDurSave')('RP'); }
-      else { S.setVals({ 'rs-srv-RP': 'o', 'rs-date-RP': ymd(new Date()), 'rs-time-RP': '11:40' }); await run('dvRescheduleSave')('RP', makeEl('b')); }
+      if (fn === 'dur') { await durSave('RP', 90, 3500); }
+      else { await rsSave('RP', 'o', ymd(new Date()), '11:40'); }
       const c = S.mock.calls.find(x => x.rpc === 'mark_booking_upgrade_pending'); assert.ok(c, fn + ': rpc not called');
       assert.equal(c.args.p_booking_id, 'RP'); assert.match(c.args.p_notes, /\[\[PAID:2500:cash\]\]/);
       assert.equal(directBookingUpdates(S).length, 0, fn + ': still does a direct bookings.update');
@@ -819,14 +831,14 @@ async function area6(t, S) {
     for (const [code, re] of [['membership_booking', /Billing/], ['invalid', /not valid/], ['not_confirmed', /confirmed/], ['no_booking', /not found/]]) {
       S.reset(); const b = bk({ id: 'RC', loc_id: b0, price: 2500, payment_method: 'cash' }); run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`);
       S.mock.rpc = n => ({ data: n === 'mark_booking_upgrade_pending' ? code : 'ok', error: null });
-      S.setVals({ 'dd-RC': '90', 'dp-RC': '3500' }); await run('dvDurSave')('RC');
+      await durSave('RC', 90, 3500);
       assert.ok(S.dialogs.alerts.some(a => /could not be recorded/.test(a) && re.test(a)), `${code}: ` + JSON.stringify(S.dialogs.alerts));
     }
   }, defLine('persistUpgradeBalance'));
   await check('database without the rpc (legacy Thalasso DB) falls back to the old direct update', async () => {
     S.reset(); const b = bk({ id: 'FB', loc_id: b0, price: 2500, payment_method: 'cash' }); run(`DV.rows=[${JSON.stringify(b)}]; dvLoad=async function(){}`);
     S.mock.rpc = n => n === 'mark_booking_upgrade_pending' ? { data: null, error: { message: 'Could not find the function public.mark_booking_upgrade_pending(p_booking_id, p_notes) in the schema cache', code: 'PGRST202' } } : { data: 'ok', error: null };
-    S.setVals({ 'dd-FB': '90', 'dp-FB': '3500' }); await run('dvDurSave')('FB');
+    await durSave('FB', 90, 3500);
     const d = directBookingUpdates(S); assert.equal(d.length, 1, 'expected one fallback direct update');
     assert.ok(/\[\[PAID:2500:cash\]\]/.test(d[0].args[0].notes) && d[0].args[0].payment_method === 'pending');
     if (isV2) assert.ok(S.dialogs.alerts.some(a => /permission denied/.test(a)), 'on v2 the fallback is denied by RLS and the user must be told');
@@ -1203,7 +1215,7 @@ async function area11(t, S) {
   const cards = [
     bk({ id: 'G1', loc_id: b0, start_min: n - 30, duration: 60, room_no: 1, payment_method: 'card', therapist_id: 't3', therapist_name: 'Chhavi' }),   // paid, 50% elapsed
     bk({ id: 'G2', loc_id: b0, start_min: n - 15, duration: 60, room_no: Math.min(2, k), payment_method: 'pending' }),                               // pending → amber
-    bk({ id: 'G3', loc_id: b0, start_min: n + 120, duration: 60, room_no: 1, payment_method: 'cash' }),                                              // future paid → pink
+    bk({ id: 'G3', loc_id: b0, start_min: n + 120, duration: 60, room_no: 1, payment_method: 'cash', therapist_id: 't2', therapist_name: 'Bela', therapist_id_2: 't1' }),   // future paid → pink, 2 therapists
     bk({ id: 'G4', loc_id: b0, start_min: n - 20, duration: 90, room_no: null, payment_method: 'upi' })                                              // unassigned
   ];
   const cardStyle = (g, id) => (new RegExp(`<div data-bid="${id}" data-pct="(\\d+)" style="([^"]*)"`).exec(g) || []).slice(1);
@@ -1218,14 +1230,70 @@ async function area11(t, S) {
     const [p4] = cardStyle(g, 'G4'); assert.equal(+p4, Math.round(20 / 90 * 100), 'unassigned pct');
     assert.ok(/width:76px;flex-shrink:0;position:sticky;left:0;/.test(g), 'Time column is not sticky');
   }, defLine('dvGrid'));
-  await check('cards carry inline actions: name edit, room, 1st/2nd therapist, 💳 Billing, ■ End, ⋯ (Duration/Reschedule/No-Show/Cancel)', () => {
-    const g = loadGrid(); const c1 = (g.match(/<div data-bid="G1"[\s\S]*?(?=<div data-bid=|$)/) || [''])[0];
-    for (const x of [`dvGuestNameEdit('G1',this)`, `dvCardAction('G1','room',this)`, `dvCardAction('G1','th1',this)`, `dvCardAction('G1','th2',this)`, `dvCardAction('G1','billing',this)`, `dvCardAction('G1','end',this)`, `dvCardMenu('G1',this)`])
-      assert.ok(c1.includes(x), 'G1 card lacks ' + x);
-    const menu = run('dvCardMenu')('G1', makeEl('a'));
-    for (const kd of ['dur', 'resched', 'noshow', 'cancel']) if (kd !== 'dur' || run('FEATURES.adjustSession')) assert.ok(menu.innerHTML.includes(`dvCardAction('G1','${kd}',this)`), '⋯ menu lacks ' + kd);
-    run('dvCloseRoomPicker()');
+  const cardOf = (g, id) => (g.match(new RegExp(`<div data-bid="${id}"[\\s\\S]*?(?=<div data-bid=|$)`)) || [''])[0];
+  await check('card text: 13.5px "Time · Guest · 60m" (name click-to-edit) · 12.5px full therapy name · 12px "Therapist 1 & Therapist 2"', () => {
+    const g = loadGrid(); const c1 = cardOf(g, 'G1'), c3 = cardOf(g, 'G3');
+    const t = run(`minsToText(${n - 30})`);
+    assert.ok(c1.includes(`<div class="dv-cl1">${t} · <span class="dv-clink" title="Click to edit name" onclick="event.stopPropagation();dvGuestNameEdit('G1',this)">Guest</span> · <span class="dv-cdur">60m</span></div>`), 'line 1 wrong: ' + c1.slice(0, 400));
+    assert.ok(c1.includes('<div class="dv-cl2" title="Test Therapy">Test Therapy</div>'), 'line 2 (therapy) wrong');
+    assert.ok(c1.includes('<div class="dv-cl3">Chhavi</div>'), 'line 3 (one therapist) wrong'); assert.ok(c3.includes('<div class="dv-cl3">Bela &amp; Asha</div>'), 'line 3 (two therapists) wrong');
+    for (const [c, px, w] of [['1', '13\\.5px', 700], ['2', '12\\.5px', 500], ['3', '12px', 600]]) assert.match(page, new RegExp(`\\.dv-cl${c} \\{ font-size: ${px}; font-weight: ${w};`), 'line ' + c + ' CSS');
+  }, defLine('dvGrid'));
+  await check('card action row = ONLY Edit · Billing · End Therapy · No-Show (no room badge "R1", no +2nd, no ⋯ menu)', () => {
+    const g = loadGrid(); const c1 = cardOf(g, 'G1');
+    const acts = [...c1.matchAll(/dvCardAction\('G1','(\w+)',this\)">([^<]*)</g)].map(m => m[1] + ':' + m[2]);
+    assert.deepEqual(acts, ['edit:Edit', 'billing:Billing', 'end:End Therapy', 'noshow:No-Show']);
+    assert.ok(!c1.includes('dvCardMenu') && !c1.includes('⋯') && !/>R\d+</.test(c1) && !c1.includes('+2nd') && !c1.includes("'room'"), 'old controls still on the card');
+    assert.equal(typeof run('globalThis.dvCardMenu'), 'undefined', 'dvCardMenu still defined');
   }, defLine('dvCardAction'));
+  await check('No-Show: 1st click arms the button inline ("Confirm No-Show?"), 2nd click sets status=noshow — never window.confirm()', async () => {
+    loadGrid(); run('dvLoad = async function(){}'); mock.calls.length = 0; dialogs.confirms.length = 0;
+    const btn = makeEl('ns'); btn.innerHTML = 'No-Show';
+    run('dvCardAction')('G2', 'noshow', btn);
+    assert.equal(btn.innerHTML, 'Confirm No-Show?'); assert.ok(!mock.calls.some(c => c.op === 'update'), 'saved on the first click');
+    await run('dvCardAction')('G2', 'noshow', btn);
+    const u = mock.calls.find(c => c.table === 'bookings' && c.op === 'update'); assert.ok(u && u.args[0].status === 'noshow', 'status not saved: ' + JSON.stringify(u && u.args));
+    assert.equal(dialogs.confirms.length, 0, 'confirm() shown'); assert.ok(!/\bconfirm\(/.test(fnBody('room-view.js', 'dvMark')), 'dvMark still calls confirm()');
+  }, defLine('dvArmThen'));
+  const rosterDays = () => roster.map(r => ({ therapist_id: r.therapist_id, arrival_min: r.arrival_min, shift_end_min: null, on_leave: r.on_leave, seq: r.seq, therapists: { name: r.name } }));
+  await check('Edit → inline drawer under the card inside the Room View (ledger stays hidden): Therapy · Start time · Duration · Room · Therapist 1 · Therapist 2 · Save Changes · Close', async () => {
+    loadGrid(); const L = getEl('dvList'); L.classList.add('hidden');
+    mock.handler = tbl => tbl === 'therapist_days' ? { data: rosterDays(), error: null } : { data: [], error: null };
+    await run('dvCardAction')('G1', 'edit', makeEl('e'));
+    const d = run('dvDrawerEl'); assert.ok(d, 'no drawer'); assert.equal(run('dvDrawerKey'), 'G1|edit');
+    assert.equal(L.classList.contains('hidden'), true, 'Edit un-hid the ledger');
+    const h = d.innerHTML; const ids = ['es-srv-G1', 'es-time-G1', 'es-dur-G1', 'es-room-G1', 'es-th1-G1', 'es-th2-G1'];
+    const pos = ids.map(i => h.indexOf(`id="${i}"`)); assert.ok(pos.every(p => p > -1), 'missing: ' + ids.filter((_, i) => pos[i] < 0));
+    assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'field order');
+    for (const l of ['>Therapy<', '>Start time<', '>Duration<', '>Room<', '>Therapist 1<']) assert.ok(h.includes(l), 'label ' + l);
+    assert.ok(/<option value="">Unassigned<\/option>/.test(h) && h.includes('id="es-th2-dl-G1"'), 'room Unassigned option / therapist-2 datalist');
+    assert.ok(h.includes(`onclick="dvEditSave('G1',this)">Save Changes</button>`) && h.includes(`onclick="dvDrawerClose()">Close</button>`), 'Save Changes / Close');
+    assert.ok(/value="t3" selected/.test(h), 'current therapist 1 not pre-selected (its own booking must not make it busy)');
+    await run('dvCardAction')('G1', 'edit', makeEl('e')); assert.equal(run('dvDrawerEl'), null, 'Edit again should close the drawer');
+  }, defLine('dvEditOpen'));
+  await check('Save Changes: start time + room + Therapist 1 → reschedule_booking, assign_room, assign_therapist in order; drawer closes; no confirm/alert', async () => {
+    loadGrid(); run('dvLoad = async function(){}'); mock.handler = tbl => tbl === 'therapist_days' ? { data: rosterDays(), error: null } : { data: [], error: null };
+    await run('dvEditOpen')('G1'); mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0;
+    const st = cards[0].start_min + 15;
+    S.setVals({ 'es-srv-G1': 's', 'es-dur-G1': '60|1000|opt-uuid-1', 'es-time-G1': hh(st), 'es-room-G1': '', 'es-th1-G1': 't2', 'es-th2-G1': '' });
+    await run('dvEditSave')('G1', makeEl('save'));
+    const rp = mock.calls.filter(c => c.rpc).map(c => c.rpc);
+    assert.deepEqual(rp, ['reschedule_booking', 'assign_room', 'assign_therapist'], 'rpc order: ' + rp.join(' > ') + ' msg=' + getEl('es-msg-G1').innerText);
+    const [r1, r2, r3] = mock.calls.filter(c => c.rpc).map(c => c.args);
+    assert.ok(r1.p_service_option_id === 'opt-uuid-1' && r1.p_start_min === st, JSON.stringify(r1));
+    assert.equal(r2.p_room, null); assert.ok(r3.p_slot === 'primary' && r3.p_therapist_id === 't2', JSON.stringify(r3));
+    assert.equal(run('dvDrawerEl'), null, 'drawer still open'); assert.equal(dialogs.alerts.length + dialogs.confirms.length, 0, 'dialog shown');
+  }, defLine('dvEditSave'));
+  await check('Save Changes: duration only → adjust_session (no reschedule); end time preview uses 0-min buffer', async () => {
+    loadGrid(); run('dvLoad = async function(){}'); mock.handler = tbl => tbl === 'therapist_days' ? { data: rosterDays(), error: null } : { data: [], error: null };
+    await run('dvEditOpen')('G1'); mock.calls.length = 0;
+    S.setVals({ 'es-srv-G1': 's', 'es-dur-G1': '90|1500|', 'es-time-G1': hh(cards[0].start_min), 'es-room-G1': '1', 'es-th1-G1': 't3', 'es-th2-G1': '' });
+    run('dvEditPreview')('G1'); assert.equal(getEl('es-end-G1').innerText, 'Ends ' + run(`minsToText(${cards[0].start_min + 90})`) + ' (0-min buffer)');
+    await run('dvEditSave')('G1', makeEl('save'));
+    const rp = mock.calls.filter(c => c.rpc).map(c => c.rpc);
+    assert.equal(rp[0], 'adjust_session', rp.join(' > ')); assert.ok(!rp.includes('reschedule_booking') && !rp.includes('assign_room') && !rp.includes('assign_therapist'), rp.join(' > '));
+    const a = mock.calls.find(c => c.rpc === 'adjust_session').args; assert.ok(a.p_duration === 90 && a.p_price === 1500, JSON.stringify(a));
+  }, defLine('dvEditSave'));
   await check('■ End: NO confirm(); card turns full sage at once, room + therapist released (0 buffer) before end_therapy resolves', async () => {
     loadGrid(); mock.calls.length = 0; dialogs.confirms.length = 0;
     run('dvLoad = async function(){}');
@@ -1258,13 +1326,15 @@ async function area11(t, S) {
     run('dvShowAdd()'); assert.equal(add.classList.contains('hidden'), false, 'not expanded'); assert.equal(getEl('dvRibbonArrow').innerText, '◀');
     run('dvShowAdd()'); assert.equal(add.classList.contains('hidden'), true, 'not collapsed'); assert.equal(getEl('dvRibbonArrow').innerText, '▶');
   }, defLine('dvShowAdd'));
-  await check('Table View: #dvList collapsed by default behind "Show Table View"; dvTableShow toggles; dvJumpToBooking opens it', () => {
+  await check('Table View: #dvList collapsed by default behind "Show Table View"; dvTableShow toggles; ledger is read-only; card actions never open it', () => {
     assert.match(page, /<div id="dvList" class="hidden[^"]*">/, '#dvList not hidden by default');
     assert.match(page, /<button id="dvTableToggle" onclick="dvTableShow\(\)"[^>]*>Show Table View<\/button>/);
     const L = getEl('dvList'), B = getEl('dvTableToggle'); L.classList.add('hidden');
     run('dvTableShow()'); assert.equal(L.classList.contains('hidden'), false); assert.equal(B.innerText, 'Hide Table View');
     run('dvTableShow()'); assert.equal(L.classList.contains('hidden'), true); assert.equal(B.innerText, 'Show Table View');
-    run('dvJumpToBooking')('G1'); assert.equal(L.classList.contains('hidden'), false, 'jump did not open the table');
+    run(`DV.rows=${JSON.stringify(cards)}`); run('dvList()');
+    assert.ok(!/<input|<select|<textarea|<button/.test(getEl('dvList').innerHTML), 'ledger has edit controls');
+    for (const f of ['dvCardAction', 'dvEditOpen', 'dvBillingToggle', 'dvJumpToBooking']) assert.ok(!/dvTableShow\(/.test(fnBody(f === 'dvBillingToggle' ? 'billing.js' : 'room-view.js', f)), f + ' still opens the table');
   }, defLine('dvTableShow'));
 }
 

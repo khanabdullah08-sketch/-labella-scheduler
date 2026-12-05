@@ -327,14 +327,15 @@ async function thReopen(dayId) {
 
 /* ---- eligibility for one specific appointment interval ---- */
 /* FIX #7: now also fetches completed booking counts for smart auto-assign */
-async function thCandidates(locId, date, start, dur) {
+/* excludeId: the booking being edited (its own time slot must not make its therapists look busy). */
+async function thCandidates(locId, date, start, dur, excludeId) {
     const end = start + dur;
     const [rosterRes, bkRes, doneRes] = await Promise.all([
         sb.from('therapist_days')
           .select('therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)')
           .eq('loc_id', locId).eq('date', date),
         sb.from('bookings')
-          .select('therapist_id,therapist_id_2,start_min,end_min,actual_end_min')
+          .select('id,therapist_id,therapist_id_2,start_min,end_min,actual_end_min')
           .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
           .eq('status', 'confirmed'),
         /* Count all non-cancelled sessions today (confirmed+completed+ended) for load-balancing */
@@ -356,7 +357,7 @@ async function thCandidates(locId, date, start, dur) {
         else if (r.shift_end_min !== null && end > r.shift_end_min) why = 'shift ended ' + minsToText(r.shift_end_min);
         else {
             /* zero buffer: ■ End (actual_end_min) frees the therapist immediately */
-            const clash = bk.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min < end && (b.actual_end_min || b.end_min) > start);
+            const clash = bk.find(b => (excludeId == null || b.id !== excludeId) && (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min < end && (b.actual_end_min || b.end_min) > start);
             if (clash) why = 'busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min);
         }
         return { id: r.therapist_id, name: r.therapists ? r.therapists.name : '—',
@@ -432,62 +433,4 @@ async function aFillTherapists() {
     }
 }
 
-/* ---- assign or change the therapist on an existing booking ---- */
-async function dvAssign(id) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const cands = await thCandidates(b.loc_id, b.date, b.start_min, b.duration);
-    if (!cands.length) { alert('No therapists are on the roster for ' + b.loc_name + ' on ' + b.date + '.'); return; }
-
-    const list = cands.map((c, i) => (i + 1) + '. ' + c.name + ' (' + minsToText(c.arrival) + ') — ' + (c.ok ? 'FREE' : c.why)).join('\n');
-    const pick = prompt('Assign a therapist to ' + b.name + ', ' + minsToText(b.start_min) + '–' + minsToText(b.end_min) +
-                        '\n\n' + list + '\n\nType the number, or 0 to unassign:');
-    if (pick === null) return;
-    const idx = Number(pick);
-    if (!Number.isInteger(idx) || idx < 0 || idx > cands.length) { alert('That is not a valid number.'); return; }
-    const t = idx === 0 ? null : cands[idx - 1];
-
-    const { data, error } = await sb.rpc('assign_therapist', { p_booking_id: id, p_therapist_id: t ? t.id : null, p_slot: 'primary' });
-    if (error) { alert('Could not assign: ' + error.message); return; }
-    if (data !== 'ok') { alert('Not assigned — ' + thReason(data) + '.'); return; }
-    dvLoad();
-}
-
-/* ---- assign, change or REMOVE the 2nd therapist on an existing booking (inline panel: type a name; empty = remove) ---- */
-async function dvAssign2(id) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const panelTd = document.querySelector('#bk-panels-' + id + ' td'); if (!panelTd) return;
-    const open = panelTd.querySelector('.th2-panel');
-    if (open) { open.remove(); return; }
-    const cands = await thCandidates(b.loc_id, b.date, b.start_min, b.duration);
-    /* arrived + free therapists, never the primary; keep the current 2nd even though its own booking makes it "busy" */
-    TH.pick2[id] = cands.filter(c => c.id !== b.therapist_id && (c.ok || c.id === b.therapist_id_2));
-    const cur = b.therapist_id_2 ? therapistNameById(b.therapist_id_2) : '';
-    panelTd.innerHTML = `<div class="th2-panel p-2.5 bg-purple-50 border border-purple-200 rounded-lg space-y-1.5" data-id="${id}">
-        <div class="text-[11px] text-sand-800 font-semibold">2nd therapist — ${esc(b.name)} <span class="font-normal">(type a name; empty = no 2nd therapist)</span></div>
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-            <input id="th2-in-${id}" type="text" list="th2-dl-${id}" value="${esc(cur)}" autocomplete="off" placeholder="Type name, e.g. Priya"
-                   onkeydown="if(event.key==='Enter'){event.preventDefault();dvAssign2Save('${id}')}" class="p-2 border border-sand-200 rounded-lg w-48">
-            <datalist id="th2-dl-${id}">${TH.pick2[id].map(c => `<option value="${esc(c.name)}"></option>`).join('')}</datalist>
-            <button onclick="dvAssign2Save('${id}')" class="px-3 py-1.5 bg-purple-700 text-white rounded-lg font-bold">Save</button>
-            <button onclick="dvAssign2Clear('${id}')" class="px-3 py-1.5 bg-white border border-purple-300 text-purple-800 rounded-lg font-semibold">Clear (remove)</button>
-            <button onclick="this.closest('.th2-panel').remove()" class="px-2 py-1.5 underline text-sand-800">Cancel</button>
-        </div></div>`;
-    const inp = document.getElementById('th2-in-' + id); if (inp && inp.focus) inp.focus();
-}
-async function dvAssign2Save(id) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const inp = document.getElementById('th2-in-' + id);
-    const r = resolveTherapistByName(inp ? inp.value : '', TH.pick2[id] || []);
-    if (r.err) { alert(r.err); return; }
-    const tid = r.empty ? null : r.id;
-    if (tid === (b.therapist_id_2 || null)) { const p = document.querySelector('#bk-panels-' + id + ' td'); if (p) p.innerHTML = ''; return; }
-    const { data, error } = await sb.rpc('assign_therapist', { p_booking_id: id, p_therapist_id: tid, p_slot: 'secondary' });
-    if (error) { alert('Could not assign: ' + error.message); return; }
-    if (data !== 'ok') { alert('Not assigned — ' + thReason(data) + '.'); return; }
-    /* dvLoad reloads bookings, then thLoad() (roster availability tracker), then re-renders KPI, Room View and the table */
-    await dvLoad();
-}
-function dvAssign2Clear(id) {
-    const inp = document.getElementById('th2-in-' + id); if (inp) inp.value = '';
-    return dvAssign2Save(id);
-}
+/* Therapist 1 / Therapist 2 on an existing booking are changed in the Room View Edit Session drawer (dvEditOpen / dvEditSave). */
