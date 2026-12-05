@@ -40,6 +40,17 @@ const GST_PCT       = Number(RULES.digitalGstPercent) || 0;  // 5 for LaBella, 0
    ============================================================ */
 const LOCATIONS = CFG.branches;
 const ROOMS = Object.fromEntries(LOCATIONS.map(l => [l.id, l.rooms]));
+/* Optional room display names per branch (Admin → Rooms & Hours). Index 0 = Room 1; '' / missing = "Room N".
+   Source: branches.room_names via get_catalog (v2), else tenant.json "roomNames" (fallback). Bookings store the NUMBER. */
+const ROOM_NAMES = Object.fromEntries(LOCATIONS.map(l => [l.id, Array.isArray(l.roomNames) ? l.roomNames.slice() : []]));
+const roomName = (locId, n) => { const v = String(((ROOM_NAMES[locId] || [])[n - 1]) || '').trim(); return v || 'Room ' + n; };
+/** Apply a branch's live room count + names (get_catalog or an Admin save). */
+function applyBranchRooms(locId, rooms, names) {
+    if (!LOCATIONS.some(l => l.id === locId)) return;
+    const n = Number(rooms);
+    if (Number.isInteger(n) && n >= 1 && n <= 30) ROOMS[locId] = n;
+    if (Array.isArray(names)) ROOM_NAMES[locId] = names.map(x => String(x == null ? '' : x)).slice(0, ROOMS[locId]);
+}
 const branchOf = id => LOCATIONS.find(l => l.id === id);
 const openOf   = id => { const b = branchOf(id); return b && b.openMin  != null ? b.openMin  : RULES.openMin; };
 const closeOf  = id => { const b = branchOf(id); return b && b.closeMin != null ? b.closeMin : RULES.closeMin; };
@@ -73,6 +84,8 @@ async function loadLiveCatalog() {
                     .map(o => ({ duration: Number(o.duration), price: Number(o.price) })) }))
                 .filter(s => s.options.length > 0);          // every duration switched off = treatment hidden
         }
+        /* live room count + room names per branch (Admin → Rooms & Hours) */
+        if (Array.isArray(data.branches)) for (const br of data.branches) if (br && br.id) applyBranchRooms(br.id, br.rooms, br.roomNames);
         MENU_LIST = { ...CFG.menus, ...live };
         indexMenus();
         SERVICES = bookingState.location ? menuFor(bookingState.location.id) : defaultMenu();
@@ -98,7 +111,7 @@ let holdToken = null, holdDeadline = null, holdTicker = null;
 
 /* ---- shared mutable globals (moved here from the sections that use them) ---- */
 let DV = { date: null, branch: 'all', rows: [], mbrSales: [] };   // mbrSales: membership_sales rows of DV.date (revenue)
-let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null };
+let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null, adTab: 'services', filter: null };   // adTab: Admin sub-tab · filter: services toolbar {menu,q,cat}
 /* Click-timer state for unassigned blocks (single-click vs double-click) */
 const _dvClickTimers = {};
 let dvRoomPickerEl = null, dvRoomPickerOutside = null, dvRoomPickerKey = null;   // floating room-picker popover

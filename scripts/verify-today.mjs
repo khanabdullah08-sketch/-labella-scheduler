@@ -9,7 +9,7 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 12 areas. READ-ONLY: never edits app code.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 13 areas. READ-ONLY: never edits app code.
  * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
@@ -48,7 +48,8 @@ const AREAS = {
   7: 'Split payments + LaBella 5% GST on non-cash only', 8: 'Roster rollover / hide toggle / editable arrival',
   9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer',
   11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View',
-  12: 'Admin tab, membership revenue + branch-locked importer, group booking'
+  12: 'Admin tab, membership revenue + branch-locked importer, group booking',
+  13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -214,7 +215,7 @@ function makeSandbox(tenant) {
   vm.runInContext(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), ctx, { filename: 'dist/app.js' });
   const run = code => vm.runInContext(code, ctx);
   /* tests temporarily stub some app functions; snapshot originals so reset() can restore them between areas */
-  run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking","dvEditOpen"].forEach(n=>{__orig[n]=globalThis[n]})');
+  run('globalThis.__orig={};["dvLoad","aFillTherapists","thLoadDir","thLoad","dvGrid","dvList","dvKpi","expLoad","dvOpenRoomPicker","dvJumpToBooking","dvEditOpen","adTherapistsLoad"].forEach(n=>{__orig[n]=globalThis[n]})');
   const setVals = o => Object.entries(o).forEach(([k, v]) => { getEl(k).value = v; });
   const reset = () => { run('for(const n in __orig){globalThis[n]=__orig[n]}'); dom.map.clear(); dom.cells.clear(); dom.created.length = 0; mock.calls.length = 0; dialogs.alerts.length = 0; dialogs.confirms.length = 0; mock.handler = () => ({ data: [], error: null }); mock.rpc = () => ({ data: 'ok', error: null }); mock.rows = {}; mock.constraints = 'post'; mock.rescheduleTo = null; mock.rls = true; run('DV.rows=[];DV.date=null;DV.branch="all";TH.roster=[];TH.bookings=[];TH.cands=[];'); };
   return { ctx, run, getEl, dom, mock, dialogs, setVals, reset, cfg: ctx.APP_CONFIG };
@@ -1643,8 +1644,196 @@ async function area12(t, S) {
   }, defLine('dvGrid'));
 }
 
+/* ================================================================== AREA 13 — front-desk membership drawer, Admin sub-tabs + compact services, rooms */
+async function area13(t, S) {
+  curArea = 13; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const v2 = S.cfg.backend === 'v2';
+  const b0 = S.cfg.branches[0].id, b0name = S.cfg.branches[0].name; const k = run(`capOf(${JSON.stringify(b0)})`);
+  const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const money = n => run(`money(${n})`);
+  const today = ymd(new Date());
+  const branchUuid = v2 ? UUID2 : b0;
+  const withBranches = extra => (table, ops) => table === 'branches' ? { data: [{ id: UUID2 }], error: null } : (extra ? extra(table, ops) : { data: [], error: null });
+  const restoreRooms = () => run(`ROOMS[${JSON.stringify(b0)}]=${k}; ROOM_NAMES[${JSON.stringify(b0)}]=[]; RM={branch:'',names:{}}`);
+
+  /* ---------- STEP 1: + Membership on the Day View (front desk) ---------- */
+  await check('Day View header has "+ Membership" (#dvMbrBtn → dvMbrOpen) and an inline Sell / Renew drawer with every field; bulk upload stays in Admin → Memberships', () => {
+    const bar = (page.match(/<div id="dvTools"[\s\S]*?<\/div>/) || [''])[0];
+    assert.match(bar, /<button id="dvMbrBtn" onclick="dvMbrOpen\(\)"[^>]*>\+ Membership<\/button>/, 'button not in the header tools');
+    const dv = page.slice(page.indexOf('<div id="dvView"')); const dr = (dv.match(/<div id="dvMbrDrawer"[\s\S]*?id="dmbMsg"/) || [''])[0];
+    assert.ok(dr, 'drawer not inside #dvView');
+    for (const id of ['dmbHolder', 'dmbPhone', 'dmbCode', 'dmbType', 'dmbAmt', 'dmbPayMode', 'dmbSessions', 'dmbRemaining', 'dmbPurchase', 'dmbExpires', 'dmbBranchLbl']) assert.ok(dr.includes(`id="${id}"`), id);
+    assert.match(dr, /id="dmbType"[^>]*><option value="new">New<\/option><option value="renewed">Renewed<\/option>/);
+    assert.match(dr, /id="dmbPayMode"[^>]*><option value="cash">Cash<\/option><option value="upi">UPI<\/option><option value="card">Card<\/option>/);
+    const adm = page.slice(page.indexOf('<section id="adSec_members"'), page.indexOf('<section id="adSec_therapists"'));
+    assert.ok(adm.includes('id="mbrImportBox"') && !dv.includes('id="mbrImportBox"'), 'Excel / CSV upload must stay in Admin → Memberships only');
+  });
+  await check('front-desk role (staff) sees "+ Membership" on v2 but not the Admin tabs; legacy backend hides it', () => {
+    S.reset(); run('dvApplyRole("staff")');
+    assert.equal(getEl('dvMbrBtn').classList.contains('hidden'), !v2, 'dvMbrBtn'); assert.equal(getEl('mbrNewBtn').classList.contains('hidden'), !v2, 'mbrNewBtn');
+    assert.equal(getEl('dvTabs').classList.contains('hidden'), true, 'front desk must not get Admin');
+    run('dvApplyRole(null)'); assert.equal(getEl('dvMbrBtn').classList.contains('hidden'), true, 'still shown after logout');
+  }, defLine('dvApplyRole'));
+  await check('dvMbrOpen: drawer opens on Day View with the branch locked to the Day View branch and Purchase Date = today; "all" asks for one branch', () => {
+    S.reset(); run(`DV.branch=${JSON.stringify(b0)}`); getEl('dvMbrDrawer').classList.add('hidden');
+    run('dvMbrOpen()');
+    if (!v2) { assert.equal(getEl('dvMbrDrawer').classList.contains('hidden'), true); return 'legacy: refused (v2 only)'; }
+    assert.equal(getEl('dvMbrDrawer').classList.contains('hidden'), false); assert.equal(getEl('dmbBranchLbl').innerText, 'Branch: ' + b0name + ' (locked)');
+    assert.equal(getEl('dmbPurchase').value, today);
+    run('DV.branch="all"'); run('dvMbrOpen()'); assert.match(getEl('dmbMsg').innerText, /single branch/);
+  }, defLine('dvMbrOpen'));
+  await check('dvMbrSave (front desk): rpc save_membership_purchase for the Day View branch; header Net Revenue / Memberships / Payment Modes include the sale at once; drawer closes', async () => {
+    S.reset(); mock.handler = withBranches();
+    run('dvLoad=async function(){globalThis.__dvl=(globalThis.__dvl||0)+1}; globalThis.__dvl=0');
+    run(`DV.date=${JSON.stringify(today)}; DV.branch=${JSON.stringify(b0)}; DV.rows=[${JSON.stringify(bk({ id: 'F1', loc_id: b0, start_min: 600, price: 1000, payment_method: 'cash' }))}]; DV.mbrSales=[]`);
+    mock.rpc = n => n === 'save_membership_purchase' ? { data: { status: 'ok', code: 'M-21' }, error: null } : { data: 'ok', error: null };
+    S.setVals({ dmbHolder: 'Front Desk Guest', dmbPhone: '9876543210', dmbCode: '', dmbType: 'new', dmbKind: 'membership', dmbAmt: '15000', dmbPayMode: 'upi',
+      dmbSessions: '10', dmbRemaining: '', dmbPurchase: today, dmbExpires: '' });
+    getEl('dvMbrDrawer').classList.remove('hidden');
+    await run('dvMbrSave')(makeEl('btn'));
+    const c = mock.calls.find(x => x.rpc === 'save_membership_purchase'); assert.ok(c, 'rpc not called: ' + getEl('dmbMsg').innerText);
+    assert.deepEqual([c.args.p_branch_id, c.args.p_amount_paid, c.args.p_payment_mode, c.args.p_purchase_type, c.args.p_remaining_sessions, c.args.p_purchase_date],
+      [branchUuid, 15000, 'upi', 'new', 10, today]);
+    const h = getEl('dvKpi').innerHTML;
+    assert.ok(h.includes('Net Revenue</span> <span class="dv-kpi-v">' + money(16000) + '<'), 'Net Revenue not updated: ' + h.slice(0, 300));
+    assert.ok(h.includes('Memberships</span> <span class="dv-kpi-v">' + money(15000)), 'Memberships chip');
+    assert.ok(h.includes(run('esc')('Cash ' + money(1000) + ' · UPI ' + money(15000))), 'Payment Modes');
+    assert.equal(getEl('dvMbrDrawer').classList.contains('hidden'), true, 'drawer not closed'); assert.equal(run('globalThis.__dvl'), 1, 'day not reloaded');
+    assert.equal(getEl('dmbHolder').value, '', 'fields not cleared');
+  }, defLine('dvMbrSave'));
+  await check('dvMbrSave keeps the drawer open with the reason on a refusal (code_exists) and never touches revenue', async () => {
+    S.reset(); mock.handler = withBranches(); run('dvLoad=async function(){}');
+    run(`DV.date=${JSON.stringify(today)}; DV.branch=${JSON.stringify(b0)}; DV.rows=[]; DV.mbrSales=[]`);
+    mock.rpc = () => ({ data: { status: 'code_exists', code: 'M-3' }, error: null });
+    S.setVals({ dmbHolder: 'X Y', dmbPhone: 'NA', dmbCode: 'M-3', dmbType: 'new', dmbAmt: '5000', dmbPayMode: 'cash', dmbSessions: '5', dmbPurchase: today });
+    getEl('dvMbrDrawer').classList.remove('hidden');
+    assert.equal(await run('dvMbrSave')(makeEl('btn')), null);
+    assert.equal(getEl('dvMbrDrawer').classList.contains('hidden'), false); assert.match(getEl('dmbMsg').innerText, /Renewed/); assert.equal(run('DV.mbrSales.length'), 0);
+  }, defLine('dvMbrSave'));
+
+  /* ---------- STEP 2: Admin sub-tabs + compact services ---------- */
+  await check('Admin sub-tabs: Services & Pricing · Rooms & Hours · Memberships & Import · Therapists; adTab shows exactly one section', () => {
+    const tabs = [...page.matchAll(/<button id="adTab_(\w+)" onclick="adTab\('(\w+)'\)"[^>]*>([^<]+)<\/button>/g)].map(m => [m[1], m[2], m[3]]);
+    assert.deepEqual(tabs, [['services', 'services', 'Services &amp; Pricing'], ['rooms', 'rooms', 'Rooms &amp; Hours'], ['members', 'members', 'Memberships &amp; Import'], ['therapists', 'therapists', 'Therapists']]);
+    const mv = page.slice(page.indexOf('<div id="mpView"'), page.indexOf('<div id="dvView"'));
+    for (const id of ['adSec_services', 'adSec_rooms', 'adSec_members', 'adSec_therapists', 'mpBody', 'mpHoursCard', 'rmCard', 'mbrAdminCard']) assert.ok(mv.includes(`id="${id}"`), id + ' not in the Admin view');
+    S.reset(); run('adTherapistsLoad=async function(){}');
+    for (const t2 of ['rooms', 'members', 'services']) {
+      run(`adTab('${t2}')`);
+      for (const x of ['services', 'rooms', 'members', 'therapists']) assert.equal(getEl('adSec_' + x).classList.contains('hidden'), x !== t2, t2 + ': ' + x);
+      assert.equal(getEl('adTab_' + t2).classList.contains('ad-tab-on'), true);
+    }
+    run('adTherapistsLoad=__orig.adTherapistsLoad||adTherapistsLoad');
+  }, defLine('adTab'));
+  const model = () => {
+    const menuCode = S.cfg.branches[0].menu;
+    return { menus: [{ id: 'mn1', code: menuCode, name: 'Main Menu' }, { id: 'mn2', code: 'zz_other', name: 'Other Menu' }],
+      services: [
+        { id: 'sv1', menu_id: 'mn1', code: 'a', category: 'Signature', name: 'Royal Ritual', description: 'gold', sort: 1, active: true },
+        { id: 'sv2', menu_id: 'mn1', code: 'b', category: 'Therapeutic', name: 'Deep Tissue', description: '', sort: 2, active: true },
+        { id: 'sv3', menu_id: 'mn1', code: 'c', category: 'Relaxation', name: 'Swedish Calm', description: '', sort: 3, active: false },
+        { id: 'sv4', menu_id: 'mn2', code: 'd', category: 'Signature', name: 'Elsewhere Only', description: '', sort: 1, active: true }],
+      options: [
+        { id: 'o1', service_id: 'sv1', duration_min: 60, price: 3500, active: true }, { id: 'o2', service_id: 'sv1', duration_min: 90, price: 5000, active: true },
+        { id: 'o3', service_id: 'sv2', duration_min: 60, price: 3000, active: true }, { id: 'o4', service_id: 'sv2', duration_min: 90, price: 4200, active: false },
+        { id: 'o5', service_id: 'sv3', duration_min: 45, price: 2000, active: true }, { id: 'o6', service_id: 'sv4', duration_min: 60, price: 1 , active: true }] };
+  };
+  const loadModel = () => {
+    S.reset(); run('MP.canEdit=true; MP.filter=null'); const m = model();
+    run(`MP.model=${JSON.stringify(m)}; MP.rows={}; for (const op of MP.model.options) MP.rows[op.id]={id:op.id,serviceId:op.service_id,duration:op.duration_min,orig:{price:op.price,active:!!op.active},raw:String(op.price),active:!!op.active};`);
+  };
+  await check('Services & Pricing: 2-column card grid at ≥1200px; every duration of a therapy on ONE row: [60m ₹3500 ✓] [90m ₹5000 ✓] [+ Duration] [Edit]', () => {
+    assert.match(page, /<div id="mpBody" class="mp-grid"><\/div>/);
+    assert.match(page, /@media \(min-width: 1200px\) \{[^}]*\.mp-grid \{ grid-template-columns: 1fr 1fr; \}/, '2-column rule at 1200px');
+    loadModel(); run('mpRender()'); const h = getEl('mpBody').innerHTML;
+    const cards = h.split('<div class="mp-card"').slice(1); assert.equal(cards.length, 3, 'expected the 3 therapies of the selected menu only');
+    const c1 = cards[0]; const row = (c1.match(/<div class="mp-durs">([\s\S]*?)<\/div><\/div>/) || [])[1]; assert.ok(row, 'no single duration row');
+    const order = ['id="mpRow_o1"', '<b>60m</b>', 'value="3500"', 'id="mpRow_o2"', '<b>90m</b>', 'value="5000"', '+ Duration', '>Edit<'].map(x => row.indexOf(x));
+    assert.ok(order.every(p => p > -1), 'missing chip parts ' + JSON.stringify(order)); assert.deepEqual([...order].sort((a, b) => a - b), order, 'chip order');
+    assert.ok(!/<div[^>]*mpRow_/.test(h), 'durations must be inline chips (span), not stacked rows');
+    assert.ok(cards[1].includes('mp-dur-off') && cards[2].includes('switched off'), 'inactive duration / therapy markers');
+    assert.ok(!h.includes('Elsewhere Only'), 'other menu leaked into this grid');
+  }, defLine('mpRender'));
+  await check('toolbar: Branch/Menu switcher, search and category pills (All + distinct categories) filter the grid; price edits still mark Save', () => {
+    loadModel(); run('mpRender()');
+    assert.ok(getEl('mpMenuSel').innerHTML.includes('value="zz_other"') && getEl('mpMenuSel').innerHTML.includes(`value="${S.cfg.branches[0].menu}"`), 'menu switcher');
+    const pills = getEl('mpCatPills').innerHTML; assert.deepEqual([...pills.matchAll(/>([^<]+)<\/button>/g)].map(m => m[1]), ['All', 'Signature', 'Therapeutic', 'Relaxation']);
+    assert.ok(/ad-pill ad-pill-on[^>]*>All</.test(pills));
+    run(`mpFilter('cat','Therapeutic')`); let h = getEl('mpBody').innerHTML; assert.ok(h.includes('Deep Tissue') && !h.includes('Royal Ritual'), 'category filter');
+    run(`mpFilter('cat','All'); mpFilter('q','royal')`); h = getEl('mpBody').innerHTML; assert.ok(h.includes('Royal Ritual') && !h.includes('Deep Tissue'), 'search');
+    run(`mpFilter('q',''); mpFilter('menu','zz_other')`); h = getEl('mpBody').innerHTML; assert.ok(h.includes('Elsewhere Only') && !h.includes('Royal Ritual'), 'menu switch');
+    run(`mpFilter('menu',${JSON.stringify(S.cfg.branches[0].menu)})`); run(`mpEdit('o1','price','3700')`);
+    assert.equal(getEl('mpSave').disabled, false); assert.equal(getEl('mpSave').innerText, 'Save 1 change'); assert.ok(getEl('mpRow_o1').classList.contains('mp-dur-dirty'));
+    run('mpAddForSelected()'); assert.equal(run('MP.form.kind'), 'add'); assert.deepEqual(JSON.parse(JSON.stringify(run('MP.form.menus'))), [S.cfg.branches[0].menu]);
+    run('MP.form=null; MP.model=null; MP.rows={}; MP.canEdit=false');
+  }, defLine('mpFilter'));
+
+  /* ---------- STEP 3: rooms ---------- */
+  await check('Rooms & Hours → Room Management: one editable name per room + "+ Add Room"; only the last room has Remove', () => {
+    S.reset(); restoreRooms(); run(`MP.canEdit=true; DV.branch=${JSON.stringify(b0)}`); run('rmRender()');
+    const h = getEl('rmBody').innerHTML;
+    for (let i = 1; i <= k; i++) assert.ok(h.includes(`id="rmName_${i}"`) && h.includes(`placeholder="Room ${i}"`), 'room ' + i);
+    assert.equal((h.match(/>Remove</g) || []).length, k > 1 ? 1 : 0, 'Remove only on the last room'); assert.ok(h.includes('rmAdd(this)') && h.includes('+ Add Room'));
+    assert.ok(!/confirm\(/.test(h), 'no browser confirm');
+    assert.ok(getEl('rmBranch').innerHTML.includes(`value="${b0}"`));
+  }, defLine('rmRender'));
+  await check('rename Room 1 → "Couples Suite": rpc manager_update_branch_rooms(branch uuid, count, names) and the Room View header / ledger show the new name at once', async () => {
+    S.reset(); restoreRooms(); mock.handler = withBranches();
+    run(`MP.canEdit=true; DV.branch=${JSON.stringify(b0)}; DV.date=${JSON.stringify(today)}; DV.rows=[${JSON.stringify(bk({ id: 'RN1', loc_id: b0, start_min: 600, room_no: 1 }))}]; TH.roster=[]`);
+    run('rmRender()'); run(`rmEdit(1,'Couples Suite')`); assert.equal(getEl('rmSaveBtn').disabled, false);
+    assert.equal(await run('rmSaveNames')(makeEl('btn')), true, getEl('rmMsg').innerText);
+    const c = mock.calls.find(x => x.rpc === 'manager_update_branch_rooms');
+    assert.deepEqual([c.args.p_branch_id, c.args.p_rooms, c.args.p_room_names[0], c.args.p_room_names.length], [branchUuid, k, 'Couples Suite', k]);
+    assert.equal(run(`roomName(${JSON.stringify(b0)},1)`), 'Couples Suite'); assert.equal(run(`roomName(${JSON.stringify(b0)},2)`), 'Room 2');
+    assert.ok(getEl('dvGrid').innerHTML.includes('>Couples Suite<'), 'Room View header not renamed');
+    assert.ok(getEl('dvList').innerHTML.includes('Couples Suite'), 'ledger not renamed');
+    restoreRooms();
+  }, defLine('rmSaveNames'));
+  await check('"+ Add Room" appends Room N+1 (rpc count = N+1) and the Room View timeline renders the extra column immediately', async () => {
+    S.reset(); restoreRooms(); mock.handler = withBranches();
+    run(`MP.canEdit=true; DV.branch=${JSON.stringify(b0)}; DV.date=${JSON.stringify(today)}; DV.rows=[]; TH.roster=[]`);
+    run('rmRender()'); run(`rmEdit(1,'VIP 1')`);
+    assert.equal(await run('rmAdd')(makeEl('btn')), true, getEl('rmMsg').innerText);
+    const c = mock.calls.find(x => x.rpc === 'manager_update_branch_rooms'); assert.deepEqual([c.args.p_rooms, c.args.p_room_names[0], c.args.p_room_names[k]], [k + 1, 'VIP 1', '']);
+    assert.equal(run(`capOf(${JSON.stringify(b0)})`), k + 1);
+    const g = getEl('dvGrid').innerHTML; assert.ok(g.includes(`>Room ${k + 1}<`) && g.includes('>VIP 1<'), 'new column / name missing');
+    assert.ok(getEl('rmBody').innerHTML.includes(`id="rmName_${k + 1}"`), 'editor not refreshed');
+    restoreRooms();
+  }, defLine('rmAdd'));
+  await check('Remove (last room) needs two clicks (inline arm, no confirm()); "room_in_use" refusal keeps the room; missing rpc → run migration', async () => {
+    S.reset(); restoreRooms(); mock.handler = withBranches(); run(`MP.canEdit=true; DV.branch=${JSON.stringify(b0)}; DV.rows=[]; TH.roster=[]`);
+    run(`ROOMS[${JSON.stringify(b0)}]=3`); run('rmRender()');
+    const btn = makeEl('rm'); const arm = () => run('dvArmThen')(btn, 'Confirm remove?', () => run('rmRemoveLast')(btn));
+    arm(); assert.equal(mock.calls.filter(x => x.rpc).length, 0, 'first click must only arm'); assert.equal(btn.innerHTML, 'Confirm remove?');
+    mock.rpc = n => n === 'manager_update_branch_rooms' ? { data: 'room_in_use', error: null } : { data: 'ok', error: null };
+    assert.equal(await arm(), false); assert.equal(run(`capOf(${JSON.stringify(b0)})`), 3); assert.match(getEl('rmMsg').innerText, /still has a booking/);
+    mock.rpc = () => ({ data: 'ok', error: null }); btn.dataset.armed = '1';
+    assert.equal(await arm(), true); assert.equal(run(`capOf(${JSON.stringify(b0)})`), 2);
+    assert.equal(mock.calls.filter(x => x.rpc === 'manager_update_branch_rooms').pop().args.p_rooms, 2);
+    assert.equal(dialogs.confirms.length, 0, 'browser confirm() used');
+    mock.rpc = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.manager_update_branch_rooms' } });
+    assert.equal(await run('rmAdd')(makeEl('b')), false); assert.match(getEl('rmMsg').innerText, /20261206000100_branch_room_names\.sql/);
+    restoreRooms();
+  }, defLine('rmRemoveLast'));
+  await check('room names survive reloads: get_catalog "rooms" + "roomNames" are applied on load (v2); tenant config is the fallback', async () => {
+    S.reset(); restoreRooms();
+    assert.equal(run(`roomName(${JSON.stringify(b0)},1)`), 'Room 1', 'fallback name');
+    if (!v2) return 'legacy: tenant config only';
+    mock.rpc = n => n === 'get_catalog' ? { data: { menus: {}, branches: [{ id: b0, rooms: k + 2, roomNames: ['Couples Suite', '', 'VIP 3'] }] }, error: null } : { data: 'ok', error: null };
+    assert.equal(await run('loadLiveCatalog')(), true);
+    assert.equal(run(`capOf(${JSON.stringify(b0)})`), k + 2); assert.equal(run(`roomName(${JSON.stringify(b0)},1)`), 'Couples Suite');
+    assert.equal(run(`roomName(${JSON.stringify(b0)},2)`), 'Room 2'); assert.equal(run(`roomName(${JSON.stringify(b0)},3)`), 'VIP 3');
+    restoreRooms(); run('MENU_LIST=CFG.menus; indexMenus()');
+  }, defLine('applyBranchRooms'));
+  await check('migration 20261206000100: branches.room_names + manager_update_branch_rooms (manager-only, room_in_use guard) + get_catalog roomNames', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261206000100_branch_room_names.sql'), 'utf8');
+    for (const s of ['add column if not exists room_names text[]', 'function public.manager_update_branch_rooms', 'private.is_manager(v_tenant)', "'room_in_use'", "'roomNames', to_jsonb(b.room_names)"]) assert.ok(sql.includes(s), s);
+  });
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1668,7 +1857,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 12; a++) {
+for (let a = 0; a <= 13; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

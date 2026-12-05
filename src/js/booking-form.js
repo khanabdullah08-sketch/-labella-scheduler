@@ -672,7 +672,7 @@ const aGroupDefaultName = k => { const g1 = (document.getElementById('aName') ||
 function aRoomOptions(sel) {
     const k = capOf(aLocId()) || 0;
     return '<option value="">Room: assign later</option>' + Array.from({ length: k }, (_, i) =>
-        '<option value="' + (i + 1) + '"' + (String(sel) === String(i + 1) ? ' selected' : '') + '>Room ' + (i + 1) + '</option>').join('');
+        '<option value="' + (i + 1) + '"' + (String(sel) === String(i + 1) ? ' selected' : '') + '>' + esc(roomName(aLocId(), i + 1)) + '</option>').join('');
 }
 /** Build / rebuild the per-guest blocks (keeps anything already typed). */
 function aGroupRender() {

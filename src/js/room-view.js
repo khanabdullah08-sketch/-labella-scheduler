@@ -353,7 +353,7 @@ function dvGrid() {
         const roomHeaders = Array.from({length:k},(_,i) => {
             const busy = live.some(x => x.room_no === i + 1 && inSession(x));
             return `<div style="flex:1;min-width:140px;padding:4px 6px;font-weight:700;font-size:11px;` +
-                `color:#2C2A29;border-right:1px solid #E2DDD5;white-space:nowrap;">Room ${i+1}` +
+                `color:#2C2A29;border-right:1px solid #E2DDD5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(roomName(DV.branch, i + 1))}">${esc(roomName(DV.branch, i + 1))}` +
                 (isToday ? `<div style="font-size:10px;font-weight:600;color:${busy?'#B91C1C':'#3B6E5C'};">${busy?'Busy':'Free'}</div>` : '') + '</div>';
         }).join('');
 
@@ -520,7 +520,7 @@ function dvOpenRoomPicker(id, anchorEl) {
         /* zero buffer: a session ended with ■ End (actual_end_min) releases its room immediately */
         const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed'
             && x.room_no === r && x.start_min < bEnd && (x.actual_end_min || x.end_min) > b.start_min);
-        const label = 'Room ' + r + (b.room_no === r ? ' — Current' : clash ? ' — Busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min) : ' — Free');
+        const label = roomName(b.loc_id, r) + (b.room_no === r ? ' — Current' : clash ? ' — Busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min) : ' — Free');
         const dis = (clash || b.room_no === r) ? ' opacity-40 cursor-not-allowed' : ' hover:bg-amber-200 cursor-pointer';
         return `<div class="px-3 py-1.5 text-xs font-semibold${dis}" ${(clash || b.room_no === r) ? '' : `onclick="dvAssignRoomFromGrid('${b.id}',${r},this.closest('.dv-room-picker'))"`}>${esc(label)}</div>`;
     }).join('');
@@ -610,7 +610,7 @@ function dvList() {
             + (grp && !child ? small('GROUP (' + (groupMembers(b, DV.rows).length + 1) + ') · pays for all guests', 'text-violet-800 font-semibold') : '') + '</td>'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + esc(b.phone || '') + '</td>'
             + '<td class="px-3 py-2 align-top">' + esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, '')) + small(b.duration + ' min' + (extras ? ' · ' + extras : '')) + '</td>'
-            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + (b.room_no ? 'Room ' + b.room_no : '<span class="text-amber-700">Unassigned</span>') + '</td>'
+            + '<td class="px-3 py-2 align-top whitespace-nowrap">' + (b.room_no ? esc(roomName(b.loc_id, b.room_no)) : '<span class="text-amber-700">Unassigned</span>') + '</td>'
             + '<td class="px-3 py-2 align-top">' + therCell + '</td>'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + payCell + '</td>'
             + '<td class="px-3 py-2 align-top">' + modeCell + '</td>'
@@ -827,7 +827,7 @@ async function dvEditOpen(id) {
         const r = i + 1;
         const clash = DV.rows.find(x => x.id !== b.id && x.loc_id === b.loc_id && x.status === 'confirmed' && x.room_no === r
             && x.start_min < bEnd && (x.actual_end_min || x.end_min) > b.start_min);
-        return `<option value="${r}"${b.room_no === r ? ' selected' : ''}>Room ${r}${clash ? ' — busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min) : ''}</option>`;
+        return `<option value="${r}"${b.room_no === r ? ' selected' : ''}>${esc(roomName(b.loc_id, r))}${clash ? ' — busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min) : ''}</option>`;
     }).join('');
     /* therapist 1: everyone on today's roster, busy / not-arrived ones disabled (the current one always selectable) */
     const t1Known = cands.some(c => c.id === b.therapist_id);
@@ -898,7 +898,7 @@ async function dvEditSave(id, btn) {
     if (room !== (b.room_no || null)) steps.push(async () => {
         const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
         if (error) return { err: 'Could not assign the room: ' + error.message };
-        if (data === 'busy') return { err: 'Room ' + room + ' is already in use during this session.' };
+        if (data === 'busy') return { err: roomName(b.loc_id, room) + ' is already in use during this session.' };
         return data === 'ok' ? {} : { err: 'Room not assigned: ' + data };
     });
     const ther = (slot, tid, label) => async () => {

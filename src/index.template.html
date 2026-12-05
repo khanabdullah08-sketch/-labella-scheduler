@@ -70,6 +70,24 @@
         .dv-cbtn-armed { background: #DC2626 !important; border-color: #DC2626 !important; color: #fff !important; }
         .dv-cgrp { font-size: 9.5px; font-weight: 800; background: #E0E7FF; color: #3730A3; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
         .mbr-f { display: flex; flex-direction: column; gap: 2px; } .mbr-f > span { font-size: 10.5px; font-weight: 700; color: #6B655E; }
+        .ad-tabs { display: flex; gap: 4px; border-bottom: 1px solid #E2DDD5; }
+        .ad-tab { padding: 6px 14px; font-size: 12px; font-weight: 700; color: #6B655E; border-radius: 8px 8px 0 0; border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; background: transparent; }
+        .ad-tab-on { color: #2C2A29; background: #FCFBF8; border-color: #E2DDD5; box-shadow: inset 0 2px 0 #3B6E5C; }
+        .ad-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: #FCFBF8; border: 1px solid #E2DDD5; border-radius: 12px; padding: 6px 8px; }
+        .ad-pill { padding: 2px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid #E2DDD5; background: #fff; color: #6B655E; }
+        .ad-pill-on { background: #3B6E5C; border-color: #3B6E5C; color: #fff; }
+        .ad-2col { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
+        .mp-grid { display: grid; grid-template-columns: 1fr; gap: 8px; align-items: start; }
+        @media (min-width: 1200px) { .ad-2col, .mp-grid { grid-template-columns: 1fr 1fr; } }
+        .mp-card { background: #fff; border: 1px solid #E2DDD5; border-radius: 10px; padding: 6px 10px; }
+        .mp-durs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+        .mp-dur { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid #E2DDD5; border-radius: 8px; background: #F5F3EE; font-size: 11px; }
+        .mp-dur input[type=number] { width: 72px; padding: 2px 4px; border: 1px solid #E2DDD5; border-radius: 6px; font-size: 11px; }
+        .mp-dur-off { opacity: .55; } .mp-dur-dirty { background: #FEF3C7; border-color: #F59E0B; }
+        .mp-mini { padding: 2px 8px; border-radius: 8px; font-size: 11px; font-weight: 700; background: #E7EFEA; color: #2F5A4B; }
+        .ad-th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+        .dv-mbr { background: #FCFBF8; border: 1px solid #C7D2FE; border-radius: 12px; padding: 10px; }
+        .dv-mbr-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
         .mbr-badge { display: inline-block; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 0 4px; } .mbr-ok { background: #DCFCE7; color: #166534; } .mbr-bad { background: #FEE2E2; color: #991B1B; } .mbr-warn { background: #FEF3C7; color: #92400E; }
         .a-guest { border: 1px solid #C7D2FE; background: #EEF2FF; border-radius: 10px; padding: 6px; }
         /* Inline Edit Session / Billing drawer under a card */
@@ -253,6 +271,7 @@
             <input id="dvDate" type="date" class="px-2 py-1.5 border border-sand-200 rounded-lg text-xs">
             <button onclick="dvLoad()" class="px-3 py-1.5 bg-brand-800 text-white rounded-lg text-xs font-bold">Refresh</button>
             <button onclick="thShowAdd()" class="px-2.5 py-1.5 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">+ Therapist</button>
+            <button id="dvMbrBtn" onclick="dvMbrOpen()" class="hidden px-2.5 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold" title="Sell or renew a membership (front desk)">+ Membership</button>
             <button onclick="dvCsv()" class="px-2.5 py-1.5 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">CSV</button>
             <button onclick="window.print()" class="px-2.5 py-1.5 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">Print</button>
             </div>
@@ -261,29 +280,58 @@
             <!-- KPIs on the far right: Bookings · Net Revenue · Discounts · rupees per payment mode -->
             <div id="dvKpi" class="ml-auto flex flex-wrap items-center justify-end gap-1.5"></div>
         </div>
-        <div id="mpView" class="hidden max-w-4xl mx-auto px-4 py-4 space-y-4">
-            <div class="flex flex-wrap items-center gap-2">
-                <strong class="text-sm text-brand-900">Menu &amp; Prices</strong>
-                <button onclick="mpLoad(true)" class="px-3 py-1.5 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">Reload</button>
-                <button id="mpSave" onclick="mpSave(this)" disabled class="ml-auto px-4 py-2 bg-emerald-700 text-white font-bold rounded-lg text-xs disabled:opacity-40">Save changes</button>
+        <div id="mpView" class="hidden px-4 py-3 space-y-3">
+            <!-- ADMIN VIEW (owner / manager, v2): sub-tabs, zero-scroll layout for a 27" screen -->
+            <div class="ad-tabs" role="tablist">
+                <button id="adTab_services" onclick="adTab('services')" class="ad-tab ad-tab-on">Services &amp; Pricing</button>
+                <button id="adTab_rooms" onclick="adTab('rooms')" class="ad-tab">Rooms &amp; Hours</button>
+                <button id="adTab_members" onclick="adTab('members')" class="ad-tab">Memberships &amp; Import</button>
+                <button id="adTab_therapists" onclick="adTab('therapists')" class="ad-tab">Therapists</button>
             </div>
-            <p class="text-[11px] text-sand-800">Prices are in whole rupees. Changes go live on the booking page straight away. Bookings already made keep the price they were booked at. Switching a duration off hides it from guests and from phone / walk-in booking. New {{labels.serviceSummary}} entries, extra durations and renamed ones are saved immediately with their own button (not with "Save changes").</p>
-            <div id="mpForm" class="hidden bg-white border border-emerald-300 rounded-xl p-4 space-y-3"></div>
-            <div id="mpBody" class="space-y-4"></div>
+            <!-- Services & Pricing: menu switcher · search · category pills · 2-column cards, durations inline -->
+            <section id="adSec_services" class="space-y-2">
+                <div class="ad-toolbar">
+                    <select id="mpMenuSel" onchange="mpFilter('menu', this.value)" class="p-1.5 border border-sand-200 rounded-lg text-xs font-semibold" title="Branch / menu"></select>
+                    <input id="mpSearch" type="search" placeholder="Search therapies…" oninput="mpFilter('q', this.value)" class="p-1.5 border border-sand-200 rounded-lg text-xs w-48">
+                    <div id="mpCatPills" class="flex flex-wrap gap-1"></div>
+                    <span class="ml-auto"></span>
+                    <button onclick="mpAddForSelected()" class="px-2.5 py-1.5 bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold">+ Add {{labels.serviceSummary}}</button>
+                    <button onclick="mpLoad(true)" class="px-3 py-1.5 bg-brand-100 text-brand-800 rounded-lg text-xs font-semibold">Reload</button>
+                    <button id="mpSave" onclick="mpSave(this)" disabled class="px-4 py-1.5 bg-emerald-700 text-white font-bold rounded-lg text-xs disabled:opacity-40">Save changes</button>
+                </div>
+                <p class="text-[11px] text-sand-800">Whole-rupee prices go live on the booking page when you press Save changes; bookings already made keep their price. Untick ✓ to switch a duration off. New {{labels.serviceSummary}} entries, extra durations and edits save straight away with their own button.</p>
+                <div id="mpForm" class="hidden bg-white border border-emerald-300 rounded-xl p-4 space-y-3"></div>
+                <div id="mpBody" class="mp-grid"></div>
+            </section>
+            <!-- Rooms & Hours: room management (add / rename / remove) + branch opening hours -->
+            <section id="adSec_rooms" class="hidden ad-2col">
+                <div id="rmCard" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <strong class="text-sm text-brand-900">Room Management</strong>
+                        <select id="rmBranch" onchange="rmRender()" class="ml-auto p-1.5 border border-sand-200 rounded-lg text-xs font-semibold"></select>
+                    </div>
+                    <p class="text-[11px] text-sand-800">Rename a room (e.g. "Couples Suite", "VIP 1") or add one. Bookings keep their room number, so a renamed room keeps its bookings. Only the last room can be removed, and only when it has no booking from today on.</p>
+                    <div id="rmBody" class="space-y-1.5 text-xs"></div>
+                    <div id="rmMsg" class="text-[11px] font-semibold"></div>
+                </div>
             <!-- Branch Operating Hours Editor -->
-            <div id="mpHoursCard" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
+                <div id="mpHoursCard" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
                 <div class="flex items-center justify-between">
                     <strong class="text-sm text-brand-900">Branch Operating Hours</strong>
                     <span class="text-[11px] text-sand-800">Changes update the booking page immediately.</span>
                 </div>
                 <div id="mpHoursBody" class="space-y-2 text-xs"></div>
             </div>
+            </section>
+            <!-- Memberships & Import -->
+            <section id="adSec_members" class="hidden">
             <!-- ADMIN → MEMBERSHIPS: New / Renewed package (branch-locked) + Excel / CSV upload of existing members -->
             <div id="mbrAdminCard" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <strong class="text-sm text-brand-900">Memberships</strong>
                     <span class="text-[11px] text-sand-800">Every package is locked to one branch and can only be redeemed there. Sales with an amount count in that branch's revenue on the purchase date; redeeming a session never counts as revenue.</span>
                 </div>
+                <div class="ad-2col">
                 <div id="mbrAddForm" class="border border-indigo-200 rounded-xl p-3 space-y-2 bg-indigo-50">
                     <div class="text-xs font-bold text-indigo-900">New / Renewed membership</div>
                     <div class="grid sm:grid-cols-3 gap-2 text-xs">
@@ -318,8 +366,45 @@
                     <button id="mbrImpBtn" onclick="mbrImportConfirm(this)" disabled class="hidden w-full py-2 bg-emerald-700 text-white font-bold rounded-lg text-xs disabled:opacity-40">Confirm &amp; Import 0 Members</button>
                 </div>
             </div>
+            </div>
+            </section>
+            <!-- Therapists: directory per branch -->
+            <section id="adSec_therapists" class="hidden">
+                <div class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <strong class="text-sm text-brand-900">Therapists</strong>
+                        <span class="text-[11px] text-sand-800">Everyone on file per branch. Daily arrival, leave and shift end are handled on the Day View roster.</span>
+                        <button onclick="adTherapistAdd()" class="ml-auto px-2.5 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold">+ Add to today's roster</button>
+                    </div>
+                    <div id="adThBody" class="ad-th-grid text-xs"></div>
+                </div>
+            </section>
         </div>
         <div id="dvView" class="px-3 md:px-4 py-3 space-y-3">
+            <!-- SELL / RENEW MEMBERSHIP drawer (front desk + managers, v2). Branch = the Day View branch. -->
+            <div id="dvMbrDrawer" class="hidden dv-mbr text-xs space-y-2 no-print">
+                <div class="flex flex-wrap items-center gap-2">
+                    <strong class="text-sm text-indigo-900">Sell / Renew Membership</strong>
+                    <span id="dmbBranchLbl" class="px-2 py-0.5 rounded-full font-bold" style="background:#E7EFEA;color:#2F5A4B;border:1px solid #C9DBD2"></span>
+                    <span class="text-[11px] text-sand-800">Amount &gt; 0 counts in this branch's revenue on the purchase date.</span>
+                    <button onclick="dvMbrClose()" class="ml-auto text-sand-800 underline">Close</button>
+                </div>
+                <div class="dv-mbr-grid">
+                    <label class="mbr-f"><span>Guest name *</span><input id="dmbHolder" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Contact</span><input id="dmbPhone" placeholder="10-digit or NA" inputmode="numeric" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>M-No</span><input id="dmbCode" placeholder="blank = next" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Type *</span><select id="dmbType" class="p-1.5 border border-sand-200 rounded-lg bg-white"><option value="new">New</option><option value="renewed">Renewed</option></select></label>
+                    <label class="mbr-f"><span>Amount ({{locale.currencySymbol}})</span><input id="dmbAmt" type="number" min="0" step="1" inputmode="numeric" placeholder="0 = no revenue" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Payment mode</span><select id="dmbPayMode" class="p-1.5 border border-sand-200 rounded-lg bg-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label>
+                    <label class="mbr-f"><span>Total sessions *</span><input id="dmbSessions" type="number" min="1" step="1" inputmode="numeric" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Remaining</span><input id="dmbRemaining" type="number" min="0" step="1" inputmode="numeric" placeholder="blank = total" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Purchase date</span><input id="dmbPurchase" type="date" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Expiry date</span><input id="dmbExpires" type="date" class="p-1.5 border border-sand-200 rounded-lg bg-white"></label>
+                    <label class="mbr-f"><span>Kind</span><select id="dmbKind" class="p-1.5 border border-sand-200 rounded-lg bg-white"><option value="membership">Membership</option><option value="gift_certificate">Gift Certificate</option></select></label>
+                    <div class="flex items-end"><button id="dmbSaveBtn" onclick="dvMbrSave(this)" class="w-full py-1.5 bg-indigo-700 text-white font-bold rounded-lg">Save membership</button></div>
+                </div>
+                <div id="dmbMsg" class="text-[11px] font-semibold"></div>
+            </div>
             <!-- THERAPIST ROSTER STRIP: green = free · pink = busy (free-at time) · grey = not arrived / off duty -->
             <div class="bg-white border border-sand-200 rounded-xl px-3 py-2">
                 <div class="flex items-center justify-between gap-2 mb-1.5">
@@ -514,7 +599,7 @@
             <div id="mbrSection" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
                 <div class="flex items-center justify-between">
                     <strong class="text-sm text-brand-900">Memberships &amp; Gift Certificates</strong>
-                    <button id="mbrNewBtn" onclick="mbrOpenAdmin()" class="hidden px-3 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">+ New / Renewed (Admin)</button>
+                    <button id="mbrNewBtn" onclick="dvMbrOpen()" class="hidden px-3 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">+ New / Renewed</button>
                 </div>
                 <div id="mbrList" class="space-y-1.5 text-xs text-sand-800">Look up a client by phone or 4-digit code to see their memberships here.</div>
             </div>

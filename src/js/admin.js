@@ -24,7 +24,9 @@ function dvApplyRole(role) {
     document.getElementById('mpBody').innerHTML = '';
     mpFormRender();
     document.getElementById('dvTabs').classList[MP.canEdit ? 'remove' : 'add']('hidden');
-    const nb = document.getElementById('mbrNewBtn'); if (nb) nb.classList[MP.canEdit ? 'remove' : 'add']('hidden');
+    /* selling / renewing a membership is a front-desk job too (save_membership_purchase allows any staff of the branch) */
+    for (const id of ['mbrNewBtn', 'dvMbrBtn']) { const el = document.getElementById(id); if (el) el.classList[V2 && role ? 'remove' : 'add']('hidden'); }
+    if (!role) dvMbrClose();
     mpShow('day');
 }
 function mpShow(which) {
@@ -44,10 +46,175 @@ function dvTab(which) {
     if (MP.view === 'prices' && which !== 'prices' && mpDirtyRows().length &&
         !confirm('You have unsaved price changes. Leave without saving?')) return;
     mpShow(which);
-    if (MP.view === 'prices') mbrInitForm();
-    if (MP.view === 'prices' && !MP.model) return mpLoad();
-    if (MP.view === 'prices') { mpHoursRender(); mbrInitForm(); }
+    if (MP.view !== 'prices') return;
+    adTab(MP.adTab || 'services');
+    mbrInitForm();
+    if (!MP.model) return mpLoad();
+    mpHoursRender();
 }
+
+/* ---- Admin sub-tabs: Services & Pricing · Rooms & Hours · Memberships & Import · Therapists ---- */
+const AD_TABS = ['services', 'rooms', 'members', 'therapists'];
+function adTab(which) {
+    if (!AD_TABS.includes(which)) which = 'services';
+    MP.adTab = which;
+    for (const t of AD_TABS) {
+        const sec = document.getElementById('adSec_' + t), btn = document.getElementById('adTab_' + t);
+        if (sec) sec.classList[t === which ? 'remove' : 'add']('hidden');
+        if (btn) { btn.classList[t === which ? 'add' : 'remove']('ad-tab-on'); btn.setAttribute('aria-selected', t === which ? 'true' : 'false'); }
+    }
+    if (which === 'rooms') { rmRender(); mpHoursRender(); }
+    if (which === 'members') mbrInitForm();
+    if (which === 'therapists') adTherapistsLoad();
+}
+
+/* ---- Services & Pricing: menu switcher, search, category pills, 2-column cards with every duration on ONE row ---- */
+function mpFilter(field, value) {
+    MP.filter = Object.assign({ menu: '', q: '', cat: 'All' }, MP.filter || {});
+    MP.filter[field] = value;
+    if (field === 'menu') MP.filter.cat = 'All';
+    mpRender();
+}
+/** Menus in branch order, labelled with their branches. */
+function mpMenusOrdered() {
+    const rank = code => { const i = LOCATIONS.findIndex(l => l.menu === code); return i < 0 ? 999 : i; };
+    return [...MP.model.menus].sort((a, b) => rank(a.code) - rank(b.code)).map(m => {
+        const br = LOCATIONS.filter(l => l.menu === m.code).map(l => l.shortName || l.name);
+        return { ...m, label: br.length ? br.join(' · ') : m.name };
+    });
+}
+function mpAddForSelected() {
+    if (!MP.model) return;
+    const menus = mpMenusOrdered(); const f = MP.filter || {};
+    const m = menus.find(x => x.code === f.menu) || menus[0];
+    if (m) mpOpenAdd(m.code);
+}
+function mpRender() {
+    if (!MP.model) return;
+    const { services, options } = MP.model;
+    const menus = mpMenusOrdered();
+    const f = MP.filter = Object.assign({ menu: '', q: '', cat: 'All' }, MP.filter || {});
+    if (!menus.some(m => m.code === f.menu)) f.menu = menus.length ? menus[0].code : '';
+    const menu = menus.find(m => m.code === f.menu);
+    /* toolbar: menu switcher + category pills (search box keeps its own value while typing) */
+    const sel = document.getElementById('mpMenuSel');
+    if (sel) { sel.innerHTML = menus.map(m => `<option value="${esc(m.code)}">${esc(m.label)} — ${esc(m.name)}</option>`).join(''); sel.value = f.menu; }
+    const inMenu = menu ? services.filter(sv => sv.menu_id === menu.id && options.some(op => op.service_id === sv.id)) : [];
+    const cats = ['All', ...new Set(inMenu.map(sv => sv.category).filter(Boolean))];
+    if (!cats.includes(f.cat)) f.cat = 'All';
+    const pills = document.getElementById('mpCatPills');
+    if (pills) pills.innerHTML = cats.map(c => `<button type="button" class="ad-pill${c === f.cat ? ' ad-pill-on' : ''}" onclick="mpFilter('cat', ${esc(JSON.stringify(c))})">${esc(c)}</button>`).join('');
+    const q = String(f.q || '').trim().toLowerCase();
+    const shown = inMenu.filter(sv => (f.cat === 'All' || sv.category === f.cat) &&
+        (!q || (sv.name + ' ' + sv.category + ' ' + (sv.description || '')).toLowerCase().includes(q)));
+    const cur = esc(CFG.locale.currencySymbol);
+    const cards = shown.map(sv => {
+        const opts = options.filter(op => op.service_id === sv.id);
+        const chips = opts.map(op => {
+            const r = MP.rows[op.id];
+            return `<span id="mpRow_${esc(op.id)}" class="mp-dur${mpDirty(r) ? ' mp-dur-dirty' : ''}${r.active ? '' : ' mp-dur-off'}">` +
+                `<b>${r.duration}m</b> ${cur}<input type="number" min="1" max="${MP_MAX_PRICE}" step="1" inputmode="numeric" value="${esc(r.raw)}" ` +
+                `oninput="mpEdit('${esc(op.id)}','price',this.value)" aria-label="${esc(sv.name)} ${r.duration} min price">` +
+                `<label title="Active (untick to switch this duration off)"><input type="checkbox" ${r.active ? 'checked' : ''} onchange="mpEdit('${esc(op.id)}','active',this.checked)"> ✓</label></span>`;
+        }).join('');
+        return `<div class="mp-card" data-sid="${esc(sv.id)}">
+            <div class="flex items-center gap-1.5 text-xs"><b class="text-brand-900 truncate">${esc(sv.name)}</b>
+                <span class="text-sand-800 whitespace-nowrap">· ${esc(sv.category)}</span>
+                ${sv.active ? '' : '<span class="px-1.5 bg-rose-100 text-rose-800 rounded text-[10px] whitespace-nowrap">switched off</span>'}</div>
+            <div class="mp-durs">${chips}
+                <button type="button" class="mp-mini" onclick="mpOpenDur('${esc(sv.id)}')">+ Duration</button>
+                <button type="button" class="mp-mini" onclick="mpOpenEdit('${esc(sv.id)}')">Edit</button></div></div>`;
+    }).join('');
+    document.getElementById('mpBody').innerHTML = cards ||
+        `<div class="p-4 text-sm text-sand-800">${menus.length ? 'No ' + esc(CFG.labels.serviceSummary.toLowerCase()) + ' matches this filter.' : 'No menu found for this site.'}</div>`;
+    mpRefreshSave();
+}
+
+/* ---- Rooms & Hours → Room Management (rpc manager_update_branch_rooms, migration 20261206000100) ---- */
+const RM_MIGRATION = '20261206000100_branch_room_names.sql';
+let RM = { branch: '', names: {} };          // names: unsaved name edits per branch { [locId]: [..] }
+function rmCur() { return RM.branch && LOCATIONS.some(l => l.id === RM.branch) ? RM.branch : (DV.branch && DV.branch !== 'all' ? DV.branch : (LOCATIONS[0] || {}).id); }
+function rmDraft(locId) {
+    if (!RM.names[locId]) RM.names[locId] = Array.from({ length: capOf(locId) }, (_, i) => String((ROOM_NAMES[locId] || [])[i] || ''));
+    return RM.names[locId];
+}
+function rmRender() {
+    const sel = document.getElementById('rmBranch'), body = document.getElementById('rmBody');
+    if (!body) return;
+    RM.branch = (sel && sel.value && LOCATIONS.some(l => l.id === sel.value)) ? sel.value : rmCur();
+    if (sel) { sel.innerHTML = LOCATIONS.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join(''); sel.value = RM.branch; }
+    const id = RM.branch, names = rmDraft(id), n = names.length;
+    const dirty = names.some((x, i) => x.trim() !== String((ROOM_NAMES[id] || [])[i] || '').trim());
+    body.innerHTML = names.map((nm, i) => `<div class="flex items-center gap-2" data-room="${i + 1}">
+            <span class="w-16 font-semibold text-sand-800 whitespace-nowrap">Room ${i + 1}</span>
+            <input id="rmName_${i + 1}" value="${esc(nm)}" maxlength="40" placeholder="Room ${i + 1}" oninput="rmEdit(${i + 1}, this.value)" class="flex-1 p-1.5 border border-sand-200 rounded-lg">
+            ${i === n - 1 && n > 1 ? `<button type="button" onclick="dvArmThen(this, 'Confirm remove?', () => rmRemoveLast(this))" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-800 font-semibold whitespace-nowrap" title="Remove this room (click twice)">Remove</button>`
+                                   : '<span class="w-16"></span>'}
+        </div>`).join('') +
+        `<div class="flex gap-2 pt-1">
+            <button type="button" onclick="rmAdd(this)" class="px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-lg font-bold">+ Add Room</button>
+            <button type="button" id="rmSaveBtn" onclick="rmSaveNames(this)" ${dirty ? '' : 'disabled'} class="ml-auto px-3 py-1.5 bg-emerald-700 text-white rounded-lg font-bold disabled:opacity-40">Save room names</button>
+        </div>`;
+}
+function rmEdit(n, value) {
+    const names = rmDraft(RM.branch || rmCur()); names[n - 1] = String(value || '').slice(0, 40);
+    const b = document.getElementById('rmSaveBtn'); if (b) b.disabled = false;
+}
+/** Persist count + names for the selected branch, then refresh everything that shows rooms. */
+async function rmPersist(count, names, btn) {
+    const id = RM.branch || rmCur();
+    const say = (t, ok) => mbrSay('rmMsg', t, ok);
+    if (!MP.canEdit) { say('Only an owner or manager can change rooms.'); return false; }
+    const clean = Array.from({ length: count }, (_, i) => String(names[i] || '').trim().slice(0, 40));
+    const label = btn ? btn.innerText : '';
+    if (btn) { btn.disabled = true; btn.innerText = 'Saving…'; }
+    const branchId = await expResolveBranchUuid(id);
+    const { data, error } = branchId ? await sb.rpc('manager_update_branch_rooms', { p_branch_id: branchId, p_rooms: count, p_room_names: clean })
+                                     : { data: null, error: { message: 'could not resolve the branch' } };
+    if (btn) { btn.disabled = false; btn.innerText = label; }
+    if (error) { say(isMissingRpc(error) ? 'Room management is not installed yet — run ' + RM_MIGRATION + ' in Supabase.' : 'Could not save: ' + error.message); return false; }
+    const why = { forbidden: 'Only an owner or manager can change rooms.', not_found: 'Branch not found.', invalid: 'Use 1–30 rooms and names of 40 characters or less.',
+                  room_in_use: 'That room still has a booking today or later — move those bookings to another room first.' }[data];
+    if (why) { say(why); return false; }
+    if (data !== 'ok') { say('Unexpected result: ' + data); return false; }
+    applyBranchRooms(id, count, clean);
+    delete RM.names[id];
+    rmRender();
+    say('Saved — ' + count + ' room' + (count === 1 ? '' : 's') + ' at ' + ((LOCATIONS.find(l => l.id === id) || {}).name || id) + '.', true);
+    if (DV.branch === id) { dvGrid(); dvList(); }                     // Room View columns + names update at once
+    if (typeof aGroupCount === 'function' && aGroupCount() > 1) aGroupRender();
+    return true;
+}
+function rmAdd(btn) {
+    const id = RM.branch || rmCur(), names = rmDraft(id).slice();
+    if (names.length >= 30) { mbrSay('rmMsg', 'A branch can have at most 30 rooms.'); return Promise.resolve(false); }
+    names.push('');
+    return rmPersist(names.length, names, btn);
+}
+function rmRemoveLast(btn) {
+    const id = RM.branch || rmCur(), names = rmDraft(id).slice();
+    if (names.length <= 1) { mbrSay('rmMsg', 'A branch needs at least one room.'); return Promise.resolve(false); }
+    names.pop();
+    return rmPersist(names.length, names, btn);
+}
+function rmSaveNames(btn) { const id = RM.branch || rmCur(); const names = rmDraft(id); return rmPersist(names.length, names, btn); }
+
+/* ---- Therapists: directory per branch (read-only; daily roster stays on the Day View) ---- */
+async function adTherapistsLoad() {
+    const box = document.getElementById('adThBody'); if (!box) return;
+    box.innerHTML = '<div class="text-sand-800">Loading…</div>';
+    const { data, error } = await sb.from('therapists').select('id,name,loc_id,active').order('name');
+    if (error) { box.innerHTML = '<div class="text-rose-700">Could not load therapists: ' + esc(error.message) + '</div>'; return; }
+    const rows = data || [];
+    box.innerHTML = LOCATIONS.map(l => {
+        const list = rows.filter(t => t.loc_id === l.id);
+        const on = list.filter(t => t.active !== false), off = list.filter(t => t.active === false);
+        return `<div class="border border-sand-200 rounded-xl p-2.5 bg-white"><div class="font-bold text-brand-900 mb-1">${esc(l.name)} <span class="font-normal text-sand-800">· ${on.length} active</span></div>` +
+            (on.map(t => `<span class="inline-block m-0.5 px-2 py-0.5 rounded-full th-cap th-cap-free" style="cursor:default">${esc(t.name)}</span>`).join('') || '<span class="text-sand-800">No therapists yet.</span>') +
+            (off.length ? `<div class="mt-1 text-[10px] text-sand-800">Inactive: ${off.map(t => esc(t.name)).join(', ')}</div>` : '') + '</div>';
+    }).join('');
+}
+function adTherapistAdd() { mpShow('day'); const el = document.getElementById('thAdd'); if (el) el.classList.remove('hidden'); }
 
 /* ---- Branch Operating Hours Editor ---- */
 /** Render one row per branch with open/close time pickers.
@@ -157,42 +324,6 @@ async function mpLoad(force, keepEdits) {
     mpRender();
     mpHoursRender();
 }
-function mpRender() {
-    if (!MP.model) return;
-    const { menus, services, options } = MP.model;
-    // order the menus the way the branches are listed, and name each group after its branches
-    const rank = code => { const i = LOCATIONS.findIndex(l => l.menu === code); return i < 0 ? 999 : i; };
-    const html = [...menus].sort((a, b) => rank(a.code) - rank(b.code)).map(menu => {
-        const branches = LOCATIONS.filter(l => l.menu === menu.code).map(l => l.name);
-        const items = services.filter(sv => sv.menu_id === menu.id).map(sv => {
-            const opts = options.filter(op => op.service_id === sv.id);
-            if (!opts.length) return '';
-            return `<div class="py-2.5 border-t border-sand-200 first:border-t-0">
-                <div class="text-xs font-bold text-brand-900">${esc(sv.name)}
-                    <span class="font-normal text-sand-800">· ${esc(sv.category)}</span>
-                    ${sv.active ? '' : '<span class="ml-1 px-1.5 py-0.5 bg-rose-100 text-rose-800 rounded text-[10px]">treatment switched off</span>'}
-                    <button onclick="mpOpenDur('${esc(sv.id)}')" class="ml-2 underline font-semibold text-brand-600">+ duration</button>
-                    <button onclick="mpOpenEdit('${esc(sv.id)}')" class="ml-1 underline font-semibold text-brand-600">edit details</button></div>
-                <div class="mt-1.5 space-y-1.5">${opts.map(op => {
-                    const r = MP.rows[op.id];
-                    return `<div id="mpRow_${esc(op.id)}" class="flex items-center gap-3 text-xs rounded-lg px-2 py-1 ${mpDirty(r) ? 'bg-amber-50' : ''}">
-                        <span class="w-16 text-sand-800">${r.duration} min</span>
-                        <label class="flex items-center gap-1">${esc(CFG.locale.currencySymbol)}
-                            <input type="number" min="1" max="${MP_MAX_PRICE}" step="1" inputmode="numeric" value="${esc(r.raw)}"
-                                   oninput="mpEdit('${esc(op.id)}','price',this.value)" class="w-24 p-1.5 border border-sand-200 rounded-lg"></label>
-                        <label class="flex items-center gap-1"><input type="checkbox" ${r.active ? 'checked' : ''}
-                                   onchange="mpEdit('${esc(op.id)}','active',this.checked)"> Active</label>
-                    </div>`;
-                }).join('')}</div></div>`;
-        }).join('');
-        return `<div class="bg-white border border-sand-200 rounded-xl p-4">
-            <div class="flex items-start justify-between gap-2"><div class="text-sm font-bold text-brand-900">${esc(branches.length ? branches.join(' · ') : menu.name)}</div>
-                <button onclick="mpOpenAdd('${esc(menu.code)}')" class="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[11px] font-bold whitespace-nowrap">+ Add ${esc(CFG.labels.serviceSummary.toLowerCase())}</button></div>
-            <div class="text-[11px] text-sand-800 mb-1">${esc(menu.name)}</div>${items}</div>`;
-    }).join('');
-    document.getElementById('mpBody').innerHTML = html || '<div class="p-4 text-sm text-sand-800">No menu found for this site.</div>';
-    mpRefreshSave();
-}
 function mpRefreshSave() {
     const n = mpDirtyRows().length;
     const b = document.getElementById('mpSave');
@@ -205,7 +336,7 @@ function mpEdit(id, field, value) {
     if (field === 'price') r.raw = String(value);
     else r.active = !!value;
     const row = document.getElementById('mpRow_' + id);
-    if (row) row.classList[mpDirty(r) ? 'add' : 'remove']('bg-amber-50');
+    if (row) { row.classList[mpDirty(r) ? 'add' : 'remove']('mp-dur-dirty'); row.classList[r.active ? 'remove' : 'add']('mp-dur-off'); }
     mpRefreshSave();
 }
 
@@ -570,25 +701,40 @@ function mbrOpenAdmin() {
 }
 const mbrSay = (id, text, ok) => { const el = document.getElementById(id); if (el) { el.innerText = text; el.className = 'text-[11px] font-semibold ' + (ok ? 'text-emerald-800' : 'text-rose-700'); } };
 
+/* Field ids of the two membership forms: Admin → Memberships (owner / manager, any branch) and the Day View
+   "+ Membership" drawer (front desk too, branch = the Day View branch). Both save through mbrSubmit. */
+const MBR_ADMIN_IDS = { type: 'mbrType', kind: 'mbrKind', code: 'mbrCode', holder: 'mbrHolder', phone: 'mbrPhone', amt: 'mbrAmt', mode: 'mbrPayMode',
+    sessions: 'mbrSessions', remaining: 'mbrRemaining', purchase: 'mbrPurchase', expires: 'mbrExpires', notes: 'mbrNotes', msg: 'mbrFormMsg' };
+const MBR_DV_IDS = { type: 'dmbType', kind: 'dmbKind', code: 'dmbCode', holder: 'dmbHolder', phone: 'dmbPhone', amt: 'dmbAmt', mode: 'dmbPayMode',
+    sessions: 'dmbSessions', remaining: 'dmbRemaining', purchase: 'dmbPurchase', expires: 'dmbExpires', notes: null, msg: 'dmbMsg' };
+
 async function mbrSave(btn) {
-    const v = id => String((document.getElementById(id) || {}).value || '').trim();
-    const say = (t, ok) => mbrSay('mbrFormMsg', t, ok);
-    const branchCode = v('mbrBranch');
+    const branchCode = String((document.getElementById('mbrBranch') || {}).value || '').trim();
+    const r = await mbrSubmit(MBR_ADMIN_IDS, branchCode, btn);
+    if (r && r.amt > 0 && DV.date === r.purchase) dvLoad();       // refresh the header revenue / payment-mode totals
+    return r;
+}
+
+/** Validate + save one New / Renewed membership (rpc save_membership_purchase). Messages go to ids.msg.
+ *  → null on failure, else { code, amt, mode, purchase, branchCode, branchId }. */
+async function mbrSubmit(ids, branchCode, btn) {
+    const v = id => id ? String((document.getElementById(id) || {}).value || '').trim() : '';
+    const say = (t, ok) => { mbrSay(ids.msg, t, ok); return null; };
     if (!branchCode || branchCode === 'all') return say('Select the branch this membership belongs to.');
-    const type     = v('mbrType') || 'new';
-    const kind     = v('mbrKind') || 'membership';
-    const code     = v('mbrCode').toUpperCase() || null;
-    const holder   = v('mbrHolder');
-    const rawPhone = v('mbrPhone');
+    const type     = v(ids.type) || 'new';
+    const kind     = v(ids.kind) || 'membership';
+    const code     = v(ids.code).toUpperCase() || null;
+    const holder   = v(ids.holder);
+    const rawPhone = v(ids.phone);
     const phone    = (!rawPhone || rawPhone.toUpperCase() === 'NA') ? 'NA' : cleanPhone(rawPhone);
-    const sessions = Math.round(Number(v('mbrSessions')) || 0);
-    const remRaw   = v('mbrRemaining');
+    const sessions = Math.round(Number(v(ids.sessions)) || 0);
+    const remRaw   = v(ids.remaining);
     const remaining= remRaw === '' ? sessions : Math.round(Number(remRaw));
-    const amt      = Math.round(Number(v('mbrAmt')) || 0);
-    const mode     = amt > 0 ? (v('mbrPayMode') || 'cash') : 'legacy';
-    const purchase = v('mbrPurchase') || ymdLocal(new Date());
-    const expires  = v('mbrExpires') || null;
-    const notes    = v('mbrNotes') || null;
+    const amt      = Math.round(Number(v(ids.amt)) || 0);
+    const mode     = amt > 0 ? (v(ids.mode) || 'cash') : 'legacy';
+    const purchase = v(ids.purchase) || ymdLocal(new Date());
+    const expires  = v(ids.expires) || null;
+    const notes    = v(ids.notes) || null;
     if (!holder) return say('Enter the guest name.');
     if (!sessions || sessions < 1) return say('Enter the total sessions (minimum 1).');
     if (!Number.isInteger(remaining) || remaining < 0 || remaining > sessions) return say('Remaining sessions must be between 0 and ' + sessions + '.');
@@ -597,15 +743,17 @@ async function mbrSave(btn) {
     if (phone !== 'NA' && !PHONE_RE.test(phone)) return say('Enter a valid 10-digit contact, leave it blank, or type NA.');
     if (expires && expires < purchase) return say('The expiry date is before the purchase date.');
 
+    const label = btn ? btn.innerText : '';
     if (btn) { btn.disabled = true; btn.innerText = 'Saving…'; }
+    const done = () => { if (btn) { btn.disabled = false; btn.innerText = label || 'Save membership'; } };
     const branchId = await expResolveBranchUuid(branchCode);
-    if (!branchId) { if (btn) { btn.disabled = false; btn.innerText = 'Save membership'; } return say('Could not resolve the branch.'); }
+    if (!branchId) { done(); return say('Could not resolve the branch.'); }
     const { data, error } = await sb.rpc('save_membership_purchase', {
         p_branch_id: branchId, p_kind: kind, p_code: code, p_holder_name: holder, p_phone: phone,
         p_total_sessions: sessions, p_remaining_sessions: remaining, p_amount_paid: amt, p_payment_mode: mode,
         p_purchase_date: purchase, p_expires_on: expires, p_purchase_type: type, p_notes: notes
     });
-    if (btn) { btn.disabled = false; btn.innerText = 'Save membership'; }
+    done();
     if (error) return say(isMissingRpc(error) ? 'The membership database update is not installed yet — run ' + MBR_MIGRATION + ' in Supabase.' : 'Could not save: ' + error.message);
     const why = {
         forbidden: 'You are not allowed to add memberships for this branch.',
@@ -620,8 +768,37 @@ async function mbrSave(btn) {
     const today = ymdLocal(new Date());
     say('Saved ' + data.code + (type === 'renewed' ? ' (renewed)' : '') +
         (amt > 0 ? ' — ' + money(amt) + ' ' + pmShort(mode) + ' counted in ' + (purchase === today ? "today's" : purchase + "'s") + ' revenue.' : ' — no revenue (amount 0).'), true);
-    ['mbrHolder', 'mbrPhone', 'mbrSessions', 'mbrRemaining', 'mbrAmt', 'mbrCode', 'mbrNotes', 'mbrExpires'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    if (amt > 0 && DV.date === purchase) dvLoad();       // refresh the header revenue / payment-mode totals
+    for (const f of ['holder', 'phone', 'sessions', 'remaining', 'amt', 'code', 'notes', 'expires']) { const el = ids[f] && document.getElementById(ids[f]); if (el) el.value = ''; }
+    return { code: data.code, amt, mode, purchase, branchCode, branchId, type };
+}
+
+/* ---- Day View "+ Membership" drawer (front desk + managers) ---- */
+function dvMbrOpen() {
+    const d = document.getElementById('dvMbrDrawer'); if (!d) return;
+    if (!V2) { dvToast('Memberships need the shared (v2) database.', 'err'); return; }
+    if (MP.view === 'prices') mpShow('day');
+    const lbl = document.getElementById('dmbBranchLbl');
+    const br = DV.branch && DV.branch !== 'all' ? LOCATIONS.find(l => l.id === DV.branch) : null;
+    if (lbl) lbl.innerText = br ? 'Branch: ' + br.name + ' (locked)' : 'Pick one branch in the top bar first';
+    const pd = document.getElementById('dmbPurchase'); if (pd && !pd.value) pd.value = ymdLocal(new Date());
+    mbrSay('dmbMsg', br ? '' : 'Select a single branch in the top bar — the membership is locked to that branch.', !!br);
+    d.classList.remove('hidden');
+    const h = document.getElementById('dmbHolder'); if (h && h.focus) h.focus();
+}
+function dvMbrClose() { const d = document.getElementById('dvMbrDrawer'); if (d) d.classList.add('hidden'); }
+async function dvMbrSave(btn) {
+    const r = await mbrSubmit(MBR_DV_IDS, DV.branch, btn);
+    if (!r) return null;
+    /* the header updates at once (Net Revenue · Memberships · Payment Modes), then the day reloads from the database */
+    if (r.amt > 0 && r.purchase === DV.date) {
+        DV.mbrSales = (DV.mbrSales || []).concat([{ amount: r.amt, payment_mode: r.mode, branch_id: r.branchId, purchase_type: r.type }]);
+        dvKpi();
+    }
+    dvMbrClose();
+    document.getElementById('dmbPurchase').value = '';
+    dvToast('Membership ' + r.code + ' saved' + (r.amt > 0 ? ' — ' + money(r.amt) + ' ' + pmShort(r.mode) + ' added to revenue.' : ' (no amount).'), 'ok');
+    if (r.amt > 0) dvLoad();
+    return r;
 }
 
 /* ---------------- Excel / CSV bulk upload ---------------- */
