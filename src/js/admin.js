@@ -33,6 +33,7 @@ function mpShow(which) {
     document.getElementById('dvView').classList[prices ? 'add' : 'remove']('hidden');
     document.getElementById('dvTools').classList[prices ? 'add' : 'remove']('hidden');
     document.getElementById('dvTools').classList[prices ? 'remove' : 'add']('contents');   // `contents` keeps the buttons in the toolbar row
+    document.getElementById('dvKpi').classList[prices ? 'add' : 'remove']('hidden');      // header KPIs belong to the Day View
     const on = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-800 text-white';
     const off = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-100 text-brand-800';
     document.getElementById('dvTabDay').className = prices ? off : on;

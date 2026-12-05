@@ -45,7 +45,8 @@ const AREAS = {
   3: 'Room View flexbox / true-minute positioning / unassigned-left', 4: '2nd therapist name resolution',
   5: 'Excel-style booking table + inline name edit', 6: 'Revenue gate (pending excluded) + partial upgrade balance',
   7: 'Split payments + LaBella 5% GST on non-cash only', 8: 'Roster rollover / hide toggle / editable arrival',
-  9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer'
+  9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer',
+  11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -679,7 +680,8 @@ async function area6(t, S) {
   const kpi = getEl('dvKpi').innerHTML, list = getEl('dvList').innerHTML;
   const money = n => S.run(`money(${n})`);
   await check('NET REVENUE excludes pending (₹2,000) but counts collected partial ₹2,500 → ₹3,500 total', () => {
-    const m = /Net Revenue<\/div>\s*<div[^>]*>([^<]*)<\/div>\s*<div[^>]*>([^<]*)<\/div>/.exec(kpi); assert.ok(m, 'Net Revenue card not found');
+    const m0 = /<div class="dv-kpi" title="([^"]*)"><span class="dv-kpi-l">Net Revenue<\/span>\s*<span class="dv-kpi-v">([^<]*)<\/span>/.exec(kpi); assert.ok(m0, 'Net Revenue chip not found');
+    const m = [m0[0], m0[2], m0[1]];
     assert.equal(m[1], money(3500), `Net Revenue shows ${m[1]}, expected ${money(3500)} (₹1,000 paid + ₹2,500 collected partial; pending ₹2,000 excluded)`);
     assert.ok(m[2].includes(money(3000)), `pending subtitle "${m[2]}" should include ${money(3000)} (₹2,000 + ₹1,000 balance)`);
     return `card: ${m[1]} · "${m[2]}"`;
@@ -980,10 +982,14 @@ async function area8(t, S) {
     assert.equal(run('TH.roster.length'), 2, 'roster not populated after rollover'); assert.equal(run('TH.rolloverErr'), '');
     return 'tenant_id/branch_id/seq are filled by the roster_fill trigger (staff session), so they are not sent';
   }, defLine('thLoad'));
-  await check('rolled-over therapists show "Not Arrived / Off Duty" and a BLANK <input type="time">; counter reads 2 of N', () => {
+  await check('rolled-over therapists render as GREY capsules "Name (0)" (Not Arrived / Off Duty); popover arrival input is blank; counter reads 2 of N', () => {
     const g = getEl('thGrid').innerHTML;
-    assert.equal((g.match(/Not Arrived \/ Off Duty/g) || []).length, 2, 'expected 2 "Not Arrived / Off Duty" badges');
-    assert.equal((g.match(/<input type="time" step="300" value=""/g) || []).length, 2, 'expected 2 blank time inputs');
+    assert.equal((g.match(/class="th-cap th-cap-off"/g) || []).length, 2, 'expected 2 grey capsules: ' + g.slice(0, 300));
+    assert.equal((g.match(/Not Arrived \/ Off Duty/g) || []).length, 2, 'expected 2 "Not Arrived / Off Duty" tooltips');
+    assert.ok(g.includes('>Mahi (0)</button>') && g.includes('>Anjali (0)</button>'), 'capsule labels must be "Name (0)"');
+    const dayId = run('TH.roster[0].id'); const pop = run('thPopover')(dayId, makeEl('cap'));
+    assert.ok(pop && /<input id="thPopArr" type="time" step="300" value=""/.test(pop.innerHTML), 'popover arrival input not blank');
+    run('dvCloseRoomPicker()');
     assert.match(getEl('thCount').innerText, /^2 of \d+ registered/);
   }, defLine('thRenderGrid'));
   await check('rollover also runs for a FUTURE date (>= today), but never for a past date', async () => {
@@ -1093,8 +1099,177 @@ async function area10(t, S) {
   }, defLine('mpHoursRender'));
 }
 
+/* ================================================================== AREA 11 — Ops Command Center redesign (demo branch) */
+async function area11(t, S) {
+  curArea = 11; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const b0 = S.cfg.branches[0].id; const k = run(`capOf(${JSON.stringify(b0)})`);
+  const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const money = n => run(`money(${n})`);
+  const today = ymd(new Date()); const n = nowMin();
+  const src = f => fs.readFileSync(path.join(JS_DIR, f), 'utf8');
+  const fnBody = (file, name) => { const s = src(file); const i = s.search(new RegExp('(async\\s+)?function\\s+' + name + '\\b')); const j = s.indexOf('\n}', i); return s.slice(i, j); };
+
+  await check('palette: Warm Sand & Sage (#F5F3EE canvas, #FCFBF8 panels, #E2DDD5 borders, #2C2A29 text, #3B6E5C primary/ribbon)', () => {
+    for (const c of ['#F5F3EE', '#FCFBF8', '#E2DDD5', '#2C2A29', '#3B6E5C']) assert.ok(page.includes(c), c + ' missing from index.html');
+    assert.match(page, /\.dv-ribbon \{[^}]*background: #3B6E5C/, 'ribbon not #3B6E5C');
+  });
+
+  await check('header bar: [Day View][Menu] · Branch · Date · Refresh on the left; #dvKpi (ml-auto) is the LAST item (far right)', () => {
+    const bar = (page.match(/<div class="sticky top-0 z-30 dv-bar[\s\S]*?<div id="mpView"/) || [''])[0]; assert.ok(bar, 'header bar not found');
+    const pos = ['id="dvTabDay"', '>Menu<', 'id="dvBranch"', 'id="dvDate"', '>Refresh<', 'id="dvKpi"'].map(x => bar.indexOf(x));
+    assert.ok(pos.every(p => p > -1), 'missing: ' + JSON.stringify(pos));
+    assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'wrong order: ' + JSON.stringify(pos));
+    assert.match(bar, /<div id="dvKpi" class="ml-auto[^"]*"><\/div>\s*<\/div>\s*<div id="mpView"/, '#dvKpi must be the last (right-most) element of the bar');
+  });
+
+  /* payment-mode rupee totals: full, [[PAID]] partial, [[SP]] split, PAID then balance paid, pending/cancelled ignored */
+  const rows = [
+    bk({ id: 'M1', loc_id: b0, start_min: 600, price: 1000, payment_method: 'cash' }),                                          // cash 1000
+    bk({ id: 'M2', loc_id: b0, start_min: 620, price: 2000, addon_amt: 500, discount_amt: 300, payment_method: 'upi' }),         // upi 2200
+    bk({ id: 'M3', loc_id: b0, start_min: 640, price: 3500, payment_method: 'pending', notes: 'x [[PAID:2500:card]]' }),         // card 2500 (partial)
+    bk({ id: 'M4', loc_id: b0, start_min: 660, price: 2000, payment_method: 'card', notes: 'y [[SP:card:1500:cash:500]]' }),     // card 1500 + cash 500
+    bk({ id: 'M5', loc_id: b0, start_min: 680, price: 3000, payment_method: 'upi', notes: '[[PAID:1000:cash]]' }),               // cash 1000 + upi 2000
+    bk({ id: 'M6', loc_id: b0, start_min: 700, price: 9999, payment_method: 'pending' }),                                       // nothing
+    bk({ id: 'M7', loc_id: b0, start_min: 720, price: 7777, payment_method: 'cash', status: 'cancelled' })                      // nothing
+  ];
+  await check('paymentModeTotals(): full + [[PAID:amt:mode]] partial + [[SP:m1:a1:m2:a2]] split, pending / cancelled excluded', () => {
+    const tot = JSON.parse(run(`JSON.stringify(paymentModeTotals(${JSON.stringify(rows)}))`));
+    assert.deepEqual(tot, { cash: 2500, upi: 4200, card: 4000 }, JSON.stringify(tot));
+    return JSON.stringify(tot);
+  }, defLine('paymentModeTotals'));
+  await check('KPI chips: "Payment Modes" shows rupees per mode and the per-mode sum equals Net Revenue', () => {
+    run(`DV.date=${JSON.stringify(today)};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(rows)};TH.roster=[]`); run('dvKpi()');
+    const kpi = getEl('dvKpi').innerHTML;
+    const pm = (/<span class="dv-kpi-l">Payment Modes<\/span>\s*<span class="dv-kpi-v">([^<]*)<\/span>/.exec(kpi) || [])[1];
+    const want = 'Cash ' + money(2500) + ' · UPI ' + money(4200) + ' · Card ' + money(4000);
+    assert.equal(pm, want);
+    const net = (/<span class="dv-kpi-l">Net Revenue<\/span>\s*<span class="dv-kpi-v">([^<]*)<\/span>/.exec(kpi) || [])[1];
+    assert.equal(net, money(2500 + 4200 + 4000), 'Net Revenue ' + net + ' ≠ sum of payment modes');
+    for (const l of ['Bookings', 'Net Revenue', 'Discounts', 'Payment Modes']) assert.ok(kpi.includes('>' + l + '<'), l + ' chip missing');
+    return pm;
+  }, defLine('dvKpi'));
+
+  /* ---------------- capsule roster ---------------- */
+  const roster = [
+    { id: 'd1', therapist_id: 't1', name: 'Asha',  arrival_min: n - 120, shift_end_min: null, on_leave: false, seq: 1 },   // free, arrived 2nd
+    { id: 'd2', therapist_id: 't2', name: 'Bela',  arrival_min: n - 180, shift_end_min: null, on_leave: false, seq: 2 },   // free, arrived 1st
+    { id: 'd3', therapist_id: 't3', name: 'Chhavi', arrival_min: n - 200, shift_end_min: null, on_leave: false, seq: 3 },  // busy, chained → free n+60
+    { id: 'd4', therapist_id: 't4', name: 'Dia',   arrival_min: n - 200, shift_end_min: null, on_leave: false, seq: 4 },   // busy (2nd therapist) → free n+20
+    { id: 'd5', therapist_id: 't5', name: 'Esha',  arrival_min: null, shift_end_min: null, on_leave: false, seq: 5 },      // grey: not arrived
+    { id: 'd6', therapist_id: 't6', name: 'Fiza',  arrival_min: n - 300, shift_end_min: null, on_leave: true, seq: 6 }     // grey: on leave
+  ];
+  const tb = [
+    bk({ id: 'T1', loc_id: b0, start_min: n - 30, duration: 60, therapist_id: 't3', therapist_name: 'Chhavi', room_no: 1, payment_method: 'cash' }),
+    bk({ id: 'T2', loc_id: b0, start_min: n + 30, duration: 30, therapist_id: 't3', therapist_name: 'Chhavi', room_no: 1, payment_method: 'cash' }),
+    bk({ id: 'T3', loc_id: b0, start_min: n - 40, duration: 60, therapist_id: null, therapist_id_2: 't4', room_no: Math.min(2, k), payment_method: 'pending' }),
+    bk({ id: 'T4', loc_id: b0, start_min: n - 200, duration: 60, therapist_id: 't1', therapist_name: 'Asha', room_no: Math.min(3, k), payment_method: 'upi' })
+  ];
+  const hh = m => pad2(Math.floor(m / 60) % 24) + ':' + pad2(m % 60);
+  const loadRoster = () => {
+    run(`DV.date=${JSON.stringify(today)};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(tb)};TH.date=DV.date;TH.loc=DV.branch;TH.roster=${JSON.stringify(roster)};TH.bookings=DV.rows.filter(b=>b.status==='confirmed'&&(b.therapist_id||b.therapist_id_2))`);
+    run('thRenderGrid()'); return getEl('thGrid').innerHTML;
+  };
+  await check('capsules: GREEN free by arrival ASC → PINK busy by free-at ASC ("Name (X) · HH:MM") → GREY last; colours per spec', () => {
+    const g = loadRoster();
+    const caps = [...g.matchAll(/class="th-cap th-cap-(\w+)"[^>]*>([^<]*)<\/button>/g)].map(m => m[1] + ':' + m[2]);
+    assert.deepEqual(caps, ['free:Bela (0)', 'free:Asha (1)', 'busy:Dia (1) · ' + hh(n + 20), 'busy:Chhavi (2) · ' + hh(n + 60), 'off:Fiza (0)', 'off:Esha (0)'], JSON.stringify(caps));
+    for (const [c, f, b, tx] of [['free', '#DCFCE7', '#16A34A', '#14532D'], ['busy', '#FEE2E2', '#DC2626', '#7F1D1D'], ['off', '#E5E7EB', '#9CA3AF', '#374151']])
+      assert.match(page, new RegExp(`\\.th-cap-${c}\\s*\\{ background: ${f}; border-color: ${b}; color: ${tx};`), c + ' capsule colours wrong');
+    return caps.join(' | ');
+  }, defLine('thRenderGrid'));
+  await check('capsule click → inline popover (arrival time + ■ End shift); End shift = ONE click, end_shift(p_force:true), no confirm()', async () => {
+    run('dvLoad = async function(){}'); mock.rpc = (nm) => nm === 'end_shift' ? { data: 'ok:' + n, error: null } : { data: 'ok', error: null };
+    const pop = run('thPopover')('d1', makeEl('cap'));
+    assert.ok(/position:fixed;z-index:9999/.test(pop.style.cssText), 'popover not fixed/z-9999');
+    assert.ok(pop.innerHTML.includes(`thEndShift('d1')`) && pop.innerHTML.includes(`thPopSaveArrival('d1')`), 'popover lacks arrival save / end shift');
+    dialogs.confirms.length = 0;
+    await run('thEndShift')('d1');
+    const c = mock.calls.find(x => x.rpc === 'end_shift'); assert.ok(c && c.args.p_force === true && c.args.p_day_id === 'd1', 'end_shift not forced: ' + JSON.stringify(c));
+    assert.equal(dialogs.confirms.length, 0, 'confirm() was shown'); assert.equal(dialogs.alerts.length, 0, 'alert() was shown: ' + dialogs.alerts.join(' | '));
+    assert.equal(pop.removed, true, 'popover not closed');
+  }, defLine('thEndShift'));
+  await check('popover arrival edit: therapist_days.update({arrival_min}) and the capsule turns green — no alert/confirm', async () => {
+    loadRoster(); mock.calls.length = 0; dialogs.alerts.length = 0;
+    run('thPopover')('d5', makeEl('cap')); getEl('thPopArr').value = hh(n - 15 - ((n - 15) % 5));
+    await run('thPopSaveArrival')('d5');
+    const up = mock.calls.find(c => c.table === 'therapist_days' && c.op === 'update'); assert.ok(up && up.args[0].arrival_min === n - 15 - ((n - 15) % 5), 'no arrival update: ' + JSON.stringify(up && up.args));
+    assert.ok(/th-cap-free"[^>]*>Esha \(0\)/.test(getEl('thGrid').innerHTML), 'Esha not green after setting arrival');
+    assert.equal(dialogs.alerts.length + dialogs.confirms.length, 0, 'dialog shown');
+    for (const f of ['thEndShift', 'thReopen', 'thLeave', 'thRemove', 'thUpdateArrival']) assert.ok(!/\bconfirm\(|\balert\(/.test(fnBody('roster.js', f)), f + ' still uses confirm()/alert()');
+  }, defLine('thUpdateArrival'));
+
+  /* ---------------- Room View cards ---------------- */
+  const cards = [
+    bk({ id: 'G1', loc_id: b0, start_min: n - 30, duration: 60, room_no: 1, payment_method: 'card', therapist_id: 't3', therapist_name: 'Chhavi' }),   // paid, 50% elapsed
+    bk({ id: 'G2', loc_id: b0, start_min: n - 15, duration: 60, room_no: Math.min(2, k), payment_method: 'pending' }),                               // pending → amber
+    bk({ id: 'G3', loc_id: b0, start_min: n + 120, duration: 60, room_no: 1, payment_method: 'cash' }),                                              // future paid → pink
+    bk({ id: 'G4', loc_id: b0, start_min: n - 20, duration: 90, room_no: null, payment_method: 'upi' })                                              // unassigned
+  ];
+  const cardStyle = (g, id) => (new RegExp(`<div data-bid="${id}" data-pct="(\\d+)" style="([^"]*)"`).exec(g) || []).slice(1);
+  const loadGrid = () => { run(`DV.date=${JSON.stringify(today)};DV.branch=${JSON.stringify(b0)};DV.rows=${JSON.stringify(cards)};TH.roster=${JSON.stringify(roster)};TH.bookings=DV.rows.filter(b=>b.status==='confirmed'&&(b.therapist_id||b.therapist_id_2))`); run('dvGrid()'); return getEl('dvGrid').innerHTML; };
+  await check('paid active card: sharp gradient #DCFCE7 → #FEE2E2 at pct = (now − start)/duration × 100; future = pink; pending = amber #FEF3C7 + PENDING', () => {
+    const g = loadGrid();
+    const [p1, st1] = cardStyle(g, 'G1'); assert.equal(+p1, 50, 'G1 pct ' + p1);
+    assert.ok(st1.includes('linear-gradient(to bottom,#DCFCE7 0%,#DCFCE7 50%,#FEE2E2 50%,#FEE2E2 100%)'), 'G1 gradient wrong: ' + st1);
+    const [, st2] = cardStyle(g, 'G2'); assert.ok(st2.includes('background:#FEF3C7;'), 'pending card not amber: ' + st2);
+    assert.ok(/data-bid="G2"[\s\S]*?>PENDING</.test(g), 'no PENDING badge on G2');
+    const [p3, st3] = cardStyle(g, 'G3'); assert.equal(+p3, 0); assert.ok(st3.includes('background:#FEE2E2;'), 'future card not pink: ' + st3);
+    const [p4] = cardStyle(g, 'G4'); assert.equal(+p4, Math.round(20 / 90 * 100), 'unassigned pct');
+    assert.ok(/width:76px;flex-shrink:0;position:sticky;left:0;/.test(g), 'Time column is not sticky');
+  }, defLine('dvGrid'));
+  await check('cards carry inline actions: name edit, room, 1st/2nd therapist, 💳 Billing, ■ End, ⋯ (Duration/Reschedule/No-Show/Cancel)', () => {
+    const g = loadGrid(); const c1 = (g.match(/<div data-bid="G1"[\s\S]*?(?=<div data-bid=|$)/) || [''])[0];
+    for (const x of [`dvGuestNameEdit('G1',this)`, `dvCardAction('G1','room',this)`, `dvCardAction('G1','th1',this)`, `dvCardAction('G1','th2',this)`, `dvCardAction('G1','billing',this)`, `dvCardAction('G1','end',this)`, `dvCardMenu('G1',this)`])
+      assert.ok(c1.includes(x), 'G1 card lacks ' + x);
+    const menu = run('dvCardMenu')('G1', makeEl('a'));
+    for (const kd of ['dur', 'resched', 'noshow', 'cancel']) if (kd !== 'dur' || run('FEATURES.adjustSession')) assert.ok(menu.innerHTML.includes(`dvCardAction('G1','${kd}',this)`), '⋯ menu lacks ' + kd);
+    run('dvCloseRoomPicker()');
+  }, defLine('dvCardAction'));
+  await check('■ End: NO confirm(); card turns full sage at once, room + therapist released (0 buffer) before end_therapy resolves', async () => {
+    loadGrid(); mock.calls.length = 0; dialogs.confirms.length = 0;
+    run('dvLoad = async function(){}');
+    let release; mock.rpc = (nm) => nm === 'end_therapy' ? new Promise(r => { release = () => r({ data: 'ok', error: null }); }) : { data: 'ok', error: null };
+    const p = run('dvEndTherapy')('G1');
+    const g = getEl('dvGrid').innerHTML; const [pct, st] = cardStyle(g, 'G1');
+    assert.equal(dialogs.confirms.length, 0, 'confirm() shown');
+    assert.ok(+pct === 100 && st.includes('background:#DCFCE7;'), 'card not full sage immediately: ' + pct + ' ' + st);
+    assert.ok(mock.calls.some(c => c.rpc === 'end_therapy' && c.args.p_booking_id === 'G1'), 'end_therapy rpc not called');
+    assert.ok(!/th-cap-busy"[^>]*>Chhavi/.test(getEl('thGrid').innerHTML), 'therapist still busy after End');
+    assert.ok(/th-cap-free"[^>]*>Chhavi/.test(getEl('thGrid').innerHTML), 'therapist not green after End');
+    /* the room is free again for a new walk-in starting now */
+    run(`DV.rows.push(${JSON.stringify(bk({ id: 'W1', loc_id: b0, start_min: n, duration: 30, room_no: null }))})`);
+    const pk = run('dvOpenRoomPicker')('W1', makeEl('a')); assert.ok(pk.innerHTML.includes(`dvAssignRoomFromGrid('W1',1,`), 'room 1 not released: ' + pk.innerHTML.slice(0, 300));
+    run('dvCloseRoomPicker()'); release(); await p;
+    assert.ok(!/\bconfirm\(/.test(fnBody('room-view.js', 'dvEndTherapy')), 'dvEndTherapy still calls confirm()');
+  }, defLine('dvEndTherapy'));
+
+  /* ---------------- booking ribbon + table toggle ---------------- */
+  await check('BOOKING RIBBON: docked #dvAdd keeps every field in order; ribbon toggles collapse / expand', () => {
+    const dock = (page.match(/<div id="dvAddDock"[\s\S]*?id="dvRibbon"[^>]*>[^<]*/) || [''])[0]; assert.ok(dock, '#dvAddDock not found');
+    assert.ok(dock.includes('BOOKING RIBBON'), 'ribbon label missing');
+    const ids = ['aBranchLabel', 'aSource', 'aName', 'aPhone', 'aClientCode', 'aSrv', 'aTime', 'aEnds', 'aTher', 'aTher2', 'aTherapistRequested', 'aPayMethod', 'aSplitToggle', 'aSplitAmt1', 'aSplitMode', 'aGstPreview', 'aAddon', 'aAddonAmt', 'aDiscText', 'aDiscAmt', 'aNotes', 'aAdditionalNotes', 'aMembershipCode', 'aClientCard'];
+    const pos = ids.map(i => dock.indexOf(`id="${i}"`));
+    assert.ok(pos.every(p => p > -1), 'missing: ' + ids.filter((_, i) => pos[i] < 0).join(','));
+    assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'field order changed');
+    assert.ok(dock.indexOf('dvAddBooking(this)') > pos[pos.length - 1], '+ Add Booking must be last');
+    assert.ok(/<option value="phone">Phone booking<\/option>\s*<option value="walkin">Walk-in<\/option>/.test(dock), 'Booking Type options');
+    const add = getEl('dvAdd'); add.classList.add('hidden');
+    run('dvShowAdd()'); assert.equal(add.classList.contains('hidden'), false, 'not expanded'); assert.equal(getEl('dvRibbonArrow').innerText, '◀');
+    run('dvShowAdd()'); assert.equal(add.classList.contains('hidden'), true, 'not collapsed'); assert.equal(getEl('dvRibbonArrow').innerText, '▶');
+  }, defLine('dvShowAdd'));
+  await check('Table View: #dvList collapsed by default behind "Show Table View"; dvTableShow toggles; dvJumpToBooking opens it', () => {
+    assert.match(page, /<div id="dvList" class="hidden[^"]*">/, '#dvList not hidden by default');
+    assert.match(page, /<button id="dvTableToggle" onclick="dvTableShow\(\)"[^>]*>Show Table View<\/button>/);
+    const L = getEl('dvList'), B = getEl('dvTableToggle'); L.classList.add('hidden');
+    run('dvTableShow()'); assert.equal(L.classList.contains('hidden'), false); assert.equal(B.innerText, 'Hide Table View');
+    run('dvTableShow()'); assert.equal(L.classList.contains('hidden'), true); assert.equal(B.innerText, 'Show Table View');
+    run('dvJumpToBooking')('G1'); assert.equal(L.classList.contains('hidden'), false, 'jump did not open the table');
+  }, defLine('dvTableShow'));
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1118,7 +1293,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 10; a++) {
+for (let a = 0; a <= 11; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

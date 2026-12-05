@@ -1,5 +1,25 @@
 # Wellness Platform Handoff
 
+## 0. GUARDRAILS, BRANCHES & UI REDESIGN (`demo` branch)
+
+**Machine guardrails (8 GB Intel MacBook Air):** NEVER run `npm test` / `vitest` / `jest` / PGlite suites; never touch or scan `node_modules/` or `test/`; no recursive `grep`/`find` across the workspace. Allowed checks only: `node --check src/js/<file>.js`, `TENANT=thalasso node scripts/build.mjs`, `TENANT=labella node scripts/build.mjs` (needs `SUPABASE_URL` + `SUPABASE_ANON_KEY` in the env, as on Netlify), `ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Code" scripts/verify-today.mjs` (node is not on PATH — use VS Code's bundled Node the same way for `--check`/build), and `git --no-pager …`.
+
+**Branches:** `main` = production (Netlify auto-deploys the live client sites) — **keep untouched during the UI redesign**. `demo` = staging / Netlify Deploy Preview for the single-screen "Operations Command Center". Repo: `khanabdullah08-sketch/-labella-scheduler`.
+
+**Notes-tag conventions (must stay backward compatible):** `[[PAID:<amt>:<mode>]]` partial payment, `[[SP:<m1>:<a1>:<m2>:<a2>]]` split payment, plus the add-on / discount / 2nd-therapist / source metadata handled by the existing parsers in `billing.js` / `booking-form.js` / `room-view.js`. Zero-buffer rule: `■ End` frees the room and both therapists immediately, with no confirmation popup.
+
+**Operations Command Center (built on `demo`, target: 27" display, no page scrolling for daily ops):**
+- **Palette "Warm Sand & Sage"** — scoped to `#dvModal` in `src/index.template.html` (guest booking page keeps the tenant brand): canvas `#F5F3EE`, panels `#FCFBF8` + borders `#E2DDD5`, text `#2C2A29`, primary actions / ribbon `#3B6E5C`.
+- **Top header bar** — left: `[Day View] [Menu]` (owner/manager only), Branch, Date, Refresh, + Therapist, CSV, Print, Log out, Close; far right: `#dvKpi` chips (Bookings · Net Revenue · Discounts · Payment Modes · GST (LaBella) · In session). Payment Modes = rupees per mode from `paymentModeSummary()` / `paymentModeTotals()` (utils.js): full payments → `payment_method`; `[[SP]]` → each split amount; `[[PAID]]` → paid amount to its mode (`split` mode spread over the SP modes) and, once no longer pending, the balance to `payment_method`; pending / cancelled excluded. The per-mode sum equals Net Revenue. Hidden on the Menu tab (`mpShow`).
+- **Therapist capsule strip** (`thRenderGrid` → `thCapsules`, roster.js) above the Room View, wraps to fit ~30: GREEN `#DCFCE7/#16A34A/#14532D` arrived & free "Name (X)" (by arrival ASC) → PINK `#FEE2E2/#DC2626/#7F1D1D` busy "Name (X) · HH:MM" (free-at, back-to-back sessions chained, `actual_end_min` honoured; by free-at ASC) → GREY `#E5E7EB/#9CA3AF/#374151` not arrived / on leave / shift ended (last). X = the day's non-cancelled sessions (1st or 2nd therapist). Clicking opens `thPopover` (fixed z-9999 popover, shares `dvMountFloat`/`dvCloseRoomPicker`): arrival time + Save / "Now", `■ End shift now` (one click → `end_shift(p_force:true)`), Reopen, Leave, remove (armed by a 2nd click). No `confirm()`/`alert()` in these paths — results go to `dvToast()`.
+- **Docked booking panel** (`#dvAddDock`): `#dvAdd` (440px, compact rows: banner · Booking Type · Name/Phone/ID · Therapy/Time/ends pill · Therapist/2nd/requested · Payment/Split/GST preview · Add-on + Discount · Notes + Additional notes · membership & client-history cards · + Add Booking) with the vertical `BOOKING RIBBON` tab (`#dvRibbon`, `dvShowAdd()`); collapsed → Room View full width. Open/closed state remembered in `localStorage.dvAddOpen` (default open, applied in `dvGate`). All element ids unchanged, so booking-form.js is untouched.
+- **Room View** (`dvGrid`): own scroll area `#dvGridScroll` (`max-height: calc(100vh - 200px)`; opens at the NOW line once per date/branch), sticky room header (z-5) and sticky-left Time column (z-4). Cards: paid → `dvProgressBg(pct)` sharp gradient `#DCFCE7` (elapsed, above NOW) / `#FEE2E2` (remaining) at `pct = clamp((now − start)/duration·100, 0, 100)` (`dvProgressPct`; future = pink, past/ended = sage); pending → `#FEF3C7` + PENDING badge; unassigned → dashed amber border. Inline actions: click name → `dvGuestNameEdit` (rpc `persistGuestName`), `dvCardAction(id, 'room'|'th1'|'th2'|'billing'|'end'|'dur'|'resched'|'noshow'|'cancel')`, `⋯` → `dvCardMenu`. Panel-based actions (billing / duration / reschedule / 2nd therapist) open the booking's row in the table and render their panel there.
+- **■ End** (`dvEndTherapy`): no confirm; sets `actual_end_min`/`ended_early_at` locally, re-renders grid + capsules + KPI at once (card full sage, room + therapists free), then `end_therapy` rpc → `dvLoad()`; on refusal it rolls back and shows a toast. Zero buffer everywhere on the client: room picker clash, `thStatus`/`thFreeAt`, `thCandidates` all use `actual_end_min || end_min` (and `thCandidates` now also sees bookings that only have a 2nd therapist).
+- **Table View**: `#dvList` is hidden by default behind `Show Table View` (`dvTableShow()`); `dvJumpToBooking` / card actions open it.
+- verify-today Area 11 covers all of the above → **200 PASS, 0 FAIL**.
+
+---
+
 ## 1. THE GOAL
 
 Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytics platform for:
@@ -80,7 +100,7 @@ Multi-tenant SaaS booking, room-management, therapist-roster, and owner-analytic
 | `tenants/thalasso/catalog.json` | Thalasso service menu (therapies, durations, prices) |
 | `tenants/labella/tenant.json` | LaBella config: 2 branches, `GST_PCT: 5`, `bufferMins: 0`, v2 backend |
 | `tenants/labella/catalog.json` | LaBella service menu (treatments, durations, prices) |
-| `scripts/verify-today.mjs` | Zero-dep verification (node:vm + fake DOM + mocked Supabase): builds thalasso+labella to a temp dir and checks 10 feature areas; prints PASS/FAIL with src/js file:line; exit 1 on failure |
+| `scripts/verify-today.mjs` | Zero-dep verification (node:vm + fake DOM + mocked Supabase): builds thalasso+labella to a temp dir and checks 11 feature areas (Area 11 = Ops Command Center redesign); prints PASS/FAIL with src/js file:line; exit 1 on failure |
 | `scripts/build.mjs` | Multi-tenant bundler; `JS_MODULES` array defines concat order (state, utils, booking-form, room-view, roster, billing, admin); injects config into `dist/` |
 | `supabase/migrations/` | Database schemas (legacy & v2) |
 

@@ -122,7 +122,7 @@ async function thLoad() {
 function thStatus(r) {
     const isToday = TH.date === ymdLocal(new Date());
     const n = nowMins();
-    const ended = r.shift_end_min !== null;
+    const ended = r.shift_end_min !== null && r.shift_end_min !== undefined;
     if (r.on_leave) return { label: 'On Leave', cls: 'bg-sand-100 text-sand-800', sub: '' };
     if (ended && (!isToday || n >= r.shift_end_min))
         return { label: 'On Leave', cls: 'bg-sand-100 text-sand-800', sub: 'shift ended ' + minsToText(r.shift_end_min) };
@@ -131,10 +131,42 @@ function thStatus(r) {
         return { label: 'Not Arrived / Off Duty', cls: 'bg-sand-200 text-sand-900', sub: 'enter arrival time to activate' };
     if (!isToday) return { label: 'Available', cls: 'bg-emerald-100 text-emerald-800', sub: 'scheduled' };
     if (n < r.arrival_min) return { label: 'Not Arrived', cls: 'bg-amber-100 text-amber-800', sub: 'due ' + minsToText(r.arrival_min) };
-    const live = TH.bookings.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min <= n && b.end_min > n);
-    if (live) return { label: 'Busy / In Session', cls: 'bg-rose-100 text-rose-800', sub: 'till ' + minsToText(live.end_min) };
+    const freeAt = thFreeAt(r.therapist_id, n);
+    if (freeAt !== null) return { label: 'Busy / In Session', cls: 'bg-rose-100 text-rose-800', sub: 'till ' + minsToText(freeAt), freeAt };
     return { label: 'Available', cls: 'bg-emerald-100 text-emerald-800', sub: 'on duty' };
 }
+/* Minute the therapist becomes free, or null if not in a session at minute n. Zero buffer: a session ended with
+   ■ End (actual_end_min) frees them at once; back-to-back sessions (next start <= current end) are chained. */
+function thFreeAt(tid, n) {
+    const mine = TH.bookings
+        .filter(b => b.therapist_id === tid || b.therapist_id_2 === tid)
+        .map(b => ({ s: b.start_min, e: b.actual_end_min || b.end_min }))
+        .sort((a, b) => a.s - b.s);
+    const cur = mine.find(x => x.s <= n && x.e > n);
+    if (!cur) return null;
+    let free = cur.e;
+    for (const x of mine) if (x.s <= free && x.e > free) free = x.e;
+    return free;
+}
+/* Session count shown in the capsule: every non-cancelled / non-no-show booking of the day (1st or 2nd therapist). */
+const thSessionCount = tid => DV.rows.filter(b => !['cancelled', 'noshow'].includes(b.status) &&
+    (b.therapist_id === tid || b.therapist_id_2 === tid)).length;
+
+/* Capsule model: 'free' (green), 'busy' (pink, with free-at time) or 'off' (grey: not arrived / on leave / shift ended).
+   Order: free by arrival ASC → busy by free-at ASC → grey last. */
+function thCapsules() {
+    const rank = { free: 0, busy: 1, off: 2 };
+    return TH.roster.map(r => {
+        const s = thStatus(r);
+        const state = s.label === 'Available' ? 'free' : s.label === 'Busy / In Session' ? 'busy' : 'off';
+        return { r, s, state, count: thSessionCount(r.therapist_id), freeAt: s.freeAt ?? null };
+    }).sort((a, b) => rank[a.state] - rank[b.state]
+        || (a.state === 'free' ? (a.r.arrival_min ?? 9999) - (b.r.arrival_min ?? 9999) : 0)
+        || (a.state === 'busy' ? a.freeAt - b.freeAt : 0)
+        || (a.r.arrival_min ?? 9999) - (b.r.arrival_min ?? 9999)
+        || (a.r.seq || 0) - (b.r.seq || 0));
+}
+const hhmm = m => pad2(Math.floor(m / 60) % 24) + ':' + pad2(m % 60);
 
 function thRenderGrid() {
     const box = document.getElementById('thGrid');
@@ -144,56 +176,71 @@ function thRenderGrid() {
     const warn = TH.rolloverErr ? '<div class="m-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold">' + esc(TH.rolloverErr) + '</div>' : '';
 
     if (!TH.roster.length) {
-        box.innerHTML = warn + '<div class="p-4 text-center text-sand-800">No therapists on the roster for this date. Use <strong>+ Add Therapist</strong>.</div>';
+        box.innerHTML = warn + '<div class="p-3 text-center text-sand-800">No therapists on the roster for this date. Use <strong>+ Add Therapist</strong>.</div>';
         return;
     }
-    const rows = TH.roster.map(r => {
-        const s = thStatus(r);
-        const next = TH.bookings.filter(b => b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id).length;
-        const endCell = r.shift_end_min === null
-            ? '<span class="text-sand-800">on duty</span>' +
-              '<button onclick="thEndShift(\'' + r.id + '\')" class="ml-1.5 px-2 py-0.5 rounded bg-brand-100 text-brand-800 font-semibold">End shift</button>'
-            : '<span class="font-semibold">' + minsToText(r.shift_end_min) + '</span>' +
-              '<button onclick="thReopen(\'' + r.id + '\')" class="ml-1.5 underline text-sand-800">reopen</button>';
-        /* FIX #6: editable arrival time input — blank when arrival_min is null */
-        const arrHHMM = (r.arrival_min !== null && r.arrival_min !== undefined)
-            ? pad2(Math.floor(r.arrival_min / 60)) + ':' + pad2(r.arrival_min % 60)
-            : '';
-        return '<tr class="border-t border-sand-100">' +
-            '<td class="px-2 py-2 font-bold text-brand-900 whitespace-nowrap">' + esc(r.name) +
-                '<span class="font-normal text-sand-800"> · ' + next + ' today</span></td>' +
-            '<td class="px-2 py-2 whitespace-nowrap">' +
-                '<input type="time" step="300" value="' + arrHHMM + '" ' +
-                    'onchange="thUpdateArrival(\'' + r.id + '\',this.value,this)" ' +
-                    'class="p-1.5 border border-sand-200 rounded-lg text-xs w-24" title="Edit arrival time"></td>' +
-            '<td class="px-2 py-2 whitespace-nowrap">' + endCell + '</td>' +
-            '<td class="px-2 py-2 whitespace-nowrap">' +
-                '<span class="px-2 py-0.5 rounded-full font-semibold ' + s.cls + '">' + s.label + '</span>' +
-                (s.sub ? '<span class="text-sand-800 ml-1">' + esc(s.sub) + '</span>' : '') +
-                '<button onclick="thLeave(\'' + r.id + '\',' + (r.on_leave ? 'false' : 'true') + ')" class="ml-2 underline text-sand-800">' + (r.on_leave ? 'back on duty' : 'mark on leave') + '</button>' +
-                '<button onclick="thRemove(\'' + r.id + '\',\'' + esc(r.name) + '\')" class="ml-2 underline text-sand-800">remove</button>' +
-            '</td></tr>';
+    const caps = thCapsules().map(c => {
+        const label = esc(c.r.name) + ' (' + c.count + ')' + (c.state === 'busy' ? ' · ' + hhmm(c.freeAt) : '');
+        return '<button type="button" class="th-cap th-cap-' + c.state + '" data-day="' + c.r.id + '" ' +
+            'title="' + esc(c.r.name + ' — ' + c.s.label + (c.s.sub ? ' (' + c.s.sub + ')' : '') + ' · click to edit arrival / end shift') + '" ' +
+            'onclick="thPopover(\'' + c.r.id + '\',this)">' + label + '</button>';
     }).join('');
+    box.innerHTML = warn + '<div class="th-caps">' + caps + '</div>';
+}
 
-    box.innerHTML = warn + '<table class="border-collapse w-full min-w-max">' +
-        '<thead><tr class="bg-sand-100 text-left text-sand-800">' +
-        '<th class="px-2 py-1.5">Therapist</th>' +
-        '<th class="px-2 py-1.5">Arrival Time <span class="font-normal text-[10px]">(editable)</span></th>' +
-        '<th class="px-2 py-1.5">Shift End Time</th><th class="px-2 py-1.5">Status</th>' +
-        '</tr></thead><tbody>' + rows + '</tbody></table>';
+/* Inline popover on a capsule: set / edit arrival time, end shift, reopen, leave, remove — no confirm() dialogs. */
+function thPopover(dayId, anchorEl) {
+    const r = TH.roster.find(x => x.id === dayId); if (!r) return;
+    const s = thStatus(r);
+    const arr = (r.arrival_min !== null && r.arrival_min !== undefined) ? hhmm(r.arrival_min) : '';
+    const ended = r.shift_end_min !== null && r.shift_end_min !== undefined;
+    const isToday = TH.date === ymdLocal(new Date());
+    const nm = nowMins();
+    const html = '<div class="th-pop p-2.5 space-y-2 text-xs" style="min-width:230px">' +
+        '<div class="font-bold" style="color:#2C2A29">' + esc(r.name) + ' <span class="font-normal text-sand-800">· ' + esc(s.label) + (s.sub ? ' — ' + esc(s.sub) : '') + '</span></div>' +
+        '<div class="flex items-center gap-1.5">' +
+            '<label class="text-sand-800">Arrival</label>' +
+            '<input id="thPopArr" type="time" step="300" value="' + arr + '" class="p-1.5 border border-sand-200 rounded-lg text-xs w-28" ' +
+                'onkeydown="if(event.key===\'Enter\'){event.preventDefault();thPopSaveArrival(\'' + r.id + '\')}">' +
+            '<button type="button" onclick="thPopSaveArrival(\'' + r.id + '\')" class="dv-primary px-2.5 py-1.5 rounded-lg font-bold">Save</button>' +
+            (isToday ? '<button type="button" onclick="thPopArriveNow(\'' + r.id + '\')" class="px-2 py-1.5 rounded-lg border border-sand-200 font-semibold" title="Set arrival to now">Now ' + hhmm(nm - nm % 5) + '</button>' : '') +
+        '</div>' +
+        '<div class="flex flex-wrap gap-1.5">' +
+            (ended
+                ? '<button type="button" onclick="thReopen(\'' + r.id + '\')" class="px-2.5 py-1.5 rounded-lg border border-sand-200 font-semibold">Reopen shift (ended ' + minsToText(r.shift_end_min) + ')</button>'
+                : '<button type="button" onclick="thEndShift(\'' + r.id + '\')" class="px-2.5 py-1.5 rounded-lg font-bold" style="background:#FEE2E2;color:#7F1D1D;border:1px solid #DC2626">■ End shift now</button>') +
+            '<button type="button" onclick="thLeave(\'' + r.id + '\',' + (r.on_leave ? 'false' : 'true') + ')" class="px-2.5 py-1.5 rounded-lg border border-sand-200 font-semibold">' + (r.on_leave ? 'Back on duty' : 'Mark on leave') + '</button>' +
+            '<button type="button" onclick="if(this.dataset.armed){thRemove(\'' + r.id + '\')}else{this.dataset.armed=1;this.innerText=\'click again to remove\'}" class="px-2 py-1.5 underline text-sand-800">remove</button>' +
+        '</div>' +
+        '<div id="thPopMsg" class="text-[11px] text-rose-700"></div></div>';
+    const pop = dvMountFloat(html, anchorEl, 'th-popover', 150);
+    const inp = document.getElementById('thPopArr'); if (inp && inp.focus) inp.focus();
+    return pop;
+}
+async function thPopSaveArrival(dayId) {
+    const inp = document.getElementById('thPopArr');
+    return thUpdateArrival(dayId, inp ? inp.value : '', inp);
+}
+function thPopArriveNow(dayId) {
+    const nm = nowMins(), m = nm - nm % 5;
+    return thUpdateArrival(dayId, hhmm(m), document.getElementById('thPopArr'));
 }
 
 /* FIX #6: inline arrival time update from roster grid */
 async function thUpdateArrival(dayId, timeVal, inputEl) {
+    const msgEl = document.getElementById('thPopMsg');
+    const fail = m => { if (msgEl && dvRoomPickerEl) msgEl.innerText = m; else dvToast(m, 'err'); };
     const newMin = textToMins(timeVal);
-    if (newMin === null) { alert('Enter a valid time.'); return; }
-    inputEl.disabled = true;
+    if (newMin === null) { fail('Enter a valid time.'); return; }
+    if (inputEl) inputEl.disabled = true;
     const { error } = await sb.from('therapist_days').update({ arrival_min: newMin }).eq('id', dayId);
-    inputEl.disabled = false;
-    if (error) { alert('Could not update arrival time: ' + error.message); return; }
-    /* Patch in-memory roster so thStatus() reflects new arrival immediately */
+    if (inputEl) inputEl.disabled = false;
+    if (error) { fail('Could not update arrival time: ' + error.message); return; }
+    /* Patch in-memory roster so thStatus() / the capsules reflect the new arrival immediately */
     const r = TH.roster.find(x => x.id === dayId);
     if (r) r.arrival_min = newMin;
+    dvCloseRoomPicker();
+    thRenderGrid();
     aTherRefresh();
 }
 
@@ -234,56 +281,47 @@ async function thSave(btn) {
 
 async function thLeave(dayId, val) {
     const r = TH.roster.find(x => x.id === dayId); if (!r) return;
-    if (val && TH.bookings.some(b => b.therapist_id === r.therapist_id)) {
-        if (!confirm(r.name + ' already has bookings today. Mark her on leave anyway? Those bookings stay assigned — reassign them from the list below.')) return;
-    }
+    dvCloseRoomPicker();
     const { error } = await sb.from('therapist_days').update({ on_leave: val }).eq('id', dayId);
-    if (error) { alert('Could not update: ' + error.message); return; }
+    if (error) { dvToast('Could not update: ' + error.message, 'err'); return; }
+    if (val && TH.bookings.some(b => b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id))
+        dvToast(r.name + ' is on leave but still has bookings today — reassign them from the Room View.', 'err');
     dvLoad(); aTherRefresh();
 }
 
-async function thRemove(dayId, name) {
-    if (!confirm('Remove ' + name + " from this date's roster?")) return;
+/* Removal is armed by a first click in the capsule popover (no confirm() dialog). */
+async function thRemove(dayId) {
+    dvCloseRoomPicker();
     const { error } = await sb.from('therapist_days').delete().eq('id', dayId);
-    if (error) { alert('Could not remove: ' + error.message); return; }
+    if (error) { dvToast('Could not remove: ' + error.message, 'err'); return; }
     dvLoad(); aTherRefresh();
 }
 
 async function thEndShift(dayId) {
     const r = TH.roster.find(x => x.id === dayId); if (!r) return;
-    const nowTxt = minsToText(nowMins());
-
-    if (!confirm('END SHIFT — ' + r.name + '\n\nLog her shift end at about ' + nowTxt +
-                 '?\n\nShe will not be offered for any booking after that time today.\n\nClick OK only if she has actually left.')) return;
-
-    let res = await sb.rpc('end_shift', { p_day_id: dayId, p_force: false });
-    if (res.error) { alert('Could not end shift: ' + res.error.message); return; }
-
-    if (String(res.data).startsWith('has_sessions:')) {
-        const n = String(res.data).split(':')[1];
-        if (!confirm('⚠️ ' + r.name + ' still has ' + n + ' session(s) running now or booked later today.\n\n' +
-                     'Ending her shift will NOT cancel them — they stay assigned to her and must be reassigned from the booking list.\n\n' +
-                     'End her shift anyway?')) return;
-        res = await sb.rpc('end_shift', { p_day_id: dayId, p_force: true });
-        if (res.error) { alert('Could not end shift: ' + res.error.message); return; }
-    }
-
+    dvCloseRoomPicker();
+    /* One click, no confirmation dialog: sessions still assigned stay on the booking and are flagged in the toast. */
+    const res = await sb.rpc('end_shift', { p_day_id: dayId, p_force: true });
+    if (res.error) { dvToast('Could not end shift: ' + res.error.message, 'err'); return; }
     const code = String(res.data);
-    if (code.startsWith('ok:')) alert(r.name + "'s shift ended at " + minsToText(Number(code.split(':')[1])) + '.');
-    else if (code === 'not_today')      alert('Shift end can only be logged on the actual day. Switch the date to today.');
-    else if (code === 'before_arrival') alert('The current time is before her arrival time. Remove her from the roster instead.');
-    else if (code === 'not_found')      alert('That roster entry no longer exists.');
-    else                                alert('Unexpected result: ' + code);
+    const n = nowMins();
+    const left = TH.bookings.filter(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && (b.actual_end_min || b.end_min) > n).length;
+    if (code.startsWith('ok:')) dvToast(r.name + "'s shift ended at " + minsToText(Number(code.split(':')[1])) + '.' +
+        (left ? ' ' + left + ' session(s) still assigned to ' + r.name + ' — reassign them.' : ''), left ? 'err' : 'ok');
+    else if (code === 'not_today')      dvToast('Shift end can only be logged on the actual day. Switch the date to today.', 'err');
+    else if (code === 'before_arrival') dvToast('The current time is before ' + r.name + "'s arrival time. Clear or edit the arrival instead.", 'err');
+    else if (code === 'not_found')      dvToast('That roster entry no longer exists.', 'err');
+    else                                dvToast('Unexpected result: ' + code, 'err');
 
     dvLoad(); aTherRefresh();
 }
 
 async function thReopen(dayId) {
     const r = TH.roster.find(x => x.id === dayId); if (!r) return;
-    if (!confirm('Reopen ' + r.name + "'s shift?\n\nThe logged end time of " + minsToText(r.shift_end_min) +
-                 ' will be cleared and she becomes available for bookings again.')) return;
+    dvCloseRoomPicker();
     const { error } = await sb.from('therapist_days').update({ shift_end_min: null }).eq('id', dayId);
-    if (error) { alert('Could not reopen: ' + error.message); return; }
+    if (error) { dvToast('Could not reopen: ' + error.message, 'err'); return; }
+    dvToast(r.name + "'s shift reopened — available for bookings again.");
     dvLoad(); aTherRefresh();
 }
 
@@ -296,9 +334,9 @@ async function thCandidates(locId, date, start, dur) {
           .select('therapist_id,arrival_min,shift_end_min,on_leave,seq,therapists(name)')
           .eq('loc_id', locId).eq('date', date),
         sb.from('bookings')
-          .select('therapist_id,therapist_id_2,start_min,end_min')
+          .select('therapist_id,therapist_id_2,start_min,end_min,actual_end_min')
           .eq('loc_id', locId).eq('date', date).eq('kind', 'booking')
-          .eq('status', 'confirmed').not('therapist_id', 'is', null),
+          .eq('status', 'confirmed'),
         /* Count all non-cancelled sessions today (confirmed+completed+ended) for load-balancing */
         sb.from('bookings')
           .select('therapist_id,therapist_id_2')
@@ -317,8 +355,9 @@ async function thCandidates(locId, date, start, dur) {
         else if (start < r.arrival_min) why = 'arrives ' + minsToText(r.arrival_min);
         else if (r.shift_end_min !== null && end > r.shift_end_min) why = 'shift ended ' + minsToText(r.shift_end_min);
         else {
-            const clash = bk.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min < end && b.end_min > start);
-            if (clash) why = 'busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.end_min);
+            /* zero buffer: ■ End (actual_end_min) frees the therapist immediately */
+            const clash = bk.find(b => (b.therapist_id === r.therapist_id || b.therapist_id_2 === r.therapist_id) && b.start_min < end && (b.actual_end_min || b.end_min) > start);
+            if (clash) why = 'busy ' + minsToText(clash.start_min) + '–' + minsToText(clash.actual_end_min || clash.end_min);
         }
         return { id: r.therapist_id, name: r.therapists ? r.therapists.name : '—',
                  arrival: r.arrival_min ?? 9999, seq: r.seq || 0, done: countDone(r.therapist_id), ok: !why, why: why };

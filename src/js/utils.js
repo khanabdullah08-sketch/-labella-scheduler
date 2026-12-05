@@ -91,6 +91,44 @@ function pendingBalance(b) {
     return Math.max(0, netTotal - paid.amt);
 }
 
+/** Rupees collected per payment mode across confirmed bookings (net of discounts, before GST).
+ *  - full payment            → net total to payment_method
+ *  - [[SP:m1:a1:m2:a2]]      → a1 to m1, a2 to m2
+ *  - [[PAID:amt:mode]]       → amt to mode (mode 'split' + SP tag → spread over the SP modes);
+ *                              if payment_method is no longer 'pending', the remaining balance goes to payment_method
+ *  - pending without PAID    → not counted
+ *  The grand sum equals dvKpi's Net Revenue. Returns { cash, upi, upi2, card, membership, ... } (only modes > 0). */
+function paymentModeTotals(rows) {
+    const out = {};
+    const add = (m, a) => { a = Math.round(Number(a) || 0); if (!m || m === 'pending' || a <= 0) return; out[m] = (out[m] || 0) + a; };
+    for (const b of (rows || [])) {
+        if (b.status && b.status !== 'confirmed') continue;
+        const pm    = b.payment_method || 'pending';
+        const net   = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+        const split = parseSplitFromNotes(b.notes);
+        const paid  = parsePaidFromNotes(b.notes);
+        if (paid) {
+            if (paid.mode === 'split' && split) {
+                const tot = split[0].amt + split[1].amt || 1;
+                const a1 = Math.round(paid.amt * split[0].amt / tot);
+                add(split[0].mode, a1); add(split[1].mode, paid.amt - a1);
+            } else add(paid.mode === 'split' ? 'cash' : paid.mode, paid.amt);
+            if (pm !== 'pending') add(pm, net - paid.amt);
+        } else if (pm !== 'pending') {
+            if (split) { add(split[0].mode, split[0].amt); add(split[1].mode, split[1].amt); }
+            else add(pm, net);
+        }
+    }
+    return out;
+}
+/** "Cash ₹18,000 · UPI ₹16,000 · Card ₹8,500" (fixed mode order, zero modes omitted) */
+function paymentModeSummary(rows) {
+    const t = paymentModeTotals(rows);
+    const order = ['cash', 'upi', 'upi2', 'card', 'membership'];
+    const keys = order.filter(k => t[k]).concat(Object.keys(t).filter(k => !order.includes(k)));
+    return keys.map(k => (k === 'membership' ? 'Membership' : pmShort(k)) + ' ' + money(t[k])).join(' · ');
+}
+
 
 /** therapist_id -> display name. Checks today's roster first, then the global map (all branches/dates),
  *  and never exposes a raw UUID. Returns '' for an empty id. */
