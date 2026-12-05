@@ -24,6 +24,7 @@ function dvApplyRole(role) {
     document.getElementById('mpBody').innerHTML = '';
     mpFormRender();
     document.getElementById('dvTabs').classList[MP.canEdit ? 'remove' : 'add']('hidden');
+    const nb = document.getElementById('mbrNewBtn'); if (nb) nb.classList[MP.canEdit ? 'remove' : 'add']('hidden');
     mpShow('day');
 }
 function mpShow(which) {
@@ -43,8 +44,9 @@ function dvTab(which) {
     if (MP.view === 'prices' && which !== 'prices' && mpDirtyRows().length &&
         !confirm('You have unsaved price changes. Leave without saving?')) return;
     mpShow(which);
+    if (MP.view === 'prices') mbrInitForm();
     if (MP.view === 'prices' && !MP.model) return mpLoad();
-    if (MP.view === 'prices') mpHoursRender();
+    if (MP.view === 'prices') { mpHoursRender(); mbrInitForm(); }
 }
 
 /* ---- Branch Operating Hours Editor ---- */
@@ -539,70 +541,338 @@ async function expDelete(id) {
 
 
 /* ============================================================
-   24. MEMBERSHIPS PANEL  (create_membership RPC)
+   24. ADMIN → MEMBERSHIPS
+   New / Renewed package (rpc save_membership_purchase) and a branch-locked Excel / CSV bulk upload
+   (rpc import_memberships). Both need supabase/migrations/20261205000100_membership_sales_and_import.sql.
+   A package is locked to ONE branch (memberships.branch_id): redemption look-ups only search that branch.
+   Purchases with Amount > 0 write a membership_sales row → the Day View header adds them to that branch's
+   Net Revenue and Cash / UPI / Card totals on the purchase date. Redeeming a session is never revenue.
    ============================================================ */
-function mbrToggleAdd() {
-    document.getElementById('mbrAddForm').classList.toggle('hidden');
+const MBR_MIGRATION = '20261205000100_membership_sales_and_import.sql';
+let MBR_IMP = { rows: [], file: '' };
+
+/** Fill the branch pickers and default dates (called when the Admin view opens). */
+function mbrInitForm() {
+    const opts = '<option value="">Select branch…</option>' + LOCATIONS.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+    for (const id of ['mbrBranch', 'mbrImpBranch']) {
+        const el = document.getElementById(id); if (!el) continue;
+        const keep = el.value; el.innerHTML = opts;
+        const cur = keep || (document.getElementById('dvBranch') || {}).value || '';
+        if (cur && cur !== 'all') el.value = cur;
+    }
+    const pd = document.getElementById('mbrPurchase'); if (pd && !pd.value) pd.value = ymdLocal(new Date());
 }
+/** Day View "+ New / Renewed (Admin)" → open Admin → Memberships. */
+function mbrOpenAdmin() {
+    if (!MP.canEdit) { dvToast('Only an owner or manager can add memberships (Admin → Memberships).', 'err'); return; }
+    dvTab('prices'); mbrInitForm();
+    const card = document.getElementById('mbrAdminCard'); if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+const mbrSay = (id, text, ok) => { const el = document.getElementById(id); if (el) { el.innerText = text; el.className = 'text-[11px] font-semibold ' + (ok ? 'text-emerald-800' : 'text-rose-700'); } };
 
 async function mbrSave(btn) {
-    const branchCode = document.getElementById('dvBranch').value;
-    if (branchCode === 'all') { alert('Select a specific branch before creating a membership.'); return; }
-
-    const kind     = document.getElementById('mbrKind').value;
-    const code     = document.getElementById('mbrCode').value.trim() || null;
-    const holder   = document.getElementById('mbrHolder').value.trim();
-    const rawPhone = document.getElementById('mbrPhone').value.trim();
+    const v = id => String((document.getElementById(id) || {}).value || '').trim();
+    const say = (t, ok) => mbrSay('mbrFormMsg', t, ok);
+    const branchCode = v('mbrBranch');
+    if (!branchCode || branchCode === 'all') return say('Select the branch this membership belongs to.');
+    const type     = v('mbrType') || 'new';
+    const kind     = v('mbrKind') || 'membership';
+    const code     = v('mbrCode').toUpperCase() || null;
+    const holder   = v('mbrHolder');
+    const rawPhone = v('mbrPhone');
     const phone    = (!rawPhone || rawPhone.toUpperCase() === 'NA') ? 'NA' : cleanPhone(rawPhone);
-    const cliCode  = document.getElementById('mbrClientCode').value.trim() || null;
-    const sessions = Math.round(Number(document.getElementById('mbrSessions').value) || 0);
-    const amt      = Math.round(Number(document.getElementById('mbrAmt').value) || 0);
-    const mode     = document.getElementById('mbrPayMode').value;
-    const expires  = document.getElementById('mbrExpires').value || null;
-    const notes    = document.getElementById('mbrNotes').value.trim() || null;
+    const sessions = Math.round(Number(v('mbrSessions')) || 0);
+    const remRaw   = v('mbrRemaining');
+    const remaining= remRaw === '' ? sessions : Math.round(Number(remRaw));
+    const amt      = Math.round(Number(v('mbrAmt')) || 0);
+    const mode     = amt > 0 ? (v('mbrPayMode') || 'cash') : 'legacy';
+    const purchase = v('mbrPurchase') || ymdLocal(new Date());
+    const expires  = v('mbrExpires') || null;
+    const notes    = v('mbrNotes') || null;
+    if (!holder) return say('Enter the guest name.');
+    if (!sessions || sessions < 1) return say('Enter the total sessions (minimum 1).');
+    if (!Number.isInteger(remaining) || remaining < 0 || remaining > sessions) return say('Remaining sessions must be between 0 and ' + sessions + '.');
+    if (amt < 0) return say('Amount cannot be negative.');
+    if (amt > 0 && !['cash', 'upi', 'card'].includes(mode)) return say('Choose Cash, UPI or Card for the payment.');
+    if (phone !== 'NA' && !PHONE_RE.test(phone)) return say('Enter a valid 10-digit contact, leave it blank, or type NA.');
+    if (expires && expires < purchase) return say('The expiry date is before the purchase date.');
 
-    if (!holder)              { alert('Enter the holder name.'); return; }
-    if (!sessions || sessions < 1) { alert('Enter the number of sessions (minimum 1).'); return; }
-    if (phone !== 'NA' && rawPhone && !PHONE_RE.test(phone)) {
-        alert('Enter a valid 10-digit phone, leave blank, or type NA.'); return;
-    }
-
-    btn.disabled = true; btn.innerText = 'Saving…';
+    if (btn) { btn.disabled = true; btn.innerText = 'Saving…'; }
     const branchId = await expResolveBranchUuid(branchCode);
-    if (!branchId) {
-        btn.disabled = false; btn.innerText = 'Save Package';
-        alert('Could not resolve branch ID.'); return;
-    }
-
-    const { data, error } = await sb.rpc('create_membership', {
-        p_branch_id: branchId, p_kind: kind, p_holder_name: holder,
-        p_phone: phone, p_total_sessions: sessions,
-        p_amount_paid: amt, p_payment_mode: mode,
-        p_notes: notes, p_expires_on: expires || null,
-        p_code: code, p_client_code: cliCode
+    if (!branchId) { if (btn) { btn.disabled = false; btn.innerText = 'Save membership'; } return say('Could not resolve the branch.'); }
+    const { data, error } = await sb.rpc('save_membership_purchase', {
+        p_branch_id: branchId, p_kind: kind, p_code: code, p_holder_name: holder, p_phone: phone,
+        p_total_sessions: sessions, p_remaining_sessions: remaining, p_amount_paid: amt, p_payment_mode: mode,
+        p_purchase_date: purchase, p_expires_on: expires, p_purchase_type: type, p_notes: notes
     });
-    btn.disabled = false; btn.innerText = 'Save Package';
-
-    if (error) { alert('Could not save: ' + error.message); return; }
+    if (btn) { btn.disabled = false; btn.innerText = 'Save membership'; }
+    if (error) return say(isMissingRpc(error) ? 'The membership database update is not installed yet — run ' + MBR_MIGRATION + ' in Supabase.' : 'Could not save: ' + error.message);
     const why = {
-        forbidden: 'No permission to create memberships.',
-        invalid_kind: 'Choose Membership or Gift Certificate.',
-        invalid_sessions: 'Sessions must be a positive number.',
-        invalid_amount: 'Amount cannot be negative.',
-        invalid_payment_mode: 'Invalid payment mode selected.',
-        invalid_name: 'Enter the holder name.',
-        code_exists: 'A membership with that code already exists. Use a different code.'
+        forbidden: 'You are not allowed to add memberships for this branch.',
+        invalid_kind: 'Choose Membership or Gift Certificate.', invalid_type: 'Choose New or Renewed.',
+        invalid_sessions: 'Sessions must be a positive number.', invalid_remaining: 'Remaining sessions must be between 0 and the total.',
+        invalid_amount: 'Amount cannot be negative.', invalid_payment_mode: 'Choose Cash, UPI or Card for the payment.',
+        invalid_name: 'Enter the guest name.',
+        code_exists: 'M-No ' + ((data && data.code) || code) + ' already exists at this branch. Choose "Renewed" to renew it, or use another M-No.'
     }[data && data.status];
-    if (why) { alert(why); return; }
-    if (!data || data.status !== 'ok') { alert('Unexpected result: ' + JSON.stringify(data)); return; }
+    if (why) return say(why);
+    if (!data || data.status !== 'ok') return say('Unexpected result: ' + JSON.stringify(data));
+    const today = ymdLocal(new Date());
+    say('Saved ' + data.code + (type === 'renewed' ? ' (renewed)' : '') +
+        (amt > 0 ? ' — ' + money(amt) + ' ' + pmShort(mode) + ' counted in ' + (purchase === today ? "today's" : purchase + "'s") + ' revenue.' : ' — no revenue (amount 0).'), true);
+    ['mbrHolder', 'mbrPhone', 'mbrSessions', 'mbrRemaining', 'mbrAmt', 'mbrCode', 'mbrNotes', 'mbrExpires'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    if (amt > 0 && DV.date === purchase) dvLoad();       // refresh the header revenue / payment-mode totals
+}
 
-    alert('Saved! Code: ' + data.code);
-    ['mbrHolder','mbrPhone','mbrClientCode','mbrSessions','mbrAmt','mbrCode','mbrNotes','mbrExpires'].forEach(id => {
-        const el = document.getElementById(id); if (el) el.value = '';
+/* ---------------- Excel / CSV bulk upload ---------------- */
+const MBR_TEMPLATE_HEADERS = ['Name', 'Contact', 'M-No', 'Amount', 'Sessions', 'SessionsRemaining', 'Purchase Date', 'ExpiryDate', 'New or Renewed'];
+/* normalised header (lower case, letters + digits only) → field */
+const MBR_HEADER_MAP = {
+    name: 'name', guestname: 'name', holdername: 'name', membername: 'name',
+    contact: 'contact', phone: 'contact', mobile: 'contact', contactno: 'contact',
+    mno: 'code', membershipno: 'code', code: 'code', membershipcode: 'code', mnumber: 'code',
+    amount: 'amount', amountpaid: 'amount',
+    sessions: 'sessions', totalsessions: 'sessions',
+    sessionsremaining: 'remaining', remaining: 'remaining', remainingsessions: 'remaining',
+    purchasedate: 'purchase', purchased: 'purchase', dateofpurchase: 'purchase',
+    expirydate: 'expiry', expiry: 'expiry', expireson: 'expiry', expires: 'expiry',
+    neworrenewed: 'type', newrenewed: 'type', type: 'type',
+    paymentmode: 'mode', mode: 'mode'
+};
+const MBR_REQUIRED = ['name', 'code', 'sessions'];
+
+/** Download a ready-to-fill CSV with the exact headers. */
+function mbrTemplateCsv() {
+    const today = ymdLocal(new Date());
+    const body = [MBR_TEMPLATE_HEADERS.join(','),
+        ['Asha Verma', '9876543210', 'M-1', '0', '10', '6', '2026-06-15', '2027-06-14', 'New'].join(','),
+        ['Rohan Mehta', '9811122233', 'M-2', '25000', '12', '12', today, '', 'Renewed'].join(',')].join('\n') + '\n';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([body], { type: 'text/csv;charset=utf-8;' }));
+    link.download = 'membership_import_template.csv';
+    document.body.appendChild(link); link.click(); link.remove();
+    return body;
+}
+
+/** RFC 4180 CSV → array of rows (quoted fields, "" escapes, commas / newlines inside quotes, CRLF, BOM). */
+function mbrParseCsv(text) {
+    const s = String(text || '').replace(/^﻿/, '');
+    const rows = []; let row = [], f = '', q = false;
+    for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q) {
+            if (c === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; }
+            else f += c;
+        } else if (c === '"') q = true;
+        else if (c === ',') { row.push(f); f = ''; }
+        else if (c === '\n' || c === '\r') { if (c === '\r' && s[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+        else f += c;
+    }
+    if (f !== '' || row.length) { row.push(f); rows.push(row); }
+    return rows;
+}
+
+/** Minimal zero-dependency ZIP reader (stored + deflate via the browser's DecompressionStream). → { path: {method, data} } */
+function mbrUnzip(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let e = u8.length - 22;
+    while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('This is not a valid .xlsx file.');
+    const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+    const files = {}, dec = new TextDecoder();
+    for (let i = 0; i < n && dv.getUint32(p, true) === 0x02014b50; i++) {
+        const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+        const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+        const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+        const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+        files[name] = { method, data: u8.subarray(start, start + csize) };
+        p += 46 + nlen + xlen + clen;
+    }
+    return files;
+}
+async function mbrInflate(f) {
+    if (f.method === 0) return f.data;
+    if (f.method !== 8) throw new Error('Unsupported compression in this .xlsx file.');
+    if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open .xlsx files — save the sheet as CSV and upload that.');
+    const stream = new Blob([f.data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+/** First worksheet of an .xlsx → array of rows (strings / numbers). Shared strings, inline strings and numbers. */
+async function mbrParseXlsx(buf) {
+    const files = mbrUnzip(buf), dec = new TextDecoder();
+    const txt = async n => files[n] ? dec.decode(await mbrInflate(files[n])) : '';
+    const unx = s => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+        .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(+d)).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/&amp;/g, '&');
+    const texts = x => unx([...String(x).matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(m => m[1]).join(''));
+    const shared = [...(await txt('xl/sharedStrings.xml')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => texts(m[1]));
+    let sheet = 'xl/worksheets/sheet1.xml';
+    const rid = ((await txt('xl/workbook.xml')).match(/<sheet\b[^>]*\br:id="([^"]+)"/) || [])[1];
+    if (rid) {
+        const rel = [...(await txt('xl/_rels/workbook.xml.rels')).matchAll(/<Relationship\b[^>]*>/g)].map(m => m[0]).find(r => r.includes('Id="' + rid + '"'));
+        const target = rel && (rel.match(/Target="([^"]+)"/) || [])[1];
+        if (target) sheet = target.startsWith('/') ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '');
+    }
+    const xml = await txt(sheet);
+    if (!xml) throw new Error('No worksheet found in this .xlsx file.');
+    const colIdx = ref => [...ref].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+    const rows = [];
+    for (const rm of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+        const row = [];
+        for (const cm of rm[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+            const at = cm[1], body = cm[2] || '';
+            const ref = (at.match(/\br="([A-Z]+)\d+"/) || [])[1];
+            const t = (at.match(/\bt="(\w+)"/) || [])[1];
+            const v = (body.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+            const val = t === 's' ? (shared[Number(v)] ?? '') : t === 'inlineStr' ? texts(body)
+                : (t === 'str' || t === 'b' || t === 'e') ? unx(v || '') : (v === undefined ? '' : Number(v));
+            row[ref ? colIdx(ref) : row.length] = val;
+        }
+        rows.push(Array.from(row, x => x === undefined ? '' : x));
+    }
+    return rows;
+}
+
+/** Excel serial number, YYYY-MM-DD, DD/MM/YYYY (also - or .), or "5 Dec 2026" / "5-Dec-26" → 'YYYY-MM-DD'; '' when blank; null when invalid. */
+function mbrDate(v) {
+    if (v === '' || v == null) return '';
+    const ok = (y, m, d) => { const dt = new Date(Date.UTC(y, m - 1, d)); return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? y + '-' + pad2(m) + '-' + pad2(d) : null; };
+    const y4 = y => y < 100 ? 2000 + y : y;
+    if (typeof v === 'number' || /^\d{5}(\.\d+)?$/.test(String(v).trim())) {
+        const n = Math.floor(Number(v)); if (n < 20000 || n > 80000) return null;      // ~1954 … 2119
+        const d = new Date(Date.UTC(1899, 11, 30) + n * 864e5);
+        return ok(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+    const s = String(v).trim();
+    let m;
+    if ((m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T].*)?$/))) return ok(+m[1], +m[2], +m[3]);
+    if ((m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/))) return ok(y4(+m[3]), +m[2], +m[1]);          // DD/MM/YYYY
+    const mon = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    if ((m = s.match(/^(\d{1,2})[\s\-/]+([A-Za-z]{3,})[\s\-/,]+(\d{2,4})$/)) && mon.includes(m[2].slice(0, 3).toLowerCase()))
+        return ok(y4(+m[3]), mon.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1]);
+    return null;
+}
+
+/** Table (header row + data rows) → { rows: [{line, name, contact, code, amount, sessions, remaining, purchase, expiry, type, mode, errs, warns}], missing } */
+function mbrRowsFromTable(table) {
+    const t = (table || []).filter(r => r && r.some(c => String(c).trim() !== ''));
+    if (!t.length) return { rows: [], missing: MBR_REQUIRED.slice(), cols: {} };
+    const cols = {};
+    t[0].forEach((h, i) => { const f = MBR_HEADER_MAP[String(h).toLowerCase().replace(/[^a-z0-9]/g, '')]; if (f && cols[f] === undefined) cols[f] = i; });
+    const missing = MBR_REQUIRED.filter(f => cols[f] === undefined);
+    const today = ymdLocal(new Date());
+    const seen = {};
+    const rows = t.slice(1).map((r, i) => {
+        const g = f => cols[f] === undefined ? '' : (r[cols[f]] === undefined ? '' : r[cols[f]]);
+        const str = f => String(g(f)).trim();
+        const num = f => { const x = String(g(f)).replace(/[,\s₹]/g, ''); return x === '' ? '' : Number(x); };
+        const errs = [], warns = [];
+        const name = str('name');
+        let code = str('code').toUpperCase().replace(/\s+/g, '');
+        if (/^\d+$/.test(code)) code = 'M-' + code;
+        else if (/^(M|GC)(\d+)$/.test(code)) code = code.replace(/^(M|GC)(\d+)$/, '$1-$2');
+        const amount = num('amount'), sessions = num('sessions'), remRaw = num('remaining');
+        const remaining = remRaw === '' ? sessions : remRaw;
+        const pRaw = mbrDate(g('purchase')), eRaw = mbrDate(g('expiry'));
+        const typeRaw = str('type').toLowerCase();
+        const type = !typeRaw || typeRaw.startsWith('new') ? 'new' : typeRaw.startsWith('renew') ? 'renewed' : null;
+        const rawPhone = String(g('contact')).trim();
+        const phone = !rawPhone || rawPhone.toUpperCase() === 'NA' ? 'NA' : cleanPhone(rawPhone.replace(/\.0$/, ''));
+        const modeRaw = str('mode').toLowerCase();
+        if (!name) errs.push('name missing');
+        if (!code) errs.push('M-No missing');
+        if (sessions === '' || !Number.isInteger(sessions) || sessions < 1) errs.push('Sessions must be a whole number ≥ 1');
+        if (remaining !== '' && (!Number.isInteger(remaining) || remaining < 0 || (Number.isInteger(sessions) && remaining > sessions))) errs.push('SessionsRemaining must be 0…Sessions');
+        if (amount !== '' && (!Number.isFinite(amount) || amount < 0)) errs.push('Amount must be 0 or more');
+        if (pRaw === null) errs.push('Purchase Date not understood');
+        if (eRaw === null) errs.push('ExpiryDate not understood');
+        if (type === null) errs.push('"New or Renewed" must be New or Renewed');
+        if (modeRaw && !['cash', 'upi', 'card'].includes(modeRaw)) errs.push('Payment mode must be Cash, UPI or Card');
+        if (phone !== 'NA' && !PHONE_RE.test(phone)) warns.push('contact is not a 10-digit mobile (saved as typed)');
+        if (code) { if (seen[code]) errs.push('duplicate M-No in this file (row ' + seen[code] + ')'); else seen[code] = i + 2; }
+        const purchase = pRaw || today;
+        if (eRaw && purchase && eRaw < purchase) warns.push('expiry is before the purchase date');
+        const amt = amount === '' ? 0 : Math.round(amount);
+        if (amt > 0 && purchase === today) warns.push('counts in today\'s revenue');
+        return { line: i + 2, name, contact: phone === 'NA' ? 'NA' : (PHONE_RE.test(phone) ? phone : rawPhone), code, amount: amt,
+                 sessions, remaining, purchase, expiry: eRaw || '', type: type || 'new', mode: modeRaw, errs, warns };
     });
-    document.getElementById('mbrAddForm').classList.add('hidden');
-    // Refresh the client card if one is open
-    const codeEl = document.getElementById('aClientCode');
-    if (codeEl && /^\d{4}$/.test(codeEl.value.trim())) aLookupClientByCode(codeEl.value.trim());
+    return { rows, missing, cols };
+}
+
+async function mbrImpFileChosen(input) {
+    const f = input && input.files && input.files[0];
+    MBR_IMP = { rows: [], file: '', missing: [] };
+    mbrSay('mbrImpMsg', '', true);
+    if (!f) return mbrPreviewRender();
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    try {
+        let table;
+        if (ext === 'csv') table = mbrParseCsv(await f.text());
+        else if (ext === 'xlsx') table = await mbrParseXlsx(await f.arrayBuffer());
+        else if (ext === 'xls') return mbrSay('mbrImpMsg', 'Old .xls files cannot be read in the browser. Open it in Excel and "Save As" .xlsx or CSV, then upload that.');
+        else return mbrSay('mbrImpMsg', 'Choose a .xlsx or .csv file.');
+        const parsed = mbrRowsFromTable(table);
+        MBR_IMP = { rows: parsed.rows, file: f.name, missing: parsed.missing };
+    } catch (e) { return mbrSay('mbrImpMsg', 'Could not read ' + f.name + ': ' + (e && e.message || e)); }
+    mbrPreviewRender();
+}
+
+/** Live preview with OK / error / warning badges; enables "Confirm & Import X Members". */
+function mbrPreviewRender() {
+    const box = document.getElementById('mbrImpPreview'), btn = document.getElementById('mbrImpBtn');
+    const rows = MBR_IMP.rows || [], good = rows.filter(r => !r.errs.length);
+    const branch = (document.getElementById('mbrImpBranch') || {}).value || '';
+    if (MBR_IMP.missing && MBR_IMP.missing.length && MBR_IMP.file) {
+        const lbl = { name: 'Name', code: 'M-No', sessions: 'Sessions' };
+        mbrSay('mbrImpMsg', 'Missing column(s): ' + MBR_IMP.missing.map(m => lbl[m]).join(', ') + '. Use the sample template headers.');
+    } else if (MBR_IMP.file) {
+        mbrSay('mbrImpMsg', MBR_IMP.file + ': ' + rows.length + ' row(s) · ' + good.length + ' ready · ' + (rows.length - good.length) + ' with errors (skipped)' + (branch ? '' : ' · select the branch first'), !!good.length && !!branch);
+    }
+    if (box) box.innerHTML = rows.length ? '<table class="w-full text-[11px] border-collapse"><thead><tr class="bg-sand-100 text-left">' +
+        ['Row', 'Status', 'Name', 'Contact', 'M-No', 'Amount', 'Sessions', 'Remaining', 'Purchase', 'Expiry', 'Type'].map(h => '<th class="px-2 py-1">' + h + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr class="border-t border-sand-100' + (r.errs.length ? ' bg-rose-50' : '') + '">' +
+            '<td class="px-2 py-1">' + r.line + '</td><td class="px-2 py-1">' +
+            (r.errs.length ? '<span class="mbr-badge mbr-bad">' + esc(r.errs.join('; ')) + '</span>' : '<span class="mbr-badge mbr-ok">OK</span>') +
+            (r.warns.length ? ' <span class="mbr-badge mbr-warn">' + esc(r.warns.join('; ')) + '</span>' : '') + '</td>' +
+            [r.name, r.contact, r.code, r.amount ? money(r.amount) : '0', r.sessions, r.remaining, r.purchase, r.expiry || '—', r.type === 'renewed' ? 'Renewed' : 'New']
+                .map(x => '<td class="px-2 py-1 whitespace-nowrap">' + esc(x) + '</td>').join('') + '</tr>').join('') + '</tbody></table>' : '';
+    if (btn) {
+        btn.classList[rows.length ? 'remove' : 'add']('hidden');
+        btn.disabled = !good.length || !branch;
+        btn.innerText = 'Confirm & Import ' + good.length + ' Member' + (good.length === 1 ? '' : 's');
+    }
+}
+
+async function mbrImportConfirm(btn) {
+    const branchCode = (document.getElementById('mbrImpBranch') || {}).value || '';
+    if (!branchCode || branchCode === 'all') return mbrSay('mbrImpMsg', 'Select the branch these memberships belong to.');
+    const good = (MBR_IMP.rows || []).filter(r => !r.errs.length);
+    if (!good.length) return mbrSay('mbrImpMsg', 'No valid rows to import.');
+    const mode = (document.getElementById('mbrImpMode') || {}).value || 'cash';
+    const branchId = await expResolveBranchUuid(branchCode);
+    if (!branchId) return mbrSay('mbrImpMsg', 'Could not resolve the branch.');
+    const payload = good.map(r => ({ code: r.code, holder_name: r.name, phone: r.contact, amount: r.amount,
+        total_sessions: r.sessions, remaining_sessions: r.remaining, purchase_date: r.purchase, expires_on: r.expiry || null,
+        purchase_type: r.type, payment_mode: r.amount > 0 ? (r.mode || mode) : 'legacy' }));
+    if (btn) { btn.disabled = true; btn.innerText = 'Importing…'; }
+    const tot = { inserted: 0, updated: 0, sales: 0, errors: [] };
+    for (let i = 0; i < payload.length; i += 500) {
+        const { data, error } = await sb.rpc('import_memberships', { p_branch_id: branchId, p_rows: payload.slice(i, i + 500) });
+        if (error || !data || data.status !== 'ok') {
+            const msg = error ? (isMissingRpc(error) ? 'The membership database update is not installed yet — run ' + MBR_MIGRATION + ' in Supabase.' : error.message)
+                : ({ forbidden: 'Only an owner or manager can import memberships for this branch.', no_rows: 'No rows to import.', too_many_rows: 'Too many rows in one batch.' })[data && data.status] || ('Unexpected result: ' + JSON.stringify(data));
+            if (btn) { btn.disabled = false; btn.innerText = 'Confirm & Import ' + good.length + ' Members'; }
+            return mbrSay('mbrImpMsg', (i ? 'Imported the first ' + i + ' rows, then stopped: ' : '') + msg);
+        }
+        tot.inserted += data.inserted || 0; tot.updated += data.updated || 0; tot.sales += data.sales || 0; tot.errors.push(...(data.errors || []));
+    }
+    MBR_IMP = { rows: [], file: '', missing: [] };
+    const f = document.getElementById('mbrImpFile'); if (f) f.value = '';
+    mbrPreviewRender();
+    mbrSay('mbrImpMsg', 'Imported to ' + ((LOCATIONS.find(l => l.id === branchCode) || {}).name || branchCode) + ': ' + tot.inserted + ' new, ' + tot.updated + ' updated' +
+        (tot.sales ? ', ' + tot.sales + ' sale(s) with an amount recorded as revenue on their purchase date' : '') +
+        (tot.errors.length ? '. ' + tot.errors.length + ' row(s) refused by the database: ' + tot.errors.slice(0, 5).map(e => (e.code || 'row ' + e.row) + ' (' + e.reason + ')').join(', ') : '.'), !tot.errors.length);
+    if (tot.sales) dvLoad();
+    return tot;
 }
 

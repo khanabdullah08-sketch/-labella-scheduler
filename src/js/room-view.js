@@ -52,6 +52,7 @@ function dvInitPickers() {
     document.getElementById('aTher').onchange = aTher2Refresh;
     document.getElementById('aPayMethod').onchange = () => { aGstRefresh(); aMembershipRowToggle(); };
     document.getElementById('aPhone').oninput  = aPhoneAutoCode;
+    document.getElementById('aName').oninput   = aGroupNamesRefresh;
     document.getElementById('aClientCode').oninput = aClientCodeTrigger;
     aUpdateEnds();
     aUpdateBranchLabel();
@@ -67,6 +68,7 @@ function dvInitPickers() {
         aTher2Refresh();
         aGstRefresh();
         aUpdateBranchLabel();
+        if (aGroupCount() > 1) aGroupRender();          // rooms / therapies / therapists belong to the new branch
     };
     thInit();
 
@@ -205,34 +207,38 @@ async function dvLoad() {
     /* FIX #1: thLoad() MUST run before dvGrid()/dvList() so therapist_id_2
        can be resolved to a name. Run expenses in parallel since it doesn't
        depend on TH.roster. */
+    await dvLoadMbrSales();
     await thLoad();
     dvKpi(); dvGrid(); dvList(); expLoad();
 }
 
 function dvKpi() {
     const live    = DV.rows.filter(b => b.status === 'confirmed');
-    /* FIX #3: NET REVENUE only counts bookings with a confirmed payment mode.
-       Bookings with 'pending' (or no payment) are excluded from revenue totals.
-       Feature 3: Bookings with [[PAID:amt:mode]] tags count the already-collected
-       partial amount towards revenue even though payment_method is 'pending'. */
-    const paid    = live.filter(b => b.payment_method && b.payment_method !== 'pending');
-    const pendingB= live.filter(b => !b.payment_method || b.payment_method === 'pending');
-    /* For partial-payment bookings: count the already-paid portion in revenue */
-    const partialRevenue = pendingB.reduce((s, b) => {
-        const p = parsePaidFromNotes(b.notes);
-        return s + (p ? p.amt : 0);
-    }, 0);
-    const addons   = paid.reduce((s, b) => s + (b.addon_amt    || 0), 0);
-    const discounts= paid.reduce((s, b) => s + (b.discount_amt || 0), 0);
-    const gross    = paid.reduce((s, b) => s + (b.price || 0) + (b.addon_amt || 0), 0);
-    const netRev   = gross - discounts + partialRevenue;
-    /* FIX #5: use computeGstAmt so GST is computed on non-cash portion only */
-    const gstTotal = paid.reduce((s, b) => s + computeGstAmt(b), 0);
+    /* NET REVENUE = money actually collected (sum of the Payment Modes chip), so the two always agree:
+       - bookings with a confirmed payment mode, plus the already-collected part of partial [[PAID]] bookings;
+       - MEMBERSHIP / GC REDEMPTIONS are not revenue (the package was paid when it was sold) — only an out-of-pocket
+         split portion (e.g. Membership + Cash for an add-on) counts;
+       - GROUP bookings: the PRIMARY (Guest 1) carries the whole group's amount, CHILD bookings count ₹0;
+       - MEMBERSHIP SALES (New / Renewed packages with Amount > 0, purchase_date = this day, this branch) are added. */
+    const billed  = live.filter(b => !isGroupChild(b));
+    const isPendingPm = b => !b.payment_method || b.payment_method === 'pending';
+    const paid    = billed.filter(b => !isPendingPm(b));
+    const pendingB= billed.filter(isPendingPm);
+    const bookingModes = paymentModeTotals(live);
+    const salesModes   = membershipSalesTotals(DV.mbrSales);
+    const modes        = mergeModeTotals(bookingModes, salesModes);
+    const sum = t => Object.values(t).reduce((s, v) => s + v, 0);
+    const netRev   = sum(modes), salesRev = sum(salesModes);
+    const redeemed = live.filter(b => b.payment_method === 'membership').length;
+    const addons   = paid.reduce((s, b) => s + (b.addon_amt || 0), 0) + live.filter(b => isGroupChild(b) && !isPendingPm(b)).reduce((s, b) => s + (b.addon_amt || 0), 0);
+    const discounts= live.filter(b => !isPendingPm(b)).reduce((s, b) => s + (b.discount_amt || 0), 0);
+    /* GST on the non-cash portion only (computeGstAmt), group-aware */
+    const gstTotal = paid.reduce((s, b) => s + computeGstAmt(b, DV.rows), 0);
     const grandTotal = netRev + gstTotal;
-    /* Pending amount: for partial-payment bookings show only the balance, not full price */
+    /* Pending amount: for partial-payment bookings only the balance; a group primary includes its guests */
     const pendingAmt = pendingB.reduce((s, b) => {
         const p = parsePaidFromNotes(b.notes);
-        const full = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+        const full = bkNet(b, DV.rows);
         return s + (p ? Math.max(0, full - p.amt) : full);
     }, 0);
     const isToday  = DV.date === ymdLocal(new Date());
@@ -242,20 +248,39 @@ function dvKpi() {
         return b.start_min <= n && effEnd > n;
     }).length;
     const total    = DV.branch === 'all' ? LOCATIONS.reduce((s, l) => s + capOf(l.id), 0) : capOf(DV.branch);
-    const pmBreak  = paymentModeSummary(live) || 'No payments yet';
+    const pmBreak  = modeTotalsSummary(modes) || 'No payments yet';
     /* Compact header chips (far right of the top bar): label + value, details in the tooltip */
     const kCard = (a, b, c) => `<div class="dv-kpi" title="${esc(c)}"><span class="dv-kpi-l">${a}</span> <span class="dv-kpi-v">${b}</span></div>`;
     const revSub = (pendingAmt > 0 ? (money(pendingAmt) + ' pending unpaid · ') : '') +
-                   (addons ? 'incl. ' + money(addons) + ' add-ons' : 'paid bookings only');
+                   (addons ? 'incl. ' + money(addons) + ' add-ons' : 'paid bookings only') +
+                   (salesRev ? ' · incl. ' + money(salesRev) + ' membership sales' : '') +
+                   (redeemed ? ' · ' + redeemed + ' membership redemption(s) not counted' : '');
     document.getElementById('dvKpi').innerHTML =
         kCard('Bookings', live.length, (DV.rows.length - live.length) + ' cancelled / no-show') +
         kCard('Net Revenue', money(netRev), revSub) +
+        (salesRev ? kCard('Memberships', money(salesRev), (DV.mbrSales || []).length + ' new / renewed package(s) sold on this day: ' + modeTotalsSummary(salesModes)) : '') +
         kCard('Discounts', discounts ? '-' + money(discounts) : '—', discounts ? 'applied today' : 'none today') +
-        kCard('Payment Modes', esc(pmBreak), 'rupees collected per mode (full, partial [[PAID]] and split [[SP]] payments)') +
+        kCard('Payment Modes', esc(pmBreak), 'rupees collected per mode (full, partial [[PAID]] and split [[SP]] payments + membership sales; membership redemptions excluded)') +
         (GST_PCT > 0 ? kCard('GST', money(grandTotal) + ' <span class="dv-kpi-s">+' + money(gstTotal) + ' GST</span>', 'grand total incl. ' + GST_PCT + '% GST on non-cash') : '') +
         kCard('In session', isToday ? busy + ' / ' + total : '—', isToday ? 'rooms occupied now' : 'not today');
 }
 
+/* Membership / GC purchases (New / Renewed with Amount > 0) made on DV.date — added to Net Revenue + Payment Modes.
+   v2 only (table from migration 20261205000100); missing table / legacy backend → none. */
+async function dvLoadMbrSales() {
+    DV.mbrSales = [];
+    if (!V2) return;
+    try {
+        let q = sb.from('membership_sales').select('amount,payment_mode,branch_id,purchase_type').eq('sale_date', DV.date);
+        if (DV.branch !== 'all') {
+            const bid = await expResolveBranchUuid(DV.branch);
+            if (!bid) return;
+            q = q.eq('branch_id', bid);
+        }
+        const { data, error } = await q;
+        if (!error) DV.mbrSales = data || [];
+    } catch (e) { DV.mbrSales = []; }
+}
 
 function dvGrid() {
     dvDrawerClose();                  // re-rendering replaces the columns, so any open inline drawer goes with them
@@ -296,8 +321,12 @@ function dvGrid() {
         const inSession = x => isToday && x.start_min <= n && effEnd(x) > n;
         const first = x => esc(String(x.name || '').split(' ')[0]);
         /* Feature 3: also show PENDING for bookings with a partial balance still due */
-        const isPending = x => !x.payment_method || x.payment_method === 'pending'
-            || (parsePaidFromNotes(x.notes) && Math.max(0, (x.price||0)+(x.addon_amt||0)-(x.discount_amt||0) - parsePaidFromNotes(x.notes).amt) > 0);
+        /* Group CHILD mirrors its PRIMARY (Guest 1 pays for everyone) */
+        const isPending = x => {
+            if (isGroupChild(x)) { const p = groupPrimaryOf(x, DV.rows); x = p || x; if (!p) return false; }
+            const paidTag = parsePaidFromNotes(x.notes);
+            return !x.payment_method || x.payment_method === 'pending' || (!!paidTag && Math.max(0, bkNet(x, DV.rows) - paidTag.amt) > 0);
+        };
         const stop = 'event.stopPropagation();';
 
         /* ---- Time column (sticky on the left): one 60px block per 30-min slot ---- */
@@ -342,7 +371,11 @@ function dvGrid() {
             const pct  = dvProgressPct(b, isToday ? n : (DV.date < today ? 1e9 : -1e9));
             const bg   = ended ? '#DCFCE7' : pend ? '#FEF3C7' : dvProgressBg(pct);
             const brd  = isUn ? '1px dashed #F59E0B' : pend ? '1px solid #F59E0B' : ('1px solid ' + (ended || pct >= 100 ? '#16A34A' : '#DC2626'));
-            const badge = pend ? '<span class="dv-cbadge">PENDING</span>' : '';
+            const grp = parseGroupFromNotes(b.notes);
+            const child = !!(grp && grp.role === 'CHILD');
+            const badge = (grp ? (child ? '<span class="dv-cgrp" title="Group booking: billed on Guest 1">GROUP · Paid via Guest 1</span>'
+                                        : '<span class="dv-cgrp" title="Group booking: this card carries the payment for all guests">GROUP (' + (groupMembers(b, DV.rows).length + 1) + ')</span>') : '') +
+                          (pend && !child ? '<span class="dv-cbadge">PENDING</span>' : '');
             const t1 = b.therapist_name ? esc(b.therapist_name) : '';
             const t2 = b.therapist_id_2 ? esc(therapistNameById(b.therapist_id_2)) : '';
             const ther = [t1, t2].filter(Boolean).join(' &amp; ');
@@ -537,8 +570,10 @@ function dvList() {
     const rows = DV.rows.map(b => {
         const dead     = b.status !== 'confirmed';
         const pm       = b.payment_method || 'pending';
-        const net      = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
-        const gst      = computeGstAmt(b);
+        const grp      = parseGroupFromNotes(b.notes);
+        const child    = !!(grp && grp.role === 'CHILD');
+        const net      = bkNet(b, DV.rows);                 // group PRIMARY = whole group · CHILD = ₹0
+        const gst      = computeGstAmt(b, DV.rows);
         const grand    = net + gst;
         const ended    = b.ended_early_at && b.actual_end_min;
         const split    = parseSplitFromNotes(b.notes);
@@ -546,7 +581,11 @@ function dvList() {
         const balance  = paid ? Math.max(0, net - paid.amt) : 0;
         const th2      = therapistNameById(b.therapist_id_2);
         let payCell, modeCell;
-        if (paid && balance > 0) {
+        if (child) {
+            const prim = groupPrimaryOf(b, DV.rows);
+            payCell  = '<div class="font-semibold">' + money(0) + '</div>' + small('Paid via Guest 1' + (prim ? ' (' + esc(prim.name) + ')' : ''), 'text-violet-800');
+            modeCell = '<span class="text-violet-800 font-semibold">Group</span>' + small(prim && prim.payment_method && prim.payment_method !== 'pending' ? 'settled on Guest 1' : 'billed on Guest 1');
+        } else if (paid && balance > 0) {
             payCell  = '<div class="font-semibold">Paid ' + money(paid.amt) + '</div>' + small(money(balance) + ' Pending', 'font-bold text-rose-700');
             modeCell = pmName(paid.mode) + small('partial · balance pending', 'text-amber-800');
         } else if (pm === 'pending') {
@@ -567,7 +606,8 @@ function dvList() {
             + (dead ? '<span class="inline-block text-[9px] px-1 rounded font-semibold ' + (b.status === 'noshow' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800') + '">' + esc(b.status) + '</span>' : '');
         return '<tr id="bk-' + b.id + '" class="bk-row border-b border-sand-100 cursor-pointer' + (dead ? ' opacity-60' : '') + '" onclick="dvJumpToBooking(\'' + b.id + '\')" title="Show in Room View">'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + timeCell + '</td>'
-            + '<td class="px-3 py-2 align-top font-semibold">' + esc(b.name) + (b.client_code ? small('ID ' + esc(b.client_code)) : '') + '</td>'
+            + '<td class="px-3 py-2 align-top font-semibold">' + esc(b.name) + (b.client_code ? small('ID ' + esc(b.client_code)) : '')
+            + (grp && !child ? small('GROUP (' + (groupMembers(b, DV.rows).length + 1) + ') · pays for all guests', 'text-violet-800 font-semibold') : '') + '</td>'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + esc(b.phone || '') + '</td>'
             + '<td class="px-3 py-2 align-top">' + esc(String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, '')) + small(b.duration + ' min' + (extras ? ' · ' + extras : '')) + '</td>'
             + '<td class="px-3 py-2 align-top whitespace-nowrap">' + (b.room_no ? 'Room ' + b.room_no : '<span class="text-amber-700">Unassigned</span>') + '</td>'

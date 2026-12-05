@@ -97,7 +97,7 @@ let holdToken = null, holdDeadline = null, holdTicker = null;
 
 
 /* ---- shared mutable globals (moved here from the sections that use them) ---- */
-let DV = { date: null, branch: 'all', rows: [] };
+let DV = { date: null, branch: 'all', rows: [], mbrSales: [] };   // mbrSales: membership_sales rows of DV.date (revenue)
 let MP = { canEdit: false, view: 'day', model: null, rows: {}, form: null };
 /* Click-timer state for unassigned blocks (single-click vs double-click) */
 const _dvClickTimers = {};

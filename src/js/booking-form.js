@@ -503,51 +503,45 @@ async function dvAddBooking(btn) {
     if (discAmt < 0) { alert('Discount amount cannot be negative.'); return; }
     if (discText.length > 80) { alert('Discount reason must be 80 characters or less.'); return; }
 
-    /* FIX #4: resolve split payment — appends [[SP:...]] tag to notes */
-    const net = Math.max(0, price + addonAmt - discAmt);
+    /* GROUP (Guests 2+): validate every extra guest before anything is saved */
+    const nGuests = aGroupCount();
+    const guests = [];
+    if (nGuests > 1) {
+        if (payMethod === 'membership' || (document.getElementById('aSplitToggle')?.checked && document.getElementById('aSplitMode')?.value === 'membership')) {
+            alert('A membership covers one guest only. Take the group payment as Cash / UPI / Card, or book the member separately with Guests = 1.'); return;
+        }
+        for (let k = 2; k <= nGuests; k++) {
+            const [gs, gd, gp] = aGroupVal('aG' + k + 'Srv', '').split('|');
+            const gSrv = menuFor(locId).find(x => x.id === gs);
+            const gStart = textToMins(aGroupVal('aG' + k + 'Time', ''));
+            const gDur = Number(gd);
+            if (!gSrv) { alert('Choose a therapy for Guest ' + k + '.'); return; }
+            if (gStart === null) { alert('Enter a start time for Guest ' + k + '.'); return; }
+            if (gStart < openOf(locId) || gStart + gDur > closeOf(locId)) { alert('Guest ' + k + "'s session is outside opening hours (" + minsToText(openOf(locId)) + '–' + minsToText(closeOf(locId)) + ').'); return; }
+            const thSel = document.getElementById('aG' + k + 'Ther');
+            const t1 = aGroupVal('aG' + k + 'Ther', '') || null;
+            const t2r = resolveTherapistByName(aGroupVal('aG' + k + 'Ther2', ''), (document.getElementById('aG' + k + 'Ther2List') || {})._cands || []);
+            if (t2r.err) { alert('Guest ' + k + ' Therapist 2: ' + t2r.err); return; }
+            const gName = (aGroupVal('aG' + k + 'Name', '').trim()) || (name + ' (Guest ' + k + ')');
+            guests.push({ k, srv: gSrv, duration: gDur, price: Number(gp) || 0, start: gStart, name: gName,
+                          room: Number(aGroupVal('aG' + k + 'Room', '')) || null, therId: t1,
+                          therName: ((thSel && thSel._cands || []).find(c => c.id === t1) || {}).name || '',
+                          ther2Id: t2r.empty ? null : t2r.id, ther2Name: t2r.name || '' });
+        }
+    }
+    const groupId = nGuests > 1 ? aGroupNewId() : null;
+    /* GROUP: the payment section collects the Combined Group Total; the split tag sits on Guest 1 (the PRIMARY) */
+    const net = aFormNet();
     const splitPayload = aGetSplitPayload(net, payMethod);
     if (splitPayload && splitPayload.err) { alert(splitPayload.err); return; }
     const finalPayMethod = (splitPayload && splitPayload.dominant) || payMethod;
-    const notes = baseNotes + (splitPayload ? splitPayload.noteTag : '');
+    const notes = baseNotes + (groupId ? '[[GRP:' + groupId + ':PRIMARY]]' : '') + (splitPayload ? splitPayload.noteTag : '');
 
     btn.disabled = true; btn.innerText = 'Saving…';
-    let ref = CFG.brand.refPrefix + Math.floor(100000 + Math.random() * 900000);
-    let newId = null, hardError = null, full = false;
-
-    /* Staff bookings start WITHOUT a room: pick one afterwards with the room selector. The database refuses
-       to overbook the branch. v2: the database picks the reference and takes the price from the menu. */
-    if (V2) {
-        const { data, error } = await sb.rpc('staff_create_booking', {
-            p_branch: locId, p_service: srv.id, p_duration: duration, p_date: date, p_start: start,
-            p_name: name, p_phone: phone, p_notes: notes, p_source: source,
-            p_addon_text: addonText || null, p_addon_amt: addonAmt,
-            p_payment_method: finalPayMethod,
-            p_discount_text: discText || null, p_discount_amt: discAmt,
-            p_therapist_id_2: ther2Id || null,
-            p_therapist_requested: therapistRequested,
-            p_membership_id: membershipId || null,
-            p_client_code: clientCode || null
-        });
-        if (error) hardError = error.message;
-        else if (data.status === 'ok') { newId = data.id; ref = data.ref; }
-        else if (data.status === 'full') full = true;
-        else hardError = staffBookingReason(data.status);
-    } else {
-        const who = (await sb.auth.getUser()).data.user?.email || 'staff';
-        const ins = await sb.from('bookings').insert({
-            kind: 'booking', status: 'confirmed', ref: ref,
-            loc_id: locId, loc_name: loc.name,
-            service_id: srv.id, service_name: srv.name + ' (' + duration + ' Mins)',
-            duration: duration, price: price,
-            date: date, start_min: start, end_min: start + duration,
-            name: name, phone: phone, notes: notes, source: source,
-            addon_text: addonText || null, addon_amt: addonAmt,
-            created_by: who
-        }).select('id').single();
-        if (ins.error) { if (String(ins.error.message).includes('CENTRE_FULL')) full = true; else hardError = ins.error.message; }
-        else newId = ins.data.id;
-    }
-
+    const one = await aCreateOne({ locId, loc, srv, duration, price, date, start, name, phone, notes, source, addonText, addonAmt,
+        payMethod: finalPayMethod, discText, discAmt, ther2Id, therapistRequested, membershipId, clientCode });
+    let ref = one.ref, newId = one.id;
+    const hardError = one.err, full = one.full;
     btn.disabled = false; btn.innerText = '+ Add Booking';
     if (hardError) { alert('Could not save: ' + hardError); return; }
     if (full || !newId) { alert('The ' + CFG.labels.branchWord + ' is fully booked at that time. Pick another slot.'); return; }
@@ -569,6 +563,32 @@ async function dvAddBooking(btn) {
         else if (r2.data === 'ok') msg += '\n2nd therapist: ' + th2r.name;
         else                       msg += '\n\n⚠️ Saved WITHOUT the 2nd therapist — ' + thReason(r2.data) + '.';
     }
+    if (groupId) {
+        const r1 = Number(aGroupVal('aRoom1', '')) || null;
+        if (r1) msg += aRoomMsg('Guest 1', r1, await sb.rpc('assign_room', { p_booking_id: newId, p_room: r1 }));
+        msg += '\n\nGROUP (' + nGuests + ') — Combined Group Total ' + money(net) + ', paid on Guest 1:';
+        for (const g of guests) {
+            const c = await aCreateOne({ locId, loc, srv: g.srv, duration: g.duration, price: g.price, date, start: g.start, name: g.name, phone,
+                notes: 'Group with ' + name + ' — billed on Guest 1[[GRP:' + groupId + ':CHILD]]', source, addonText: '', addonAmt: 0,
+                payMethod: finalPayMethod, discText: '', discAmt: 0, ther2Id: g.ther2Id, therapistRequested: false, membershipId: null,
+                clientCode: phone === 'NA' ? clientCode : null });       // guests are other people: no client-ID link unless phone is NA
+            if (c.err || c.full || !c.id) {
+                msg += '\n⚠️ Guest ' + g.k + ' (' + g.name + ') was NOT booked — ' + (c.err || 'the ' + CFG.labels.branchWord + ' is full at ' + minsToText(g.start)) +
+                       '. Guest 1 is saved; add this guest separately (Guests = 1) and adjust Guest 1\'s billing.';
+                continue;
+            }
+            msg += '\n· Guest ' + g.k + ': ' + g.name + ' — ' + g.srv.name + ' ' + minsToText(g.start) + ' · Ref ' + c.ref;
+            if (g.room) msg += aRoomMsg('Guest ' + g.k, g.room, await sb.rpc('assign_room', { p_booking_id: c.id, p_room: g.room }));
+            if (g.therId) {
+                const t = await sb.rpc('assign_therapist', { p_booking_id: c.id, p_therapist_id: g.therId, p_slot: 'primary', p_therapist_requested: false });
+                msg += t.error ? '\n  ⚠️ therapist not assigned: ' + t.error.message : (t.data === 'ok' ? ' · ' + g.therName : '\n  ⚠️ therapist not assigned — ' + thReason(t.data));
+            }
+            if (g.ther2Id && !V2) {
+                const t = await sb.rpc('assign_therapist', { p_booking_id: c.id, p_therapist_id: g.ther2Id, p_slot: 'secondary' });
+                msg += t.error ? '\n  ⚠️ 2nd therapist not assigned: ' + t.error.message : (t.data === 'ok' ? ' & ' + g.ther2Name : '\n  ⚠️ 2nd therapist not assigned — ' + thReason(t.data));
+            } else if (g.ther2Id) msg += ' & ' + g.ther2Name;
+        }
+    }
     alert(msg);
 
     document.getElementById('aTher2').value = ''; TH.cands2 = [];
@@ -583,6 +603,7 @@ async function dvAddBooking(btn) {
     document.getElementById('aDiscText').value = '';
     document.getElementById('aDiscAmt').value  = '';
     document.getElementById('aPayMethod').value= 'pending';
+    if (document.getElementById('aGuests')) { document.getElementById('aGuests').value = '1'; aGroupRender(); }
     aSplitReset();
     document.getElementById('aMembershipRow').classList.add('hidden');
     document.getElementById('aGstPreview').classList.add('hidden');
@@ -592,19 +613,176 @@ async function dvAddBooking(btn) {
     dvLoad();
 }
 
+/** Create ONE staff booking (v2: staff_create_booking rpc · legacy: insert). → { id, ref, full, err } */
+async function aCreateOne(o) {
+    let ref = CFG.brand.refPrefix + Math.floor(100000 + Math.random() * 900000);
+    let newId = null, hardError = null, full = false;
+
+    /* Staff bookings start WITHOUT a room: pick one afterwards with the room selector. The database refuses
+       to overbook the branch. v2: the database picks the reference and takes the price from the menu. */
+    if (V2) {
+        const { data, error } = await sb.rpc('staff_create_booking', {
+            p_branch: o.locId, p_service: o.srv.id, p_duration: o.duration, p_date: o.date, p_start: o.start,
+            p_name: o.name, p_phone: o.phone, p_notes: o.notes, p_source: o.source,
+            p_addon_text: o.addonText || null, p_addon_amt: o.addonAmt,
+            p_payment_method: o.payMethod,
+            p_discount_text: o.discText || null, p_discount_amt: o.discAmt,
+            p_therapist_id_2: o.ther2Id || null,
+            p_therapist_requested: !!o.therapistRequested,
+            p_membership_id: o.membershipId || null,
+            p_client_code: o.clientCode || null
+        });
+        if (error) hardError = error.message;
+        else if (data.status === 'ok') { newId = data.id; ref = data.ref; }
+        else if (data.status === 'full') full = true;
+        else hardError = staffBookingReason(data.status);
+    } else {
+        const who = (await sb.auth.getUser()).data.user?.email || 'staff';
+        const ins = await sb.from('bookings').insert({
+            kind: 'booking', status: 'confirmed', ref: ref,
+            loc_id: o.locId, loc_name: o.loc.name,
+            service_id: o.srv.id, service_name: o.srv.name + ' (' + o.duration + ' Mins)',
+            duration: o.duration, price: o.price,
+            date: o.date, start_min: o.start, end_min: o.start + o.duration,
+            name: o.name, phone: o.phone, notes: o.notes, source: o.source,
+            addon_text: o.addonText || null, addon_amt: o.addonAmt,
+            created_by: who
+        }).select('id').single();
+        if (ins.error) { if (String(ins.error.message).includes('CENTRE_FULL')) full = true; else hardError = ins.error.message; }
+        else newId = ins.data.id;
+    }
+
+    return { id: newId, ref, full, err: hardError };
+}
+const aRoomMsg = (who, room, r) => r.error ? '\n⚠️ ' + who + ': room ' + room + ' not assigned — ' + r.error.message
+    : r.data === 'ok' ? '' : '\n⚠️ ' + who + ': room ' + room + ' not assigned — ' + (r.data === 'busy' ? 'already in use' : r.data);
+
+/* ============================================================
+   18b. GROUP BOOKING (Booking Ribbon "Guests" = 2+)
+   One booking per guest — each with its own therapy, start time, room, Therapist 1 and optional Therapist 2 —
+   linked by [[GRP:<groupId>:PRIMARY]] (Guest 1) / [[GRP:<groupId>:CHILD]] in notes. Guest 1 carries the single
+   payment for the Combined Group Total; the other guests are billed ₹0 ("Paid via Guest 1"), so revenue is counted once.
+   Couples (1 room + 2 therapists) is NOT a group: it stays a single booking with a 2nd therapist (Guests = 1).
+   ============================================================ */
+const aGroupCount = () => Math.max(1, Number((document.getElementById('aGuests') || {}).value) || 1);
+const aGroupVal = (id, fallback) => { const el = document.getElementById(id); return el && el.value !== undefined && el.value !== '' ? el.value : fallback; };
+const aGroupNewId = () => Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
+const aSetVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+const aGroupDefaultName = k => { const g1 = (document.getElementById('aName') || {}).value || ''; return (g1.trim() || 'Guest 1') + ' (Guest ' + k + ')'; };
+function aRoomOptions(sel) {
+    const k = capOf(aLocId()) || 0;
+    return '<option value="">Room: assign later</option>' + Array.from({ length: k }, (_, i) =>
+        '<option value="' + (i + 1) + '"' + (String(sel) === String(i + 1) ? ' selected' : '') + '>Room ' + (i + 1) + '</option>').join('');
+}
+/** Build / rebuild the per-guest blocks (keeps anything already typed). */
+function aGroupRender() {
+    const box = document.getElementById('aGroupBox'), tot = document.getElementById('aGroupTotal');
+    if (!box) return;
+    const n = aGroupCount();
+    if (n < 2) { box.innerHTML = ''; box.classList.add('hidden'); if (tot) tot.classList.add('hidden'); aGstRefresh(); aSplitAmt1Change(); return; }
+    const srvOpts = (document.getElementById('aSrv') || {}).innerHTML || '';
+    const g1Srv = aGroupVal('aSrv', ''), g1Time = aGroupVal('aTime', '');
+    const keep = k => ({ name: aGroupVal('aG' + k + 'Name', ''), srv: aGroupVal('aG' + k + 'Srv', g1Srv), time: aGroupVal('aG' + k + 'Time', g1Time),
+                         room: aGroupVal('aG' + k + 'Room', ''), ther2: aGroupVal('aG' + k + 'Ther2', '') });
+    const room1 = aGroupVal('aRoom1', '');
+    const kept = {}; for (let k = 2; k <= n; k++) kept[k] = keep(k);     // read BEFORE the rebuild wipes the inputs
+    let html = '<div class="a-guest"><div class="text-[11px] font-bold text-indigo-900 mb-1">Guest 1 (pays for the group) — therapy, time and therapists above</div>' +
+        '<select id="aRoom1" class="w-full p-1.5 border border-sand-200 rounded-lg">' + aRoomOptions(room1) + '</select></div>';
+    for (let k = 2; k <= n; k++) {
+        const v = kept[k];
+        html += '<div class="a-guest space-y-1" data-guest="' + k + '">' +
+            '<div class="text-[11px] font-bold text-indigo-900">Guest ' + k + ' <span class="font-semibold text-indigo-700">· billed on Guest 1</span></div>' +
+            '<input id="aG' + k + 'Name" value="' + esc(v.name) + '" placeholder="' + esc(aGroupDefaultName(k)) + '" class="w-full p-1.5 border border-sand-200 rounded-lg">' +
+            '<div class="grid gap-1 items-center" style="grid-template-columns:1fr 84px auto;">' +
+            '<select id="aG' + k + 'Srv" onchange="aGroupGuestChange(' + k + ')" class="p-1.5 border border-sand-200 rounded-lg min-w-0">' + srvOpts + '</select>' +
+            '<input id="aG' + k + 'Time" type="time" step="300" value="' + esc(v.time) + '" oninput="aGroupGuestChange(' + k + ')" class="p-1.5 border border-sand-200 rounded-lg">' +
+            '<span id="aG' + k + 'Ends" class="text-[10px] text-sand-800 whitespace-nowrap">ends --</span></div>' +
+            '<div class="grid grid-cols-3 gap-1">' +
+            '<select id="aG' + k + 'Room" class="p-1.5 border border-sand-200 rounded-lg min-w-0">' + aRoomOptions(v.room) + '</select>' +
+            '<select id="aG' + k + 'Ther" onchange="aGroupTher2Fill(' + k + ')" class="p-1.5 border border-sand-200 rounded-lg min-w-0"><option value="">— Therapist 1 —</option></select>' +
+            '<input id="aG' + k + 'Ther2" value="' + esc(v.ther2) + '" list="aG' + k + 'Ther2List" autocomplete="off" placeholder="Therapist 2 (optional)" class="p-1.5 border border-sand-200 rounded-lg min-w-0">' +
+            '<datalist id="aG' + k + 'Ther2List"></datalist></div></div>';
+    }
+    box.innerHTML = html;
+    box.classList.remove('hidden');
+    /* restore what was typed before the rebuild (a select's value needs its options first) */
+    for (let k = 2; k <= n; k++) {
+        const v = kept[k], set = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined) el.value = val; };
+        set('aG' + k + 'Srv', v.srv || g1Srv); set('aG' + k + 'Time', v.time); set('aG' + k + 'Name', v.name); set('aG' + k + 'Room', v.room); set('aG' + k + 'Ther2', v.ther2);
+    }
+    aSetVal('aRoom1', room1);
+    for (let k = 2; k <= n; k++) aGroupGuestChange(k);
+    aGroupTotalRefresh();
+}
+/** Guest k's therapy / time changed: ends pill + free therapists for that slot (auto-picks one not used by another guest). */
+async function aGroupGuestChange(k) {
+    const [, durStr] = aGroupVal('aG' + k + 'Srv', '').split('|');
+    const dur = Number(durStr) || 0, start = textToMins(aGroupVal('aG' + k + 'Time', ''));
+    const ends = document.getElementById('aG' + k + 'Ends');
+    if (ends) ends.innerText = start === null || !dur ? 'ends --' : 'ends ' + minsToText(start + dur);
+    aGroupTotalRefresh();
+    const sel = document.getElementById('aG' + k + 'Ther'); if (!sel) return;
+    const locId = aLocId();
+    if (!locId || locId === 'all' || start === null || !dur) { sel.innerHTML = '<option value="">— Therapist 1 —</option>'; return; }
+    const prev = sel.value;
+    const cands = await thCandidates(locId, ymdLocal(new Date()), start, dur);
+    const sel2 = document.getElementById('aG' + k + 'Ther'); if (!sel2) return;      // re-rendered meanwhile
+    sel2._cands = cands;
+    sel2.innerHTML = '<option value="">— Therapist 1 —</option>' + cands.map(c =>
+        '<option value="' + c.id + '"' + (c.ok ? '' : ' disabled') + '>' + esc(c.name) + (c.ok ? ' (' + c.done + ' done)' : ' — ' + esc(c.why)) + '</option>').join('');
+    const taken = aGroupTakenTherapists(k);
+    const keepPrev = prev && cands.some(c => c.id === prev && c.ok);
+    const pick = keepPrev ? prev : ((cands.filter(c => c.ok && !taken.includes(c.id)).sort((a, b) => (a.done - b.done) || (a.arrival - b.arrival))[0]) || {}).id || '';
+    sel2.value = pick;
+    aGroupTher2Fill(k);
+}
+/** Therapist ids already chosen by the other guests (Guest 1 = aTher / aTher2). */
+function aGroupTakenTherapists(k) {
+    const out = [aGroupVal('aTher', '')];
+    const t2 = typeof aResolveTher2 === 'function' ? aResolveTher2() : {}; if (t2 && t2.id) out.push(t2.id);
+    for (let j = 2; j <= aGroupCount(); j++) if (j !== k) out.push(aGroupVal('aG' + j + 'Ther', ''));
+    return out.filter(Boolean);
+}
+function aGroupTher2Fill(k) {
+    const sel = document.getElementById('aG' + k + 'Ther'), list = document.getElementById('aG' + k + 'Ther2List');
+    if (!sel || !list) return;
+    list._cands = (sel._cands || []).filter(c => c.ok && c.id !== sel.value);
+    list.innerHTML = list._cands.map(c => '<option value="' + esc(c.name) + '"></option>').join('');
+}
+/** Sum of every guest's therapy price (Guest 1 = aSrv). */
+function aGroupPriceSum() {
+    const p = v => Number(String(v || '').split('|')[2]) || 0;
+    let s = p(aGroupVal('aSrv', ''));
+    if (aGroupCount() > 1) for (let k = 2; k <= aGroupCount(); k++) s += p(aGroupVal('aG' + k + 'Srv', ''));
+    return s;
+}
+/** Net amount the payment section collects: all guests' therapies + Guest 1's add-on − discount. */
+function aFormNet() {
+    const addonAmt = FEATURES.addons ? Math.round(Number((document.getElementById('aAddonAmt') || {}).value) || 0) : 0;
+    const discAmt  = Math.round(Number((document.getElementById('aDiscAmt') || {}).value) || 0);
+    return Math.max(0, aGroupPriceSum() + addonAmt - discAmt);
+}
+function aGroupTotalText() {
+    const el = document.getElementById('aGroupTotal'); if (!el) return;
+    const n = aGroupCount();
+    if (n < 2) { el.classList.add('hidden'); el.innerText = ''; return; }
+    el.innerText = 'Combined Group Total (' + n + ' guests): ' + money(aFormNet()) + ' — one payment, taken on Guest 1';
+    el.classList.remove('hidden');
+}
+function aGroupTotalRefresh() { aGroupTotalText(); aGstRefresh(); aSplitAmt1Change(); }
+/** Guest 1's name typed → refresh the "<Guest 1 Name> (Guest k)" defaults shown in the other guests' name boxes. */
+function aGroupNamesRefresh() { for (let k = 2; k <= aGroupCount(); k++) { const el = document.getElementById('aG' + k + 'Name'); if (el) el.placeholder = aGroupDefaultName(k); } }
+
 /* ============================================================
    19. GST PREVIEW in walk-in booking form
    FIX #5: GST is calculated only on the non-cash portion.
    ============================================================ */
 function aGstRefresh() {
+    aGroupTotalText();
     const el = document.getElementById('aGstPreview');
     if (!el || GST_PCT <= 0) return;
     const pm = document.getElementById('aPayMethod').value;
-    const [, , priceStr] = (document.getElementById('aSrv').value || '').split('|');
-    const price  = Number(priceStr) || 0;
-    const addonAmt = FEATURES.addons ? Math.round(Number(document.getElementById('aAddonAmt').value) || 0) : 0;
-    const discAmt  = Math.round(Number(document.getElementById('aDiscAmt').value) || 0);
-    const net = Math.max(0, price + addonAmt - discAmt);
+    const net = aFormNet();                                   // group: every guest's therapy (Combined Group Total)
     if (!net) { el.classList.add('hidden'); return; }
     /* FIX #5: determine non-cash portion for split payment UI */
     const splitOn = document.getElementById('aSplitToggle')?.checked;
@@ -646,11 +824,7 @@ function aSplitToggleChange() {
     if (on) aSplitAmt1Change();
 }
 function aSplitAmt1Change() {
-    const [, , priceStr] = (document.getElementById('aSrv').value || '').split('|');
-    const price  = Number(priceStr) || 0;
-    const addonAmt = FEATURES.addons ? Math.round(Number(document.getElementById('aAddonAmt')?.value) || 0) : 0;
-    const discAmt  = Math.round(Number(document.getElementById('aDiscAmt')?.value) || 0);
-    const net = Math.max(0, price + addonAmt - discAmt);
+    const net = aFormNet();                                   // group: Combined Group Total
     const a1 = Math.round(Number(document.getElementById('aSplitAmt1')?.value) || 0);
     const a2 = net - a1;
     const lbl = document.getElementById('aSplitAmt2Label');

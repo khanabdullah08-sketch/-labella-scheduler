@@ -68,6 +68,10 @@
         .dv-cbtn-ns { color: #78350F; border-color: #D97706; }
         .dv-cbtn-done { color: #14532D; border-color: #16A34A; background: rgba(220,252,231,.9); cursor: default; }
         .dv-cbtn-armed { background: #DC2626 !important; border-color: #DC2626 !important; color: #fff !important; }
+        .dv-cgrp { font-size: 9.5px; font-weight: 800; background: #E0E7FF; color: #3730A3; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
+        .mbr-f { display: flex; flex-direction: column; gap: 2px; } .mbr-f > span { font-size: 10.5px; font-weight: 700; color: #6B655E; }
+        .mbr-badge { display: inline-block; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 0 4px; } .mbr-ok { background: #DCFCE7; color: #166534; } .mbr-bad { background: #FEE2E2; color: #991B1B; } .mbr-warn { background: #FEF3C7; color: #92400E; }
+        .a-guest { border: 1px solid #C7D2FE; background: #EEF2FF; border-radius: 10px; padding: 6px; }
         /* Inline Edit Session / Billing drawer under a card */
         .dv-drawer { background: #FCFBF8; border: 1.5px solid #3B6E5C; border-radius: 10px; box-shadow: 0 10px 28px rgba(44,42,41,.18); color: #2C2A29; font-size: 12.5px; cursor: default; }
         .dv-dr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #3B6E5C; color: #fff; font-weight: 700; font-size: 12.5px; padding: 6px 10px; border-radius: 8px 8px 0 0; }
@@ -241,7 +245,7 @@
             <span id="dvTabs" class="hidden">
                 <span class="flex gap-1">
                     <button id="dvTabDay" onclick="dvTab('day')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-800 text-white">Day View</button>
-                    <button id="dvTabPrices" onclick="dvTab('prices')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-100 text-brand-800">Menu</button>
+                    <button id="dvTabPrices" onclick="dvTab('prices')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-100 text-brand-800">Admin</button>
                 </span>
             </span>
             <div id="dvTools" class="contents">
@@ -273,6 +277,46 @@
                     <span class="text-[11px] text-sand-800">Changes update the booking page immediately.</span>
                 </div>
                 <div id="mpHoursBody" class="space-y-2 text-xs"></div>
+            </div>
+            <!-- ADMIN → MEMBERSHIPS: New / Renewed package (branch-locked) + Excel / CSV upload of existing members -->
+            <div id="mbrAdminCard" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <strong class="text-sm text-brand-900">Memberships</strong>
+                    <span class="text-[11px] text-sand-800">Every package is locked to one branch and can only be redeemed there. Sales with an amount count in that branch's revenue on the purchase date; redeeming a session never counts as revenue.</span>
+                </div>
+                <div id="mbrAddForm" class="border border-indigo-200 rounded-xl p-3 space-y-2 bg-indigo-50">
+                    <div class="text-xs font-bold text-indigo-900">New / Renewed membership</div>
+                    <div class="grid sm:grid-cols-3 gap-2 text-xs">
+                        <label class="mbr-f"><span>Branch *</span><select id="mbrBranch" class="p-2 border border-sand-200 rounded-lg bg-white"></select></label>
+                        <label class="mbr-f"><span>Type *</span><select id="mbrType" class="p-2 border border-sand-200 rounded-lg bg-white"><option value="new">New</option><option value="renewed">Renewed</option></select></label>
+                        <label class="mbr-f"><span>Kind</span><select id="mbrKind" class="p-2 border border-sand-200 rounded-lg bg-white"><option value="membership">Membership (M-N)</option><option value="gift_certificate">Gift Certificate (GC-N)</option></select></label>
+                        <label class="mbr-f"><span>M-No</span><input id="mbrCode" placeholder="e.g. M-1 (blank = next number)" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Guest name *</span><input id="mbrHolder" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Contact</span><input id="mbrPhone" placeholder="10-digit mobile or NA" inputmode="numeric" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Amount ({{locale.currencySymbol}})</span><input id="mbrAmt" type="number" min="0" step="1" inputmode="numeric" placeholder="0 = old package, no revenue" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Payment mode (when Amount &gt; 0)</span><select id="mbrPayMode" class="p-2 border border-sand-200 rounded-lg bg-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label>
+                        <label class="mbr-f"><span>Total sessions *</span><input id="mbrSessions" type="number" min="1" step="1" inputmode="numeric" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Remaining sessions</span><input id="mbrRemaining" type="number" min="0" step="1" inputmode="numeric" placeholder="blank = total" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Purchase date</span><input id="mbrPurchase" type="date" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <label class="mbr-f"><span>Expiry date</span><input id="mbrExpires" type="date" class="p-2 border border-sand-200 rounded-lg bg-white"></label>
+                        <input id="mbrNotes" placeholder="Notes (optional)" class="sm:col-span-3 p-2 border border-sand-200 rounded-lg bg-white">
+                    </div>
+                    <div id="mbrFormMsg" class="text-[11px] font-semibold"></div>
+                    <button onclick="mbrSave(this)" class="w-full py-2 bg-indigo-700 text-white font-bold rounded-lg text-xs">Save membership</button>
+                </div>
+                <div id="mbrImportBox" class="border border-sand-200 rounded-xl p-3 space-y-2">
+                    <div class="text-xs font-bold text-brand-900">Upload Excel / CSV — existing memberships</div>
+                    <p class="text-[11px] text-sand-800">Columns: Name · Contact · M-No · Amount · Sessions · SessionsRemaining · Purchase Date · ExpiryDate · New or Renewed (headers in any letter case). Old packages: leave Amount blank or 0 so they do not count as revenue. Rows with an existing M-No in the branch are updated.</p>
+                    <div class="grid sm:grid-cols-3 gap-2 text-xs items-end">
+                        <label class="mbr-f"><span>Branch for this upload *</span><select id="mbrImpBranch" onchange="mbrPreviewRender()" class="p-2 border border-sand-200 rounded-lg bg-white"></select></label>
+                        <label class="mbr-f"><span>Payment mode for rows with Amount &gt; 0</span><select id="mbrImpMode" class="p-2 border border-sand-200 rounded-lg bg-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label>
+                        <button type="button" onclick="mbrTemplateCsv()" class="py-2 bg-brand-100 text-brand-800 rounded-lg font-semibold">Download Sample Template</button>
+                    </div>
+                    <input id="mbrImpFile" type="file" accept=".xlsx,.xls,.csv" onchange="mbrImpFileChosen(this)" class="text-xs">
+                    <div id="mbrImpMsg" class="text-[11px] font-semibold"></div>
+                    <div id="mbrImpPreview" class="overflow-x-auto"></div>
+                    <button id="mbrImpBtn" onclick="mbrImportConfirm(this)" disabled class="hidden w-full py-2 bg-emerald-700 text-white font-bold rounded-lg text-xs disabled:opacity-40">Confirm &amp; Import 0 Members</button>
+                </div>
             </div>
         </div>
         <div id="dvView" class="px-3 md:px-4 py-3 space-y-3">
@@ -325,6 +369,19 @@
                                 <option value="walkin">Walk-in</option>
                             </select>
                         </div>
+                        <!-- 2b. Guests: 1 = normal booking (couples = 1 room + 2 therapists stays a single booking);
+                             2+ = GROUP: one booking per guest (own therapy / room / therapists), ONE payment on Guest 1 -->
+                        <div class="flex items-center gap-2">
+                            <span class="text-[11px] font-semibold text-sand-800 w-24 shrink-0">Guests</span>
+                            <select id="aGuests" onchange="aGroupRender()" class="flex-1 p-2 border border-sand-200 rounded-lg">
+                                <option value="1">1 Guest</option>
+                                <option value="2">2 Guests (group booking)</option>
+                                <option value="3">3 Guests (group booking)</option>
+                                <option value="4">4 Guests (group booking)</option>
+                                <option value="5">5 Guests (group booking)</option>
+                                <option value="6">6 Guests (group booking)</option>
+                            </select>
+                        </div>
                         <!-- 3. Client: name | mobile | 4-digit ID (auto-lookup: history, preferences, memberships / GC) -->
                         <div class="grid gap-1.5" style="grid-template-columns:1fr 1fr 64px;">
                             <input id="aName" placeholder="Guest name" class="p-2 border border-sand-200 rounded-lg">
@@ -354,6 +411,8 @@
                         <label class="flex items-center gap-2 text-[11px] -mt-1">
                             <input type="checkbox" id="aTherapistRequested"> Client requested this therapist
                         </label>
+                        <!-- Group booking: Guest 1 room + one block per extra guest (rendered by aGroupRender) -->
+                        <div id="aGroupBox" class="hidden space-y-2"></div>
                         <!-- 6. Payment mode | split | GST preview -->
                         <div class="space-y-1">
                             <div class="flex items-center gap-2">
@@ -388,6 +447,7 @@
                                 <span id="aSplitAmt2Label" class="text-[10px] text-sand-800 whitespace-nowrap"></span>
                             </div>
                         </div>
+                            <div id="aGroupTotal" class="hidden text-[11px] font-bold px-2 py-1 rounded-lg" style="background:#E7EFEA;color:#2F5A4B;border:1px solid #C9DBD2"></div>
                             <div id="aGstPreview" class="hidden text-[11px] text-emerald-800 font-semibold px-1"></div>
                         </div>
                         <!-- 7. Add-on reason / amount | Discount reason / amount -->
@@ -454,33 +514,7 @@
             <div id="mbrSection" class="bg-white border border-sand-200 rounded-xl p-4 space-y-3">
                 <div class="flex items-center justify-between">
                     <strong class="text-sm text-brand-900">Memberships &amp; Gift Certificates</strong>
-                    <button onclick="mbrToggleAdd()" class="px-3 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">+ New Package</button>
-                </div>
-                <div id="mbrAddForm" class="hidden border border-indigo-200 rounded-xl p-3 space-y-2 bg-indigo-50">
-                    <div class="grid sm:grid-cols-2 gap-2 text-xs">
-                        <select id="mbrKind" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                            <option value="membership">Membership (M-N)</option>
-                            <option value="gift_certificate">Gift Certificate (GC-N)</option>
-                        </select>
-                        <input id="mbrCode" placeholder="Code (blank = auto M-1 / GC-1)" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                        <input id="mbrHolder" placeholder="Holder name *" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                        <div class="flex gap-2">
-                            <input id="mbrPhone" placeholder="Phone (or NA)" class="p-2.5 border border-sand-200 rounded-lg bg-white flex-1">
-                            <input id="mbrClientCode" maxlength="4" placeholder="4-dig ID" inputmode="numeric" class="p-2.5 border border-sand-200 rounded-lg bg-white w-20">
-                        </div>
-                        <input id="mbrSessions" type="number" min="1" step="1" inputmode="numeric" placeholder="Total sessions *" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                        <input id="mbrAmt" type="number" min="0" step="1" inputmode="numeric" placeholder="Amount paid {{locale.currencySymbol}} (0 = migration)" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                        <select id="mbrPayMode" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                            <option value="cash">Cash</option>
-                            <option value="upi">UPI</option>
-                            <option value="upi2">UPI 2</option>
-                            <option value="card">Card</option>
-                            <option value="legacy">Legacy (migration)</option>
-                        </select>
-                        <input id="mbrExpires" type="date" placeholder="Expires on (optional)" class="p-2.5 border border-sand-200 rounded-lg bg-white">
-                        <input id="mbrNotes" placeholder="Notes (optional)" class="sm:col-span-2 p-2.5 border border-sand-200 rounded-lg bg-white">
-                    </div>
-                    <button onclick="mbrSave(this)" class="w-full py-2 bg-indigo-700 text-white font-bold rounded-lg text-xs">Save Package</button>
+                    <button id="mbrNewBtn" onclick="mbrOpenAdmin()" class="hidden px-3 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">+ New / Renewed (Admin)</button>
                 </div>
                 <div id="mbrList" class="space-y-1.5 text-xs text-sand-800">Look up a client by phone or 4-digit code to see their memberships here.</div>
             </div>

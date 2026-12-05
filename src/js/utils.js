@@ -41,11 +41,38 @@ function pmNonCashAmt(pm, totalNet, splitData) {
     }
     return CASH_MODES.includes(pm || 'pending') ? 0 : totalNet;
 }
-/* Correctly computed GST for a booking row — honours split-payment non-cash-only rule */
-function computeGstAmt(b) {
+/* ============================================================
+   GROUP BOOKINGS — [[GRP:<groupId>:PRIMARY]] / [[GRP:<groupId>:CHILD]] in notes
+   One booking per guest (own room / therapy / therapists). The PRIMARY (Guest 1) carries the single payment for the
+   whole group; CHILD bookings are billed ₹0 ("Paid via Guest 1") so revenue is never double-counted.
+   ============================================================ */
+function parseGroupFromNotes(notes) {
+    const m = String(notes || '').match(/\[\[GRP:([A-Za-z0-9]+):(PRIMARY|CHILD)\]\]/);
+    return m ? { gid: m[1], role: m[2] } : null;
+}
+const isGroupChild = b => { const g = parseGroupFromNotes(b && b.notes); return !!(g && g.role === 'CHILD'); };
+const ownNet = b => Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+const dvRowsOr = rows => rows || (typeof DV !== 'undefined' && DV ? DV.rows : []) || [];
+/** Confirmed bookings of the same group (other than b), optionally only one role. */
+function groupMembers(b, rows, role) {
+    const g = parseGroupFromNotes(b && b.notes); if (!g) return [];
+    return dvRowsOr(rows).filter(x => x.id !== b.id && (!x.status || x.status === 'confirmed')
+        && (y => y && y.gid === g.gid && (!role || y.role === role))(parseGroupFromNotes(x.notes)));
+}
+const groupPrimaryOf = (b, rows) => groupMembers(b, rows, 'PRIMARY')[0] || null;
+/** Amount billed on this booking: own net; a group PRIMARY adds its CHILD bookings' therapy amounts; a CHILD is ₹0. */
+function bkNet(b, rows) {
+    const g = parseGroupFromNotes(b && b.notes);
+    if (g && g.role === 'CHILD') return 0;
+    if (g && g.role === 'PRIMARY') return ownNet(b) + groupMembers(b, rows, 'CHILD').reduce((s, c) => s + ownNet(c), 0);
+    return ownNet(b);
+}
+
+/* Correctly computed GST for a booking row — honours split-payment non-cash-only rule (group-aware: see bkNet) */
+function computeGstAmt(b, rows) {
     if (!GST_PCT) return b.gst_amt || 0;
     const split = parseSplitFromNotes(b.notes);
-    const net = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+    const net = bkNet(b, rows);
     const nc = pmNonCashAmt(b.payment_method || 'pending', net, split);
     return Math.round(Math.min(nc, net) * GST_PCT / 100);
 }
@@ -87,7 +114,7 @@ const stripAllMeta = notes => stripSplitNote(stripPaidNote(String(notes || '')))
 function pendingBalance(b) {
     const paid = parsePaidFromNotes(b.notes);
     if (!paid) return 0;
-    const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    const netTotal = bkNet(b);
     return Math.max(0, netTotal - paid.amt);
 }
 
@@ -97,14 +124,18 @@ function pendingBalance(b) {
  *  - [[PAID:amt:mode]]       → amt to mode (mode 'split' + SP tag → spread over the SP modes);
  *                              if payment_method is no longer 'pending', the remaining balance goes to payment_method
  *  - pending without PAID    → not counted
- *  The grand sum equals dvKpi's Net Revenue. Returns { cash, upi, upi2, card, membership, ... } (only modes > 0). */
+ *  - MEMBERSHIP REDEMPTION   → never revenue: any 'membership' amount (full, split part or PAID part) is dropped, so only
+ *                              the out-of-pocket cash / UPI / card portion of a split counts
+ *  - GROUP                   → PRIMARY counts the whole group (bkNet); CHILD bookings are skipped (₹0)
+ *  The grand sum (plus membership_sales) equals dvKpi's Net Revenue. Returns { cash, upi, upi2, card, ... } (modes > 0). */
 function paymentModeTotals(rows) {
     const out = {};
-    const add = (m, a) => { a = Math.round(Number(a) || 0); if (!m || m === 'pending' || a <= 0) return; out[m] = (out[m] || 0) + a; };
+    const add = (m, a) => { a = Math.round(Number(a) || 0); if (!m || m === 'pending' || m === 'membership' || a <= 0) return; out[m] = (out[m] || 0) + a; };
     for (const b of (rows || [])) {
         if (b.status && b.status !== 'confirmed') continue;
+        if (isGroupChild(b)) continue;
         const pm    = b.payment_method || 'pending';
-        const net   = Math.max(0, (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0));
+        const net   = bkNet(b, rows);
         const split = parseSplitFromNotes(b.notes);
         const paid  = parsePaidFromNotes(b.notes);
         if (paid) {
@@ -121,9 +152,21 @@ function paymentModeTotals(rows) {
     }
     return out;
 }
+/** Membership / gift-certificate PURCHASES (membership_sales rows: { amount, payment_mode }) per payment mode. */
+function membershipSalesTotals(sales) {
+    const out = {};
+    for (const s of (sales || [])) { const a = Math.round(Number(s.amount) || 0); if (a > 0 && s.payment_mode) out[s.payment_mode] = (out[s.payment_mode] || 0) + a; }
+    return out;
+}
+/** Sum per-mode totals objects: mergeModeTotals({cash:1},{cash:2,upi:3}) → {cash:3,upi:3} */
+function mergeModeTotals(...ts) {
+    const out = {};
+    for (const t of ts) for (const [k, v] of Object.entries(t || {})) out[k] = (out[k] || 0) + v;
+    return out;
+}
 /** "Cash ₹18,000 · UPI ₹16,000 · Card ₹8,500" (fixed mode order, zero modes omitted) */
-function paymentModeSummary(rows) {
-    const t = paymentModeTotals(rows);
+function paymentModeSummary(rows) { return modeTotalsSummary(paymentModeTotals(rows)); }
+function modeTotalsSummary(t) {
     const order = ['cash', 'upi', 'upi2', 'card', 'membership'];
     const keys = order.filter(k => t[k]).concat(Object.keys(t).filter(k => !order.includes(k)));
     return keys.map(k => (k === 'membership' ? 'Membership' : pmShort(k)) + ' ' + money(t[k])).join(' · ');

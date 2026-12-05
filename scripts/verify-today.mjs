@@ -9,13 +9,14 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 10 areas. READ-ONLY: never edits app code.
- * Only uses node:vm, node:fs, node:assert, node:os, node:path.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 12 areas. READ-ONLY: never edits app code.
+ * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { build } from './build.mjs';
@@ -46,7 +47,8 @@ const AREAS = {
   5: 'Excel-style booking table + inline name edit', 6: 'Revenue gate (pending excluded) + partial upgrade balance',
   7: 'Split payments + LaBella 5% GST on non-cash only', 8: 'Roster rollover / hide toggle / editable arrival',
   9: 'Smart auto-assign ranking', 10: 'Branch hours editor + zero room buffer',
-  11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View'
+  11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View',
+  12: 'Admin tab, membership revenue + branch-locked importer, group booking'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -1127,9 +1129,9 @@ async function area11(t, S) {
     assert.match(page, /\.dv-ribbon \{[^}]*background: #3B6E5C/, 'ribbon not #3B6E5C');
   });
 
-  await check('header bar: [Day View][Menu] · Branch · Date · Refresh on the left; #dvKpi (ml-auto) is the LAST item (far right)', () => {
+  await check('header bar: [Day View][Admin] · Branch · Date · Refresh on the left; #dvKpi (ml-auto) is the LAST item (far right)', () => {
     const bar = (page.match(/<div class="sticky top-0 z-30 dv-bar[\s\S]*?<div id="mpView"/) || [''])[0]; assert.ok(bar, 'header bar not found');
-    const pos = ['id="dvTabDay"', '>Menu<', 'id="dvBranch"', 'id="dvDate"', '>Refresh<', 'id="dvKpi"'].map(x => bar.indexOf(x));
+    const pos = ['id="dvTabDay"', '>Admin<', 'id="dvBranch"', 'id="dvDate"', '>Refresh<', 'id="dvKpi"'].map(x => bar.indexOf(x));
     assert.ok(pos.every(p => p > -1), 'missing: ' + JSON.stringify(pos));
     assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'wrong order: ' + JSON.stringify(pos));
     assert.match(bar, /<div id="dvKpi" class="ml-auto[^"]*"><\/div>\s*<\/div>\s*<div id="mpView"/, '#dvKpi must be the last (right-most) element of the bar');
@@ -1338,8 +1340,311 @@ async function area11(t, S) {
   }, defLine('dvTableShow'));
 }
 
+/* ================================================================== AREA 12 — Admin rename, membership revenue + importer, group booking */
+/* minimal ZIP writer (stored or deflate) for the zero-dependency .xlsx reader test */
+function makeZip(files, deflate) {
+  const locals = [], cents = []; let off = 0, n = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const raw = Buffer.from(text, 'utf8'), data = deflate ? zlib.deflateRawSync(raw) : raw, nm = Buffer.from(name);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(deflate ? 8 : 0, 8);
+    lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nm.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(deflate ? 8 : 0, 10);
+    ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(off, 42);
+    locals.push(lh, nm, data); cents.push(ch, nm); off += 30 + nm.length + data.length; n++;
+  }
+  const cd = Buffer.concat(cents), e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(n, 8); e.writeUInt16LE(n, 10); e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
+  const b = Buffer.concat([...locals, cd, e]); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+}
+async function area12(t, S) {
+  curArea = 12; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const v2 = S.cfg.backend === 'v2';
+  const b0 = S.cfg.branches[0].id; const k = run(`capOf(${JSON.stringify(b0)})`);
+  const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const money = n => run(`money(${n})`);
+  const today = ymd(new Date());
+  const branchUuid = v2 ? UUID2 : b0;
+  const withBranches = (extra) => (table, ops) => table === 'branches' ? { data: [{ id: UUID2 }], error: null } : (extra ? extra(table, ops) : { data: [], error: null });
+
+  /* ---------- STEP 1: Admin tab rename ---------- */
+  await check('top-left tab reads "Admin" (was "Menu"): id dvTabPrices + onclick dvTab(\'prices\') kept', () => {
+    assert.match(page, /<button id="dvTabPrices"[^>]*onclick="dvTab\('prices'\)"[^>]*>Admin<\/button>/, 'Admin tab button not found');
+    assert.ok(!/id="dvTabPrices"[^>]*>Menu</.test(page), 'tab still labelled Menu');
+  });
+
+  /* ---------- STEP 2: revenue rules ---------- */
+  const kpiRows = [
+    bk({ id: 'K1', loc_id: b0, start_min: 600, price: 1000, payment_method: 'cash' }),
+    bk({ id: 'K2', loc_id: b0, start_min: 610, price: 1500, payment_method: 'membership' }),                                         // redemption → ₹0
+    bk({ id: 'K3', loc_id: b0, start_min: 620, price: 1000, payment_method: 'membership', notes: 'x [[SP:membership:800:cash:200]]' }), // only cash 200
+    bk({ id: 'K4', loc_id: b0, start_min: 630, price: 2000, payment_method: 'upi', notes: 'Group[[GRP:G1:PRIMARY]]' }),
+    bk({ id: 'K5', loc_id: b0, start_min: 630, price: 1500, payment_method: 'upi', notes: 'Group[[GRP:G1:CHILD]]' })
+  ];
+  await check('membership REDEMPTIONS excluded from Net Revenue + Payment Modes; only the out-of-pocket split portion counts', () => {
+    const tot = JSON.parse(JSON.stringify(run('paymentModeTotals')(kpiRows)));
+    assert.deepEqual(tot, { cash: 1200, upi: 3500 }, JSON.stringify(tot));
+  }, defLine('paymentModeTotals'));
+  await check('membership SALES (New/Renewed, Amount > 0) add to Net Revenue + Payment Modes on the purchase date; header chips agree', () => {
+    run(`DV.rows=${JSON.stringify(kpiRows)}; DV.date=${JSON.stringify(today)}; DV.branch=${JSON.stringify(b0)}; DV.mbrSales=[{amount:25000,payment_mode:'card'},{amount:5000,payment_mode:'cash'},{amount:0,payment_mode:'legacy'}]`);
+    run('dvKpi()'); const h = getEl('dvKpi').innerHTML;
+    assert.ok(h.includes('Net Revenue</span> <span class="dv-kpi-v">' + money(1200 + 3500 + 30000) + '<'), 'Net Revenue wrong: ' + h.slice(0, 400));
+    assert.ok(h.includes(run('esc')('Cash ' + money(6200) + ' · UPI ' + money(3500) + ' · Card ' + money(25000))), 'Payment Modes wrong: ' + h);
+    assert.ok(!/Membership ₹/.test(h), 'redemptions shown as a payment mode');
+    assert.ok(h.includes('Memberships</span> <span class="dv-kpi-v">' + money(30000)), 'Memberships sales chip missing');
+    run('DV.mbrSales=[]');
+  }, defLine('dvKpi'));
+  await check('dvLoad() loads membership_sales (sale_date = day, branch_id = branch) BEFORE "await thLoad();" — v2 only', async () => {
+    const src = fs.readFileSync(path.join(JS_DIR, 'room-view.js'), 'utf8'); const body = src.slice(src.indexOf('async function dvLoad()'), src.indexOf('function dvKpi()'));
+    assert.ok(body.indexOf('await dvLoadMbrSales();') > -1 && body.indexOf('await dvLoadMbrSales();') < body.indexOf('await thLoad();'), 'order');
+    const seen = []; mock.handler = withBranches((table, ops) => { seen.push([table, ops]); return { data: table === 'membership_sales' ? [{ amount: 700, payment_mode: 'upi' }] : [], error: null }; });
+    run(`DV.date=${JSON.stringify(today)}; DV.branch=${JSON.stringify(b0)}`); await run('dvLoadMbrSales')();
+    const q = seen.find(s => s[0] === 'membership_sales');
+    if (!v2) { assert.equal(q, undefined, 'legacy must not query membership_sales'); assert.equal(run('DV.mbrSales.length'), 0); return 'legacy: none'; }
+    assert.ok(q, 'membership_sales not queried');
+    assert.ok(q[1].some(o => o[0] === 'eq' && o[1] === 'sale_date' && o[2] === today) && q[1].some(o => o[0] === 'eq' && o[1] === 'branch_id' && o[2] === UUID2), JSON.stringify(q[1]));
+    assert.equal(run('DV.mbrSales[0].amount'), 700);
+  }, defLine('dvLoadMbrSales'));
+
+  /* ---------- STEP 2: Admin → Memberships form ---------- */
+  await check('Admin → Memberships form has Branch, Type New/Renewed, Payment Mode Cash/UPI/Card, Amount, Sessions, Remaining, Purchase + Expiry, M-No, Name, Contact', () => {
+    const card = (page.match(/<div id="mbrAdminCard"[\s\S]*?id="mbrImportBox"/) || [''])[0]; assert.ok(card, '#mbrAdminCard missing');
+    for (const id of ['mbrBranch', 'mbrType', 'mbrPayMode', 'mbrAmt', 'mbrSessions', 'mbrRemaining', 'mbrPurchase', 'mbrExpires', 'mbrCode', 'mbrHolder', 'mbrPhone']) assert.ok(card.includes(`id="${id}"`), id);
+    assert.match(card, /<option value="new">New<\/option><option value="renewed">Renewed<\/option>/);
+    assert.match(card, /id="mbrPayMode"[\s\S]*?<option value="cash">Cash<\/option>\s*<option value="upi">UPI<\/option>\s*<option value="card">Card<\/option>/);
+    const mv = (page.match(/<div id="mpView"[\s\S]*?<div id="dayView"/) || [page])[0]; assert.ok(mv.includes('id="mbrAdminCard"'), 'form must live in the Admin view');
+  });
+  await check('mbrInitForm fills both branch pickers from the tenant branches and defaults Purchase Date to today', () => {
+    S.reset(); run('mbrInitForm()');
+    for (const id of ['mbrBranch', 'mbrImpBranch']) for (const b of S.cfg.branches) assert.ok(getEl(id).innerHTML.includes(`value="${b.id}"`), id + ' lacks ' + b.id);
+    assert.equal(getEl('mbrPurchase').value, today);
+  }, defLine('mbrInitForm'));
+  const form = (o = {}) => { S.setVals({ mbrBranch: b0, mbrType: 'renewed', mbrKind: 'membership', mbrCode: 'm-7', mbrHolder: 'Asha Verma', mbrPhone: '9876543210', mbrAmt: '12000',
+    mbrPayMode: 'upi', mbrSessions: '10', mbrRemaining: '8', mbrPurchase: today, mbrExpires: '', mbrNotes: '', ...o }); };
+  await check('mbrSave → rpc save_membership_purchase locked to the branch (uuid), Renewed + UPI ₹12,000 → "counted in today\'s revenue"', async () => {
+    S.reset(); mock.handler = withBranches(); run('dvLoad=async function(){globalThis.__dvl=(globalThis.__dvl||0)+1}; DV.date=' + JSON.stringify(today));
+    mock.rpc = n => n === 'save_membership_purchase' ? { data: { status: 'ok', code: 'M-7' }, error: null } : { data: 'ok', error: null };
+    form(); await run('mbrSave')(makeEl('btn'));
+    const c = mock.calls.find(x => x.rpc === 'save_membership_purchase'); assert.ok(c, 'rpc not called: ' + getEl('mbrFormMsg').innerText);
+    const a = c.args;
+    assert.deepEqual([a.p_branch_id, a.p_code, a.p_purchase_type, a.p_amount_paid, a.p_payment_mode, a.p_total_sessions, a.p_remaining_sessions, a.p_purchase_date, a.p_holder_name, a.p_phone],
+      [branchUuid, 'M-7', 'renewed', 12000, 'upi', 10, 8, today, 'Asha Verma', '9876543210']);
+    assert.match(getEl('mbrFormMsg').innerText, /counted in today's revenue/); assert.equal(run('globalThis.__dvl'), 1, 'header not refreshed');
+  }, defLine('mbrSave'));
+  await check('mbrSave: Amount 0 → payment mode "legacy" (no revenue); remaining > total refused; M-No clash explains "Renewed"; missing rpc → run migration', async () => {
+    S.reset(); mock.handler = withBranches(); run('dvLoad=async function(){}');
+    mock.rpc = () => ({ data: { status: 'ok', code: 'M-8' }, error: null });
+    form({ mbrAmt: '0', mbrType: 'new' }); await run('mbrSave')(makeEl('btn'));
+    let c = mock.calls.find(x => x.rpc === 'save_membership_purchase'); assert.equal(c.args.p_payment_mode, 'legacy'); assert.equal(c.args.p_amount_paid, 0);
+    assert.match(getEl('mbrFormMsg').innerText, /no revenue/);
+    mock.calls.length = 0; form({ mbrRemaining: '11' }); await run('mbrSave')(makeEl('btn'));
+    assert.equal(mock.calls.filter(x => x.rpc).length, 0, 'invalid form reached the database'); assert.match(getEl('mbrFormMsg').innerText, /between 0 and 10/);
+    mock.rpc = () => ({ data: { status: 'code_exists', code: 'M-7' }, error: null }); form({ mbrType: 'new' }); await run('mbrSave')(makeEl('btn'));
+    assert.match(getEl('mbrFormMsg').innerText, /already exists[\s\S]*Renewed/);
+    mock.rpc = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.save_membership_purchase' } }); form(); await run('mbrSave')(makeEl('btn'));
+    assert.match(getEl('mbrFormMsg').innerText, /20261205000100_membership_sales_and_import\.sql/);
+  }, defLine('mbrSave'));
+
+  /* ---------- STEP 2: branch-locked Excel / CSV importer ---------- */
+  await check('importer UI: required Branch dropdown, Download Sample Template, file picker .xlsx/.xls/.csv, hidden "Confirm & Import" button', () => {
+    const box = (page.match(/<div id="mbrImportBox"[\s\S]*?mbrImportConfirm\(this\)[^>]*>[^<]*<\/button>/) || [''])[0]; assert.ok(box, '#mbrImportBox missing');
+    assert.ok(box.includes('id="mbrImpBranch"') && box.includes('mbrTemplateCsv()') && /id="mbrImpFile"[^>]*accept="\.xlsx,\.xls,\.csv"/.test(box) && box.includes('id="mbrImpPreview"'), 'controls');
+    assert.match(box, /id="mbrImpBtn"[^>]*>Confirm &amp; Import 0 Members<\/button>/);
+  });
+  await check('Download Sample Template (.csv) has exactly the 9 columns: Name, Contact, M-No, Amount, Sessions, SessionsRemaining, Purchase Date, ExpiryDate, New or Renewed', () => {
+    S.reset(); const body = run('mbrTemplateCsv()');
+    assert.equal(body.split('\n')[0], 'Name,Contact,M-No,Amount,Sessions,SessionsRemaining,Purchase Date,ExpiryDate,New or Renewed');
+    const a = S.dom.created.find(e => e.tagName === 'A'); assert.ok(a && a.download === 'membership_import_template.csv', 'download link');
+    const back = JSON.parse(JSON.stringify(run('mbrRowsFromTable')(run('mbrParseCsv')(body))));
+    assert.equal(back.missing.length, 0); assert.equal(back.rows.filter(r => !r.errs.length).length, 2, 'template rows should import cleanly');
+  }, defLine('mbrTemplateCsv'));
+  const csv = 'name,CONTACT,M-No,Amount,Sessions,SessionsRemaining,Purchase Date,ExpiryDate,New or Renewed\r\n' +
+    '"Verma, Asha",9876543210,M-1,,10,6,15/06/2026,2027-06-14,New\r\n' +
+    `Rohan,9811122233,m2,"25,000",12,12,${today},,Renewed\r\n` +
+    'Dup Guest,NA,M-1,0,5,5,2026-01-01,,new\r\n' +
+    ',9800000000,M-9,0,5,5,,,\r\n' +
+    'Bad Row,9800000001,M-10,100,3,9,2026-13-45,,maybe\r\n';
+  await check('CSV: 9 columns mapped case-insensitively; quoted commas; Amount blank → 0; today\'s Amount > 0 flagged; duplicate M-No + missing fields + bad values rejected', () => {
+    S.reset(); const p = JSON.parse(JSON.stringify(run('mbrRowsFromTable')(run('mbrParseCsv')(csv)))); const r = p.rows;
+    assert.equal(p.missing.length, 0); assert.equal(r.length, 5);
+    assert.deepEqual([r[0].name, r[0].code, r[0].amount, r[0].sessions, r[0].remaining, r[0].purchase, r[0].expiry, r[0].type, r[0].errs.length], ['Verma, Asha', 'M-1', 0, 10, 6, '2026-06-15', '2027-06-14', 'new', 0]);
+    assert.deepEqual([r[1].code, r[1].amount, r[1].type, r[1].errs.length], ['M-2', 25000, 'renewed', 0]); assert.ok(r[1].warns.some(w => /today/.test(w)), 'today revenue warn');
+    assert.ok(r[2].errs.some(e => /duplicate M-No/.test(e)), 'dup not flagged: ' + JSON.stringify(r[2].errs)); assert.equal(r[2].contact, 'NA');
+    assert.ok(r[3].errs.some(e => /name missing/.test(e)), 'missing name');
+    assert.ok(['SessionsRemaining', 'Purchase Date', 'New or Renewed'].every(x => r[4].errs.some(e => e.includes(x))), JSON.stringify(r[4].errs));
+    const miss = JSON.parse(JSON.stringify(run('mbrRowsFromTable')([['Guest', 'Phone'], ['A', '1']]))); assert.deepEqual(miss.missing, ['name', 'code', 'sessions']);
+  }, defLine('mbrRowsFromTable'));
+  const sheetXml = (rows) => '<worksheet><sheetData>' + rows.map((r, i) => `<row r="${i + 1}">` + r.map((c, j) => {
+    const ref = String.fromCharCode(65 + j) + (i + 1);
+    if (c === null) return '';
+    if (typeof c === 'number') return `<c r="${ref}"><v>${c}</v></c>`;
+    if (c.inline) return `<c r="${ref}" t="inlineStr"><is><t>${c.inline}</t></is></c>`;
+    return `<c r="${ref}" t="s"><v>${c.s}</v></c>`; }).join('') + '</row>').join('') + '</sheetData></worksheet>';
+  const strs = ['NAME', 'contact', 'm-no', 'AMOUNT', 'sessions', 'Sessions Remaining', 'purchase date', 'Expiry Date', 'New or Renewed', 'Rao &amp; Co', 'M-11', 'Renewed', 'M-12', 'New'];
+  const serial = d => Math.round((Date.UTC(...d) - Date.UTC(1899, 11, 30)) / 864e5);
+  const xlsxFiles = {
+    'xl/workbook.xml': '<workbook xmlns:r="r"><sheets><sheet name="Members" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst>' + strs.map(s => `<si><t>${s}</t></si>`).join('') + '</sst>',
+    'xl/worksheets/sheet1.xml': sheetXml([strs.slice(0, 9).map((_, i) => ({ s: i })),
+      [{ s: 9 }, 9876543210, { s: 10 }, 4500, 6, 6, serial([2026, 5, 15]), serial([2027, 5, 14]), { s: 11 }],
+      [{ inline: 'Meera' }, { inline: 'NA' }, { s: 12 }, 0, 4, 1, null, null, { s: 13 }]])
+  };
+  const xlsxCheck = rows => {
+    assert.equal(rows.missing.length, 0, 'headers'); const r = rows.rows; assert.equal(r.length, 2);
+    assert.deepEqual([r[0].name, r[0].contact, r[0].code, r[0].amount, r[0].sessions, r[0].remaining, r[0].purchase, r[0].expiry, r[0].type],
+      ['Rao & Co', '9876543210', 'M-11', 4500, 6, 6, '2026-06-15', '2027-06-14', 'renewed']);
+    assert.deepEqual([r[1].name, r[1].contact, r[1].code, r[1].amount, r[1].remaining, r[1].purchase, r[1].errs.length], ['Meera', 'NA', 'M-12', 0, 1, today, 0]);
+  };
+  await check('.xlsx (zero-dependency ZIP + XML reader, stored entries): shared + inline strings, numbers, Excel serial dates → same 9-column rows', async () => {
+    S.reset(); S.ctx.TextDecoder = TextDecoder;
+    const table = await run('mbrParseXlsx')(makeZip(xlsxFiles, false));
+    xlsxCheck(JSON.parse(JSON.stringify(run('mbrRowsFromTable')(table))));
+  }, defLine('mbrParseXlsx'));
+  await check('.xlsx with deflate-compressed entries (DecompressionStream "deflate-raw")', async () => {
+    if (typeof DecompressionStream === 'undefined' || typeof Response === 'undefined') return 'skipped: this runtime has no DecompressionStream';
+    S.reset(); const saved = { Blob: S.ctx.Blob, Response: S.ctx.Response, DecompressionStream: S.ctx.DecompressionStream };
+    Object.assign(S.ctx, { TextDecoder, Blob, Response, DecompressionStream });
+    try { xlsxCheck(JSON.parse(JSON.stringify(run('mbrRowsFromTable')(await run('mbrParseXlsx')(makeZip(xlsxFiles, true)))))); }
+    finally { Object.assign(S.ctx, saved); }
+  }, defLine('mbrInflate'));
+  await check('file picker: .csv → live preview; .xls → "Save As .xlsx or CSV" message; other types refused', async () => {
+    S.reset(); const file = (name, text) => ({ files: [{ name, text: async () => text, arrayBuffer: async () => new ArrayBuffer(0) }] });
+    await run('mbrImpFileChosen')(file('members.CSV'.toLowerCase(), csv)); assert.equal(run('MBR_IMP.rows.length'), 5);
+    await run('mbrImpFileChosen')(file('old.xls', '')); assert.match(getEl('mbrImpMsg').innerText, /Save As" \.xlsx or CSV/); assert.equal(run('MBR_IMP.rows.length'), 0);
+    await run('mbrImpFileChosen')(file('x.pdf', '')); assert.match(getEl('mbrImpMsg').innerText, /\.xlsx or \.csv/);
+  }, defLine('mbrImpFileChosen'));
+  await check('preview: OK / error / warning badges per row; "Confirm & Import 2 Members" disabled until a branch is chosen', () => {
+    S.reset(); run(`MBR_IMP={rows:mbrRowsFromTable(mbrParseCsv(${JSON.stringify(csv)})).rows,file:'m.csv',missing:[]}`);
+    getEl('mbrImpBranch').value = ''; run('mbrPreviewRender()');
+    const h = getEl('mbrImpPreview').innerHTML, btn = getEl('mbrImpBtn');
+    assert.equal((h.match(/mbr-badge mbr-ok/g) || []).length, 2); assert.equal((h.match(/mbr-badge mbr-bad/g) || []).length, 3); assert.ok(h.includes('mbr-warn'));
+    assert.equal(btn.innerText, 'Confirm & Import 2 Members'); assert.equal(btn.disabled, true, 'enabled without a branch'); assert.equal(btn.classList.contains('hidden'), false);
+    getEl('mbrImpBranch').value = b0; run('mbrPreviewRender()'); assert.equal(btn.disabled, false);
+  }, defLine('mbrPreviewRender'));
+  await check('Confirm & Import → rpc import_memberships(branch uuid, only the valid rows; Amount 0 → "legacy", Amount > 0 → chosen mode)', async () => {
+    S.reset(); mock.handler = withBranches(); run('dvLoad=async function(){}');
+    run(`MBR_IMP={rows:mbrRowsFromTable(mbrParseCsv(${JSON.stringify(csv)})).rows,file:'m.csv',missing:[]}`);
+    S.setVals({ mbrImpBranch: b0, mbrImpMode: 'card' });
+    mock.rpc = n => n === 'import_memberships' ? { data: { status: 'ok', inserted: 1, updated: 1, sales: 1, errors: [] }, error: null } : { data: 'ok', error: null };
+    await run('mbrImportConfirm')(makeEl('btn'));
+    const c = mock.calls.find(x => x.rpc === 'import_memberships'); assert.ok(c, 'rpc not called: ' + getEl('mbrImpMsg').innerText);
+    assert.equal(c.args.p_branch_id, branchUuid); assert.equal(c.args.p_rows.length, 2);
+    const [m1, m2] = c.args.p_rows;
+    assert.deepEqual([m1.code, m1.amount, m1.payment_mode, m1.purchase_type, m1.remaining_sessions, m1.purchase_date], ['M-1', 0, 'legacy', 'new', 6, '2026-06-15']);
+    assert.deepEqual([m2.code, m2.amount, m2.payment_mode, m2.purchase_type, m2.purchase_date], ['M-2', 25000, 'card', 'renewed', today]);
+    assert.match(getEl('mbrImpMsg').innerText, /1 new, 1 updated, 1 sale/); assert.equal(run('MBR_IMP.rows.length'), 0, 'preview not cleared');
+    S.reset(); getEl('mbrImpBranch').value = ''; run(`MBR_IMP={rows:mbrRowsFromTable(mbrParseCsv(${JSON.stringify(csv)})).rows,file:'m.csv',missing:[]}`);
+    await run('mbrImportConfirm')(makeEl('btn')); assert.equal(mock.calls.filter(x => x.rpc).length, 0, 'imported without a branch');
+  }, defLine('mbrImportConfirm'));
+  await check('migration 20261205000100: purchase_date/type, membership_sales, save_membership_purchase + import_memberships (branch-locked upsert by code)', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261205000100_membership_sales_and_import.sql'), 'utf8');
+    for (const s of ['create table if not exists public.membership_sales', 'function public.save_membership_purchase', 'function public.import_memberships', 'purchase_date', 'purchase_type'])
+      assert.ok(sql.includes(s), s);
+  });
+
+  /* ---------- STEP 3: group booking ---------- */
+  const menu = run(`menuFor(${JSON.stringify(b0)})`); const svc = menu[0], opt = svc.options[0];
+  const svc2 = menu[1] || svc, opt2 = (menu[1] ? menu[1].options[0] : svc.options[1] || opt);
+  const v1 = `${svc.id}|${opt.duration}|${opt.price}`, v2s = `${svc2.id}|${opt2.duration}|${opt2.price}`;
+  const open = run(`openOf(${JSON.stringify(b0)})`); const hm = m => pad2(Math.floor(m / 60)) + ':' + pad2(m % 60);
+  await check('Ribbon "Guests" selector 1–6; 2+ renders per-guest Therapy / Start / Room / Therapist 1 / Therapist 2, name defaults to "<Guest 1> (Guest 2)"', async () => {
+    assert.match(page, /<select id="aGuests" onchange="aGroupRender\(\)"[^>]*>\s*<option value="1">1 Guest<\/option>\s*<option value="2">2 Guests/);
+    S.reset(); S.setVals({ dvBranch: b0, aSrv: v1, aTime: hm(open + 60), aName: 'Asha', aGuests: '2' });
+    run('aGroupRender()'); const h = getEl('aGroupBox').innerHTML;
+    for (const id of ['aRoom1', 'aG2Name', 'aG2Srv', 'aG2Time', 'aG2Room', 'aG2Ther', 'aG2Ther2']) assert.ok(h.includes(`id="${id}"`), id);
+    assert.ok(h.includes('placeholder="Asha (Guest 2)"'), 'name default'); assert.ok(!h.includes('id="aG3Name"'));
+    assert.equal(getEl('aGroupBox').classList.contains('hidden'), false); assert.equal(getEl('aG2Srv').value, v1, 'Guest 2 therapy should default to Guest 1\'s');
+    assert.equal((h.match(/<option value="\d+">Room \d+<\/option>/g) || []).length, 2 * k, 'room options');
+    getEl('aG2Srv').value = v2s; run('aGroupTotalRefresh()');
+    assert.equal(run('aFormNet()'), opt.price + opt2.price);
+    assert.ok(getEl('aGroupTotal').innerText.includes('Combined Group Total (2 guests): ' + money(opt.price + opt2.price)), getEl('aGroupTotal').innerText);
+    getEl('aGuests').value = '1'; run('aGroupRender()'); assert.equal(getEl('aGroupBox').classList.contains('hidden'), true); assert.equal(run('aFormNet()'), opt.price);
+    await sleep(5);
+  }, defLine('aGroupRender'));
+  await check('Couples stays ONE booking (Guests = 1 + 2nd therapist): no [[GRP]] tag', async () => {
+    S.reset(); run('dvLoad=async function(){}');
+    S.setVals({ dvBranch: b0, aSrv: v1, aTime: hm(open + 30), aName: 'Couple', aPhone: '9876543210', aSource: 'walkin', aPayMethod: 'cash', aGuests: '1' });
+    mock.rpc = n => n === 'staff_create_booking' ? { data: { status: 'ok', id: 'c1', ref: 'R1' }, error: null } : { data: 'ok', error: null };
+    mock.handler = (table) => ({ data: table === 'bookings' ? { id: 'c1' } : [], error: null });
+    await run('dvAddBooking')(makeEl('btn'));
+    const w = mock.calls.filter(c => c.rpc === 'staff_create_booking' || (c.table === 'bookings' && c.op === 'insert'));
+    assert.equal(w.length, 1); const notes = w[0].rpc ? w[0].args.p_notes : w[0].args[0].notes; assert.ok(!/GRP/.test(notes), notes);
+  }, defLine('dvAddBooking'));
+  await check('group of 2 → 2 linked bookings ([[GRP:id:PRIMARY]] / [[GRP:id:CHILD]]): own therapy, start, room, therapist; single payment mode; child ₹0 extras', async () => {
+    S.reset(); run('dvLoad=async function(){}');
+    const r2 = Math.min(2, k);
+    S.setVals({ dvBranch: b0, aSrv: v1, aTime: hm(open + 60), aName: 'Asha', aPhone: '9876543210', aSource: 'walkin', aPayMethod: 'upi', aGuests: '2',
+      aAddon: '', aAddonAmt: '0', aDiscText: '', aDiscAmt: '0', aTher: '', aTher2: '',
+      aRoom1: '1', aG2Name: '', aG2Srv: v2s, aG2Time: hm(open + 90), aG2Room: String(r2), aG2Ther: 'th-b', aG2Ther2: '' });
+    getEl('aG2Ther')._cands = [{ id: 'th-b', name: 'Bina', ok: true }]; getEl('aG2Ther2List')._cands = [];
+    let seq = 0;
+    mock.rpc = n => n === 'staff_create_booking' ? { data: { status: 'ok', id: 'g' + (++seq), ref: 'R' + seq }, error: null } : { data: 'ok', error: null };
+    mock.handler = (table, ops) => ({ data: table === 'bookings' && ops.some(o => o[0] === 'insert') ? { id: 'g' + (++seq) } : [], error: null });
+    await run('dvAddBooking')(makeEl('btn'));
+    const w = mock.calls.filter(c => c.rpc === 'staff_create_booking' || (c.table === 'bookings' && c.op === 'insert'))
+      .map(c => c.rpc ? { notes: c.args.p_notes, name: c.args.p_name, start: c.args.p_start, srv: c.args.p_service, pm: c.args.p_payment_method, addon: c.args.p_addon_amt, disc: c.args.p_discount_amt }
+                      : { notes: c.args[0].notes, name: c.args[0].name, start: c.args[0].start_min, srv: c.args[0].service_id, addon: c.args[0].addon_amt });
+    assert.equal(w.length, 2, 'expected 2 bookings; alerts=' + JSON.stringify(dialogs.alerts));
+    const g1 = /\[\[GRP:([A-Za-z0-9]+):PRIMARY\]\]/.exec(w[0].notes), g2 = /\[\[GRP:([A-Za-z0-9]+):CHILD\]\]/.exec(w[1].notes);
+    assert.ok(g1 && g2 && g1[1] === g2[1], 'group tags: ' + w[0].notes + ' / ' + w[1].notes);
+    assert.deepEqual([w[0].name, w[1].name], ['Asha', 'Asha (Guest 2)']);
+    assert.deepEqual([w[0].start, w[1].start, w[0].srv, w[1].srv], [open + 60, open + 90, svc.id, svc2.id]);
+    assert.equal(w[1].addon, 0); if (v2) { assert.deepEqual([w[0].pm, w[1].pm, w[1].disc], ['upi', 'upi', 0]); }
+    const rooms = mock.calls.filter(c => c.rpc === 'assign_room').map(c => [c.args.p_booking_id, c.args.p_room]);
+    assert.deepEqual(rooms, [['g1', 1], ['g2', r2]], JSON.stringify(rooms));
+    const th = mock.calls.filter(c => c.rpc === 'assign_therapist').map(c => [c.args.p_booking_id, c.args.p_therapist_id, c.args.p_slot]);
+    assert.deepEqual(th, [['g2', 'th-b', 'primary']], JSON.stringify(th));
+    assert.ok(dialogs.alerts[0].includes('GROUP (2)'), dialogs.alerts[0]); assert.equal(getEl('aGuests').value, '1', 'Guests not reset');
+  }, defLine('dvAddBooking'));
+  await check('group booking refuses Membership as the group payment (covers one guest only)', async () => {
+    S.reset(); run('dvLoad=async function(){}');
+    S.setVals({ dvBranch: b0, aSrv: v1, aTime: hm(open + 60), aName: 'Asha', aPhone: '9876543210', aPayMethod: 'membership', aGuests: '2', aG2Srv: v2s, aG2Time: hm(open + 60) });
+    await run('dvAddBooking')(makeEl('btn'));
+    assert.equal(mock.calls.filter(c => c.rpc === 'staff_create_booking' || c.op === 'insert').length, 0); assert.match(dialogs.alerts[0] || '', /one guest only/);
+  }, defLine('dvAddBooking'));
+
+  const P = bk({ id: 'GP', loc_id: b0, start_min: open + 60, price: 2000, payment_method: 'pending', notes: 'Walk-in[[GRP:G9:PRIMARY]]', name: 'Asha', room_no: 1 });
+  const C = bk({ id: 'GC', loc_id: b0, start_min: open + 60, price: 1500, payment_method: 'pending', notes: 'Group with Asha[[GRP:G9:CHILD]]', name: 'Asha (Guest 2)', room_no: Math.min(2, k) });
+  await check('revenue: group counted ONCE (primary = 2000 + 1500, child = ₹0) — no double count in Net Revenue / Payment Modes', () => {
+    const paidRows = [{ ...P, payment_method: 'upi' }, { ...C, payment_method: 'upi' }];
+    assert.equal(run('bkNet')(paidRows[0], paidRows), 3500); assert.equal(run('bkNet')(paidRows[1], paidRows), 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(run('paymentModeTotals')(paidRows))), { upi: 3500 });
+    run(`DV.rows=${JSON.stringify(paidRows)}; DV.mbrSales=[]`); run('dvKpi()');
+    assert.ok(getEl('dvKpi').innerHTML.includes('Net Revenue</span> <span class="dv-kpi-v">' + money(3500) + '<'), 'KPI double counts');
+  }, defLine('bkNet'));
+  await check('Billing on a CHILD opens Guest 1\'s drawer; banner shows the Combined Group Total', () => {
+    S.reset(); run(`DV.rows=${JSON.stringify([P, C])}`);
+    run('dvBillingToggle')('GC'); assert.equal(run('dvDrawerKey'), 'GP|billing');
+    const h = run('dvDrawerEl').innerHTML; assert.ok(h.includes('GROUP (2)') && h.includes('Combined Group Total ' + money(3500)), h.slice(0, 500));
+  }, defLine('dvBillingToggle'));
+  await check('settling the PRIMARY marks every guest paid (child mirrors the mode) and revenue stays 3500; Membership refused for groups', async () => {
+    S.reset(); S.mock.rows.GP = { ...P }; S.mock.rows.GC = { ...C };
+    run(`DV.rows=${JSON.stringify([P, C])}; dvLoad=async function(){}`);
+    S.setVals({ 'bl-pm-GP': 'upi', 'bl-addon-GP': '', 'bl-addonamt-GP': '0', 'bl-disc-GP': '', 'bl-discamt-GP': '0', 'bl-mid-GP': '' });
+    await run('dvBillingSave')('GP', makeEl('btn'));
+    const upd = mock.calls.filter(c => c.rpc === 'update_booking_billing').map(c => [c.args.p_booking_id, c.args.p_payment_method]);
+    assert.deepEqual(upd, [['GP', 'upi'], ['GC', 'upi']], JSON.stringify(upd) + ' alerts=' + JSON.stringify(dialogs.alerts));
+    assert.equal(S.mock.rows.GC.payment_method, 'upi');
+    assert.deepEqual(JSON.parse(JSON.stringify(run('paymentModeTotals')([S.mock.rows.GP, S.mock.rows.GC]))), { upi: 3500 });
+    mock.calls.length = 0; S.setVals({ 'bl-pm-GP': 'membership', 'bl-mid-GP': 'm1' }); await run('dvBillingSave')('GP', makeEl('btn'));
+    assert.equal(mock.calls.filter(c => c.rpc === 'update_booking_billing').length, 0); assert.match(dialogs.alerts.pop(), /one guest only/);
+  }, defLine('dvBillingSave'));
+  await check('cards: primary "GROUP (2)" (+ PENDING while unpaid); child "GROUP · Paid via Guest 1", no PENDING, keeps Edit + End Therapy; ledger child ₹0', () => {
+    S.reset(); run(`DV.rows=${JSON.stringify([P, C])}; DV.branch=${JSON.stringify(b0)}; DV.date=${JSON.stringify(today)}; TH.roster=[]`); run('dvGrid()'); run('dvList()');
+    const g = getEl('dvGrid').innerHTML; const cardOf = id => { const i = g.indexOf(`data-bid="${id}"`); return g.slice(i, g.indexOf('data-bid=', i + 10) > -1 ? g.indexOf('data-bid=', i + 10) : undefined); };
+    const pc = cardOf('GP'), cc = cardOf('GC');
+    assert.ok(pc.includes('GROUP (2)') && pc.includes('PENDING'), 'primary card');
+    assert.ok(cc.includes('GROUP · Paid via Guest 1') && !cc.includes('PENDING'), 'child card');
+    assert.ok(cc.includes(`dvCardAction('GC','edit'`) && cc.includes(`dvCardAction('GC','end'`), 'child lost Edit / End Therapy');
+    const L = getEl('dvList').innerHTML; const rowOf = id => L.slice(L.indexOf(`id="bk-${id}"`), L.indexOf('</tr>', L.indexOf(`id="bk-${id}"`)));
+    assert.ok(rowOf('GC').includes('Paid via Guest 1') && rowOf('GC').includes(money(0)), 'child ledger row');
+    assert.ok(rowOf('GP').includes(money(3500)) && rowOf('GP').includes('GROUP (2)'), 'primary ledger row: ' + rowOf('GP'));
+  }, defLine('dvGrid'));
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1363,7 +1668,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 11; a++) {
+for (let a = 0; a <= 12; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

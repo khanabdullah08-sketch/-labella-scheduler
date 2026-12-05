@@ -6,8 +6,16 @@
    16. BILLING / PAYMENT EDITOR (update_booking_billing)
    ============================================================ */
 /* Billing opens as an inline drawer directly under the booking's Room View card (never in the bottom ledger). */
+/* GROUP: a CHILD booking is billed on its PRIMARY (Guest 1) — its Billing button opens Guest 1's drawer. */
+const blGroupExtra = b => bkNet(b, DV.rows) - ownNet(b);      // CHILD bookings' amounts carried by a PRIMARY (0 otherwise)
 function dvBillingToggle(id) {
-    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    let b = DV.rows.find(r => r.id === id); if (!b) return;
+    if (isGroupChild(b)) {
+        const p = groupPrimaryOf(b, DV.rows);
+        if (!p) { alert('This group guest is billed on Guest 1, but Guest 1\'s booking is no longer active. Ask a manager to bill it.'); return; }
+        if (typeof dvToast === 'function') dvToast('Group booking — the payment is taken on Guest 1 (' + p.name + ').', 'ok');
+        b = p; id = p.id;
+    }
     if (dvDrawerKey === id + '|billing') return dvDrawerClose();
     const d = dvDrawerOpen(id, 'billing', dvDrawerHead(b, 'Billing / Payment') + '<div class="dv-dr-body">' + blPanelHtml(b) + '</div>');
     if (parseSplitFromNotes(b.notes)) blSplitCalc2(id);
@@ -26,7 +34,7 @@ function blPanelHtml(b) {
     const splitA1  = existingSplit ? existingSplit[0].amt  : '';
     /* Feature 3: detect partial payment — pre-fill balance */
     const paidInfo = parsePaidFromNotes(b.notes);
-    const netTotal = (b.price || 0) + (b.addon_amt || 0) - (b.discount_amt || 0);
+    const netTotal = bkNet(b, DV.rows);
     const balanceDue = paidInfo ? Math.max(0, netTotal - paidInfo.amt) : 0;
     const partialBanner = paidInfo
         ? '<div class="text-[11px] bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-amber-900 font-semibold">' +
@@ -38,8 +46,16 @@ function blPanelHtml(b) {
     const pmOptsSplit = ['cash','upi','upi2','card','membership'].map(pm =>
         '<option value="' + pm + '"' + (splitPm2 === pm ? ' selected' : '') + '>' + (pmLabels[pm] || pm) + '</option>'
     ).join('');
+    const kids = parseGroupFromNotes(b.notes) ? groupMembers(b, DV.rows, 'CHILD') : [];
+    const groupBanner = kids.length
+        ? '<div class="text-[11px] bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-1 text-indigo-900 font-semibold">' +
+          'GROUP (' + (kids.length + 1) + ') — one payment for everyone: ' +
+          [b].concat(kids).map(x => esc(x.name) + ' ' + money(ownNet(x))).join(' + ') +
+          ' = <strong>Combined Group Total ' + money(netTotal) + '</strong>' + (GST_PCT ? ' + GST' : '') +
+          '. Saving here marks every guest paid (counted once).</div>'
+        : '';
     return '<div class="billing-panel space-y-2" data-id="' + id + '">' +
-        partialBanner +
+        groupBanner + partialBanner +
         '<div class="grid sm:grid-cols-2 gap-2 text-xs">' +
         '<div class="space-y-1">' +
         '<select id="bl-pm-' + id + '" onchange="blMembershipRowToggle(\'' + id + '\'); blGstRefresh(\'' + id + '\')" class="w-full p-2 border border-sand-200 rounded-lg">' + pmOpts + '</select>' +
@@ -81,7 +97,7 @@ function blSplitToggle(id) {
 }
 function blSplitCalc2(id) {
     const b = DV.rows.find(r => r.id === id); if (!b) return;
-    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0)) + blGroupExtra(b);
     /* Feature 3: if partial payment, split is on the balance only */
     const paidEntry = parsePaidFromNotes(b.notes);
     const net = paidEntry ? Math.max(0, fullNet - paidEntry.amt) : fullNet;
@@ -95,7 +111,7 @@ function blGstRefresh(id) {
     const el  = document.getElementById('bl-gst-' + id); if (!el) return;
     const b   = DV.rows.find(r => r.id === id); if (!b) return;
     const pm  = document.getElementById('bl-pm-' + id)?.value || 'pending';
-    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0));
+    const fullNet = Math.max(0, (b.price || 0) + (Number(document.getElementById('bl-addonamt-' + id)?.value) || 0) - (Number(document.getElementById('bl-discamt-' + id)?.value) || 0)) + blGroupExtra(b);
     /* Feature 3: GST is only on the new balance portion being collected */
     const paidEntry = parsePaidFromNotes(b.notes);
     const net = paidEntry ? Math.max(0, fullNet - paidEntry.amt) : fullNet;
@@ -131,7 +147,7 @@ async function dvBillingSave(id, btn) {
     /* Feature 3: if partial payment exists, split is on balance amount only */
     const splitOn = document.getElementById('bl-split-' + id)?.checked;
     const paidTagEntry = parsePaidFromNotes(b.notes);
-    const fullNet = Math.max(0, (b.price || 0) + addonAmt - discAmt);
+    const fullNet = Math.max(0, (b.price || 0) + addonAmt - discAmt) + blGroupExtra(b);   // group PRIMARY pays for every guest
     const balanceAmt = paidTagEntry ? Math.max(0, fullNet - paidTagEntry.amt) : fullNet;
     let finalPm = pm, splitNoteTag = '';
     if (splitOn) {
@@ -147,6 +163,10 @@ async function dvBillingSave(id, btn) {
     if (addonTxt.length > 80)      { alert('Add-on description max 80 characters.'); return; }
     if (discTxt.length > 80)       { alert('Discount reason max 80 characters.'); return; }
     if (discAmt < 0)               { alert('Discount amount cannot be negative.'); return; }
+    const groupKids = parseGroupFromNotes(b.notes) ? groupMembers(b, DV.rows, 'CHILD') : [];
+    if (groupKids.length && (pm === 'membership' || (splitOn && (document.getElementById('bl-sm2-' + id)?.value === 'membership')))) {
+        alert('A membership covers one guest only. For a group, bill Cash / UPI / Card here, or remove that guest from the group and redeem the membership on their own booking.'); return;
+    }
     if (finalPm === 'membership' && !membershipId) { alert('Look up and select a Membership or Gift Certificate first.'); return; }
 
     btn.disabled = true; btn.innerText = 'Saving…';
@@ -183,6 +203,19 @@ async function dvBillingSave(id, btn) {
         const nErr = await persistBookingNotes(id, newNotes);
         if (nErr) alert('Billing was saved, but the ' + (splitOn ? 'split-payment' : 'payment') + ' note could not be saved: ' + nErr);
     }
+    /* GROUP: mirror the payment mode onto every CHILD booking (keeps their own add-on / discount) so they show as
+       settled. Revenue is still counted once: paymentModeTotals / dvKpi skip CHILD rows and the PRIMARY carries the total. */
+    const childErrs = [];
+    for (const c of groupKids) {
+        if ((c.payment_method || 'pending') === finalPm) continue;
+        const r = await sb.rpc('update_booking_billing', {
+            p_booking_id: c.id, p_payment_method: finalPm,
+            p_addon_text: c.addon_text || null, p_addon_amt: c.addon_amt || 0,
+            p_discount_text: c.discount_text || null, p_discount_amt: c.discount_amt || 0, p_membership_id: null
+        });
+        if (r.error || r.data !== 'ok') childErrs.push(c.name + ': ' + (r.error ? r.error.message : r.data));
+    }
+    if (childErrs.length) alert('Guest 1 was billed for the whole group, but these guests could not be marked paid:\n' + childErrs.join('\n'));
     dvDrawerClose();
     dvLoad();
 }
