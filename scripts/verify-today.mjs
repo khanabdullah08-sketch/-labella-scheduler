@@ -9,7 +9,7 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 14 areas. READ-ONLY: never edits app code.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 15 areas. READ-ONLY: never edits app code.
  * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
@@ -19,7 +19,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { build } from './build.mjs';
+import { build, readGuide, minsToText as buildMinsToText } from './build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS_DIR = path.join(ROOT, 'src', 'js');
@@ -50,7 +50,8 @@ const AREAS = {
   11: 'Ops Command Center: header KPIs, capsule roster, booking ribbon, gradient Room View',
   12: 'Admin tab, membership revenue + branch-locked importer, group booking',
   13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management',
-  14: 'Save Hours branch uuid + live branch hours on load'
+  14: 'Save Hours branch uuid + live branch hours on load',
+  15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -1890,8 +1891,69 @@ async function area14(t, S) {
   }, defLine('minsToText'));
 }
 
+/* ================================================================== AREA 15 — Manager & Front-Desk Guide (docs + in-app Guide button) */
+async function area15(t, S) {
+  curArea = 15; S.reset();
+  const { run, getEl } = S;
+  const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const doc = fs.readFileSync(path.join(ROOT, 'docs', 'manager-guide.html'), 'utf8');
+  const md = fs.readFileSync(path.join(ROOT, 'MANAGER_GUIDE.md'), 'utf8');
+  const tj = JSON.parse(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8'));
+  const SECTIONS = ['Quick start &amp; screen overview', 'Therapist attendance &amp; rotation', 'Phone, walk-in &amp; group bookings',
+    'Managing live sessions in the Room View', 'Selling, redeeming &amp; importing memberships', 'Admin controls', 'Daily checklist &amp; quick answers'];
+  const MUST = ['Net Revenue', 'Discounts', 'Memberships', 'Payment Modes', 'Available', 'Busy', 'Not arrived', 'fewest sessions today', 'came in first',
+    'BOOKING RIBBON', '4-digit', 'Couples', 'Group bookings (2–6 guests)', 'Combined Group Total', 'PENDING', 'Edit', 'Billing', 'Split', '5% GST', 'End Therapy',
+    'No-Show', 'Cancel', 'Show Table View', 'CSV', '+ Membership', 'redemptions', 'Branch lock', 'Download Sample Template', 'Services &amp; Pricing',
+    'Rooms &amp; Hours', 'Save Hours', '+ Add Room', 'Save room names'];
+  await check('docs/manager-guide.html: standalone page, Warm Sand & Sage palette, @media print + @page A4 + print-color-adjust, all 7 sections', () => {
+    assert.match(doc, /^<!DOCTYPE html>/); assert.match(doc, /<!-- GUIDE:START[\s\S]*<!-- GUIDE:END -->/);
+    for (const c of ['#F5F3EE', '#FCFBF8', '#E2DDD5', '#2C2A29', '#3B6E5C']) assert.ok(doc.includes(c), c);
+    assert.ok(/@media print/.test(doc) && /@page \{ size: A4/.test(doc) && /print-color-adjust: exact/.test(doc), 'print CSS');
+    for (const s of SECTIONS) assert.ok(doc.includes(s), 'section: ' + s);
+    const miss = MUST.filter(w => !doc.includes(w)); assert.equal(miss.length, 0, 'missing topics: ' + miss.join(', '));
+    for (const c of ['Name', 'Contact', 'M-No', 'Amount', 'Sessions', 'SessionsRemaining', 'Purchase Date', 'ExpiryDate', 'New or Renewed']) assert.ok(doc.includes('<th>' + c + '</th>'), 'import column ' + c);
+  });
+  await check('MANAGER_GUIDE.md mirrors the guide: same 7 sections and the 9 import columns', () => {
+    const heads = [...md.matchAll(/^## (\d)\. (.+)$/gm)].map(m => m[1]); assert.deepEqual(heads, ['1', '2', '3', '4', '5', '6', '7']);
+    for (const s of SECTIONS) assert.ok(md.includes(s.replace(/&amp;/g, '&').replace(' in the Room View', '')), 'md section: ' + s);
+    assert.ok(md.includes('| Name | Contact | M-No | Amount | Sessions | SessionsRemaining | Purchase Date | ExpiryDate | New or Renewed |'));
+  });
+  await check('build injects the guide block (readGuide) into #mgBody of the staff console; same text as docs/manager-guide.html', () => {
+    const block = readGuide(); assert.ok(page.includes('<div id="mgBody" class="mg-scroll">' + block + '</div>'), 'guide not injected verbatim');
+    const body = page.slice(page.indexOf('<div id="mgBody"')); for (const s of SECTIONS) assert.ok(body.includes(s), s);
+    assert.ok(page.indexOf('id="mgModal"') > page.indexOf('<div id="dvModal"') && page.indexOf('id="mgModal"') < page.indexOf('<script src="config.js">'), 'modal must be a body-level sibling after #dvModal');
+  }, 'scripts/build.mjs (readGuide)');
+  await check('top-left console bar: "Guide" button right after the [Day View][Admin] tabs, before Branch, outside #dvTools (front desk + Admin view)', () => {
+    const bar = (page.match(/<div class="sticky top-0 z-30 dv-bar[\s\S]*?<div id="mpView"/) || [''])[0];
+    const pos = ['id="dvTabs"', 'id="dvGuideBtn"', 'id="dvTools"', 'id="dvBranch"', '>Refresh<'].map(x => bar.indexOf(x));
+    assert.ok(pos.every(p => p > -1), JSON.stringify(pos)); assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'order');
+    assert.match(bar, /<button id="dvGuideBtn" onclick="dvGuideOpen\(\)"[^>]*>Guide<\/button>/);
+  });
+  await check('dvGuideOpen shows the scrollable guide modal (scrolled to top); Close / Escape / backdrop close it', () => {
+    S.reset(); const m = getEl('mgModal'); m.classList.add('hidden'); getEl('mgBody').scrollTop = 500;
+    assert.equal(run('dvGuideOpen()'), true); assert.equal(m.classList.contains('hidden'), false); assert.equal(getEl('mgBody').scrollTop, 0);
+    assert.equal(run('dvGuideIsOpen()'), true); run('dvGuideClose()'); assert.equal(m.classList.contains('hidden'), true);
+    const src = fs.readFileSync(path.join(JS_DIR, 'room-view.js'), 'utf8'); assert.ok(/e\.key === 'Escape' && dvGuideIsOpen\(\)\) dvGuideClose\(\)/.test(src), 'Escape');
+    assert.match(page, /<div id="mgModal" class="hidden" role="dialog" aria-modal="true"[^>]*onclick="if\(event\.target===this\)dvGuideClose\(\)"/);
+    assert.match(page, /<button id="mgPrintBtn" type="button" onclick="dvGuidePrint\(\)"[^>]*>Print \/ Save PDF<\/button>/);
+  }, defLine('dvGuideOpen'));
+  await check('Print / Save PDF prints ONLY the guide: body.mg-printing hides everything else during window.print(), then is removed', () => {
+    S.reset(); const seen = []; S.ctx.print = () => seen.push(S.ctx.document.body.classList.contains('mg-printing'));
+    getEl('mgModal').classList.add('hidden'); run('dvGuidePrint()');
+    assert.deepEqual(seen, [true], 'class not set while printing'); assert.equal(S.ctx.document.body.classList.contains('mg-printing'), false, 'class left on');
+    assert.equal(getEl('mgModal').classList.contains('hidden'), false, 'guide not opened for printing');
+    assert.match(page, /body\.mg-printing > \*:not\(#mgModal\) \{ display: none !important; \}/); assert.match(page, /body\.mg-printing #mgModal \.mg-bar \{ display: none; \}/);
+    delete S.ctx.print;
+  }, defLine('dvGuidePrint'));
+  await check('build-time hours label wraps past midnight (closeMin ≥ 1440 → AM), e.g. Thalasso 1470 → "12:30 AM"', () => {
+    assert.deepEqual([buildMinsToText(1440), buildMinsToText(1470), buildMinsToText(690)], ['12:00 AM', '12:30 AM', '11:30 AM']);
+    assert.ok(page.includes('Operating Hours: ' + buildMinsToText(tj.rules.openMin) + ' – ' + buildMinsToText(tj.rules.closeMin) + ' daily.'), 'hours text');
+    if (tj.rules.closeMin >= 1440) assert.ok(!/Operating Hours: [^<]*PM daily/.test(page), 'past-midnight close shown as PM');
+  }, 'scripts/build.mjs (minsToText)');
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1915,7 +1977,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 14; a++) {
+for (let a = 0; a <= 15; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

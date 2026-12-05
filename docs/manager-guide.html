@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manager &amp; Front-Desk Operations Guide</title>
+<style>
+  html, body { margin: 0; background: #F5F3EE; }
+  @page { size: A4; margin: 14mm 14mm 16mm; }
+  @media print { html, body { background: #fff; } }
+</style>
+</head>
+<body>
+<!-- GUIDE:START — this block is also shown inside the staff console (Guide button). scripts/build.mjs copies it into
+     the page at build time, so edit the guide HERE only. Do not use double curly braces in this block. -->
+<div class="mg">
+<style>
+  .mg { --canvas:#F5F3EE; --panel:#FCFBF8; --line:#E2DDD5; --ink:#2C2A29; --muted:#6B655E; --sage:#3B6E5C; --sage-soft:#E7EFEA;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; color: var(--ink); font-size: 14px; line-height: 1.55;
+        max-width: 880px; margin: 0 auto; padding: 28px 28px 40px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .mg * { box-sizing: border-box; }
+  .mg-cover { background: var(--sage); color: #fff; border-radius: 16px; padding: 26px 28px; margin-bottom: 18px; }
+  .mg-cover h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -.01em; }
+  .mg-cover p { margin: 0; opacity: .92; }
+  .mg-cover .mg-kicker { text-transform: uppercase; letter-spacing: .12em; font-size: 11px; font-weight: 700; opacity: .8; margin-bottom: 6px; }
+  .mg h2 { font-size: 19px; margin: 30px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--sage); color: var(--ink); }
+  .mg h2 .mg-num { display: inline-block; min-width: 28px; height: 28px; line-height: 28px; text-align: center; border-radius: 8px; background: var(--sage); color: #fff; font-size: 14px; margin-right: 8px; vertical-align: 2px; }
+  .mg h3 { font-size: 15px; margin: 18px 0 6px; color: var(--sage); }
+  .mg p { margin: 6px 0; }
+  .mg ul, .mg ol { margin: 6px 0 10px; padding-left: 22px; }
+  .mg li { margin: 3px 0; }
+  .mg-role { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 9px; margin-left: 6px; vertical-align: 2px; background: var(--sage-soft); color: #2F5A4B; border: 1px solid #C9DBD2; }
+  .mg-role-admin { background: #EEF2FF; color: #3730A3; border-color: #C7D2FE; }
+  .mg-toc { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 18px; columns: 2; column-gap: 28px; }
+  .mg-toc ol { margin: 0; padding-left: 18px; } .mg-toc a { color: var(--ink); text-decoration: none; }
+  .mg-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin: 10px 0; break-inside: avoid; }
+  .mg-tip, .mg-warn { border-radius: 10px; padding: 9px 13px; margin: 10px 0; break-inside: avoid; }
+  .mg-tip { background: var(--sage-soft); border: 1px solid #C9DBD2; }
+  .mg-warn { background: #FEF3C7; border: 1px solid #F59E0B; }
+  .mg-tip b:first-child, .mg-warn b:first-child { margin-right: 4px; }
+  .mg-btn { display: inline-block; font-size: 12px; font-weight: 700; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); background: #fff; white-space: nowrap; }
+  .mg-steps { counter-reset: s; list-style: none; padding-left: 0; }
+  .mg-steps > li { counter-increment: s; position: relative; padding-left: 34px; margin: 7px 0; }
+  .mg-steps > li::before { content: counter(s); position: absolute; left: 0; top: 1px; width: 22px; height: 22px; border-radius: 50%; background: var(--sage); color: #fff; font-size: 12px; font-weight: 700; text-align: center; line-height: 22px; }
+  .mg table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 13px; break-inside: avoid; }
+  .mg th, .mg td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  .mg th { background: #F1EEE8; font-size: 12px; }
+  .mg-sw { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .mg-sw-free { background: #DCFCE7; color: #14532D; border: 1px solid #16A34A; }
+  .mg-sw-busy { background: #FEE2E2; color: #7F1D1D; border: 1px solid #DC2626; }
+  .mg-sw-off  { background: #E5E7EB; color: #374151; border: 1px solid #9CA3AF; }
+  .mg-sw-pend { background: #FEF3C7; color: #92400E; border: 1px solid #F59E0B; border-radius: 6px; }
+  .mg-sw-prog { background: linear-gradient(to bottom, #DCFCE7 0%, #DCFCE7 45%, #FEE2E2 45%, #FEE2E2 100%); color: #2C2A29; border: 1px solid #DC2626; border-radius: 6px; }
+  .mg-sw-grp  { background: #E0E7FF; color: #3730A3; border-radius: 4px; }
+  .mg-scrollx { overflow-x: auto; }
+  .mg table.mg-cols { font-size: 11.5px; } .mg table.mg-cols th, .mg table.mg-cols td { padding: 4px 6px; white-space: nowrap; }
+  .mg-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .mg-foot { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  @media (max-width: 700px) { .mg-grid2 { grid-template-columns: 1fr; } .mg-toc { columns: 1; } }
+  @media print {
+    .mg { max-width: none; padding: 0; font-size: 11.5pt; }
+    .mg-cover { border-radius: 0; }
+    .mg h2 { break-after: avoid; } .mg h3 { break-after: avoid; }
+    .mg-section + .mg-section { break-before: page; }
+    .mg a { color: inherit; text-decoration: none; }
+    .mg-scrollx { overflow: visible; } .mg table.mg-cols { font-size: 8.5pt; }
+  }
+</style>
+
+<header class="mg-cover">
+  <div class="mg-kicker">Staff Console · Operations Command Center</div>
+  <h1>Manager &amp; Front-Desk Operations Guide</h1>
+  <p>How to run the day: attendance, bookings, live sessions, billing, memberships and admin settings, step by step.</p>
+</header>
+
+<nav class="mg-toc" aria-label="Contents">
+  <ol>
+    <li><a href="#mg-1">Quick start &amp; screen overview</a></li>
+    <li><a href="#mg-2">Therapist attendance &amp; rotation</a></li>
+    <li><a href="#mg-3">Phone, walk-in &amp; group bookings</a></li>
+    <li><a href="#mg-4">Managing live sessions (Room View)</a></li>
+    <li><a href="#mg-5">Selling, redeeming &amp; importing memberships</a></li>
+    <li><a href="#mg-6">Admin controls (Owners &amp; GMs)</a></li>
+    <li><a href="#mg-7">Daily checklist &amp; quick answers</a></li>
+  </ol>
+</nav>
+
+<div class="mg-tip"><b>Who does what?</b> Front-desk staff use sections 1–5. Owners and General Managers also see the <span class="mg-btn">Admin</span> tab (section 6). The in-app <span class="mg-btn">Guide</span> button in the top bar always opens this guide.</div>
+
+<!-- ============================================================ 1 -->
+<section class="mg-section" id="mg-1">
+<h2><span class="mg-num">1</span>Quick start &amp; screen overview <span class="mg-role">Everyone</span></h2>
+<p>The console is one screen with three areas:</p>
+<ul>
+  <li><b>Top bar</b>: tabs, branch and date, tools, and the live numbers on the far right.</li>
+  <li><b>Therapist strip</b>: who is free, busy or not in yet.</li>
+  <li><b>Booking Ribbon (left) + Room View (right)</b>: take bookings and run the sessions on a timeline with one column per room.</li>
+</ul>
+
+<h3>Branch &amp; date switchers</h3>
+<ol class="mg-steps">
+  <li>Pick a <b>single branch</b> in the branch box to see its rooms, roster and bookings. "All branches" shows a quick occupancy overview (bookings per time slot per branch) only.</li>
+  <li>Pick any <b>date</b> to look back or ahead. Press <span class="mg-btn">Refresh</span> to reload at any time.</li>
+  <li>New bookings from the Booking Ribbon are always made for <b>today</b>, whichever date you are looking at.</li>
+</ol>
+
+<h3>Live numbers (top right)</h3>
+<table>
+  <tr><th style="width:26%">Box</th><th>What it shows</th></tr>
+  <tr><td><b>Bookings</b></td><td>Active bookings for the day (hover to see cancelled / no-show count).</td></tr>
+  <tr><td><b>Net Revenue</b></td><td>Money actually collected: paid bookings, the paid part of part-payments, and membership <i>sales</i>. Pending (unpaid) bookings and membership <i>redemptions</i> are not included. Hover to see the pending amount still to collect.</td></tr>
+  <tr><td><b>Memberships</b></td><td>Appears on days with membership sales: total of new / renewed packages sold that day at this branch.</td></tr>
+  <tr><td><b>Discounts</b></td><td>Total discounts given on paid bookings.</td></tr>
+  <tr><td><b>Payment Modes</b></td><td>Rupees per mode, e.g. <i>Cash ₹18,000 · UPI ₹16,000 · Card ₹8,500</i>. Use it to tally the cash drawer and the UPI / card machines. Adds up to Net Revenue.</td></tr>
+  <tr><td><b>GST</b> (LaBella only)</td><td>Grand total including 5% GST, which applies to the non-cash part of payments only.</td></tr>
+  <tr><td><b>In session</b></td><td>Rooms occupied right now / total rooms (today only).</td></tr>
+</table>
+<div class="mg-tip"><b>Tip:</b> If a booking is missing from Net Revenue, it is still marked <b>Pending</b>. Open its Billing and record the payment.</div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section class="mg-section" id="mg-2">
+<h2><span class="mg-num">2</span>Therapist attendance &amp; rotation <span class="mg-role">Everyone</span></h2>
+<p>The <b>Therapists</b> strip above the Room View shows one capsule per therapist on today's roster. The number in brackets is how many sessions she has done or has booked today.</p>
+<table>
+  <tr><th style="width:32%">Capsule</th><th>Meaning</th></tr>
+  <tr><td><span class="mg-sw mg-sw-free">Priya (2)</span></td><td><b>Available</b>: arrived and free now. Listed in arrival order, first in first.</td></tr>
+  <tr><td><span class="mg-sw mg-sw-busy">Neha (3) · 4:30 PM</span></td><td><b>Busy</b>: in a session. The time is when she is free again (back-to-back sessions are chained).</td></tr>
+  <tr><td><span class="mg-sw mg-sw-off">Sana (0)</span></td><td><b>Not arrived</b>, on leave, or shift ended. Always listed last.</td></tr>
+</table>
+
+<h3>Start of day</h3>
+<ol class="mg-steps">
+  <li>Yesterday's therapists are copied onto today's roster automatically, shown grey (not arrived).</li>
+  <li>When a therapist walks in, <b>click her capsule</b> and press <span class="mg-btn">Now</span> (or type the arrival time and press <span class="mg-btn">Save</span>). She turns green.</li>
+  <li>To add someone new for today, use <span class="mg-btn">+ Therapist</span> in the top bar: pick the branch, type the name and arrival time, and press <span class="mg-btn">Save therapist</span>.</li>
+</ol>
+
+<h3>During and end of day (click a capsule)</h3>
+<ul>
+  <li><span class="mg-btn">■ End shift now</span>: she leaves; she is no longer offered for new bookings. <span class="mg-btn">Reopen shift</span> undoes it.</li>
+  <li><span class="mg-btn">Mark on leave</span> / <span class="mg-btn">Back on duty</span>.</li>
+  <li><span class="mg-btn">remove</span> (click twice): take her off today's roster.</li>
+  <li><span class="mg-btn">Hide Roster</span> / <span class="mg-btn">Show Roster</span> collapses the strip.</li>
+</ul>
+
+<h3>How rotation works</h3>
+<p>When you take a booking, the Booking Ribbon <b>pre-selects the next therapist automatically</b>:</p>
+<ol>
+  <li>Only therapists who have arrived and are free for the whole session are offered.</li>
+  <li>The one with the <b>fewest sessions today</b> is chosen.</li>
+  <li>If two are equal, the one who <b>came in first</b> is chosen.</li>
+</ol>
+<p>A note under the therapist box says who was picked and why. You can always choose someone else. If the guest asked for a specific therapist, select her and tick <b>Client requested this therapist</b>.</p>
+</section>
+
+<!-- ============================================================ 3 -->
+<section class="mg-section" id="mg-3">
+<h2><span class="mg-num">3</span>Phone, walk-in &amp; group bookings <span class="mg-role">Everyone</span></h2>
+<p>The <b>Booking Ribbon</b> is the panel on the left. Click the vertical <span class="mg-btn">BOOKING RIBBON</span> tab to open or close it; closing it gives the Room View the full width. The console remembers your choice.</p>
+
+<h3>Returning guests</h3>
+<ul>
+  <li>Type the guest's <b>mobile number</b>: the 4-digit <b>ID</b> fills in from the last four digits and the guest card appears with past visits, preferences and any active <b>memberships / gift certificates</b>.</li>
+  <li>No phone? Type <b>NA</b> as the mobile and enter the guest's 4-digit ID instead.</li>
+</ul>
+
+<h3>A single booking</h3>
+<ol class="mg-steps">
+  <li>Choose <b>Booking type</b>: Phone booking or Walk-in. Leave <b>Guests</b> on 1.</li>
+  <li>Enter the guest name and mobile (or NA + ID).</li>
+  <li>Choose the <b>therapy</b> (with duration and price) and the <b>start time</b>. The pill shows when it ends.</li>
+  <li>Check the pre-selected <b>therapist</b> (see rotation above).</li>
+  <li>Choose the <b>payment</b>: Pending, Cash, UPI, UPI 2, Card or Membership / GC. Add an add-on or discount (with a reason) and notes if needed.</li>
+  <li>Press <span class="mg-btn">+ Add Booking</span>. The card appears in the <b>Unassigned</b> column; click it to give it a room.</li>
+</ol>
+<div class="mg-card"><b>Split payment:</b> tick <b>Split (2 modes)</b>, enter the amount for the first mode, choose the second mode; the rest is calculated for you (e.g. ₹2,000 cash + ₹3,000 UPI).</div>
+
+<h3>Couples therapy (1 room, 2 therapists)</h3>
+<p>Keep <b>Guests = 1</b>, pick the first therapist as normal and type the second therapist's name in <b>2nd therapist</b>. It stays one booking in one room with both therapists.</p>
+
+<h3>Group bookings (2–6 guests)</h3>
+<ol class="mg-steps">
+  <li>Set <b>Guests</b> to 2–6. Guest 1 uses the main fields above, plus a <b>Room</b> box.</li>
+  <li>A block appears for each extra guest: <b>name</b> (pre-filled as "<i>Guest 1's name</i> (Guest 2)"), <b>therapy</b>, <b>start time</b>, <b>room</b>, <b>Therapist 1</b> and optional <b>Therapist 2</b>. Each guest can have a different therapy, time and room.</li>
+  <li>The <b>Combined Group Total</b> appears above the payment. One payment covers everyone and is taken on <b>Guest 1</b> (membership cannot pay for a whole group).</li>
+  <li>Press <span class="mg-btn">+ Add Booking</span>. Each guest gets their own card:
+    <span class="mg-sw mg-sw-grp">GROUP (3)</span> on Guest 1 and <span class="mg-sw mg-sw-grp">GROUP · Paid via Guest 1</span> on the others.</li>
+</ol>
+<div class="mg-tip"><b>Good to know:</b> Pressing Billing on any guest of a group opens <b>Guest 1's</b> billing. When Guest 1 is paid, every guest shows as paid and the money is counted once. If a guest could not be saved (e.g. no room free), the message tells you which guest to add separately.</div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section class="mg-section" id="mg-4">
+<h2><span class="mg-num">4</span>Managing live sessions in the Room View <span class="mg-role">Everyone</span></h2>
+<p>Each room is a column; time runs downwards; the red <b>NOW</b> line shows the current time. Each card shows <i>start time · guest · minutes</i>, then the therapy, then the therapist(s).</p>
+<table>
+  <tr><th style="width:32%">Card colour</th><th>Meaning</th></tr>
+  <tr><td><span class="mg-sw mg-sw-prog">&nbsp;Green / Pink&nbsp;</span></td><td><b>Paid</b> session. Green = time already done, pink = time remaining; the split moves with the NOW line. Fully green when finished.</td></tr>
+  <tr><td><span class="mg-sw mg-sw-pend">PENDING</span> amber card</td><td>Payment not collected yet (or a balance is still due).</td></tr>
+  <tr><td>Dashed amber border</td><td>In the Unassigned column: no room yet. Click it to choose a room; double-click to edit.</td></tr>
+</table>
+
+<h3>Card buttons</h3>
+<div class="mg-grid2">
+  <div class="mg-card"><b><span class="mg-btn">Edit</span></b>: opens a drawer under the card to change the <b>therapy</b>, <b>start time</b>, <b>duration</b>, <b>room</b> (busy rooms are marked), <b>Therapist 1</b> and <b>Therapist 2</b>. Press <span class="mg-btn">Save Changes</span>. Upgrading to a longer or dearer session leaves the extra amount as a balance to collect.</div>
+  <div class="mg-card"><b><span class="mg-btn">Billing</span></b>: record the payment mode, a <b>split payment</b>, <b>add-ons</b> and <b>discounts</b>, or a membership / gift certificate. On LaBella the drawer shows the <b>5% GST</b> due on the non-cash part. Press <span class="mg-btn">Save Billing</span>.</div>
+  <div class="mg-card"><b><span class="mg-btn">End Therapy</span></b>: ends the session now, with no pop-up. The card turns green and the room and therapist(s) are free <b>immediately</b> for the next guest.</div>
+  <div class="mg-card"><b><span class="mg-btn">No-Show</span></b> / <b>Cancel</b>: click once (the button turns red and asks to confirm), then click again within 4 seconds. Cancel is inside the Edit drawer.</div>
+</div>
+<ul>
+  <li><b>Change a guest's name</b>: click the name on the card, type, press Enter (Esc to cancel).</li>
+  <li><b>Short sessions</b> (cards too small for buttons): click the card; the Edit drawer contains Billing, End Therapy, No-Show and Cancel too.</li>
+</ul>
+
+<h3>Table View, CSV and print</h3>
+<ul>
+  <li><span class="mg-btn">Show Table View</span> below the Room View opens a read-only list of the day: Time, Guest Name, Number, Therapy, Room, Therapist, Payment, Payment Mode. Click a row to jump to its card.</li>
+  <li><span class="mg-btn">CSV</span> in the top bar downloads the day for Excel; <span class="mg-btn">Print</span> prints the screen.</li>
+</ul>
+</section>
+
+<!-- ============================================================ 5 -->
+<section class="mg-section" id="mg-5">
+<h2><span class="mg-num">5</span>Selling, redeeming &amp; importing memberships <span class="mg-role">Everyone</span> <span class="mg-role mg-role-admin">Import: Owners &amp; GMs</span></h2>
+
+<h3>Sell or renew a membership (front desk)</h3>
+<ol class="mg-steps">
+  <li>Select the guest's <b>branch</b> in the top bar (a membership belongs to one branch).</li>
+  <li>Press <span class="mg-btn">+ Membership</span> in the top bar. The <b>Sell / Renew Membership</b> drawer opens with the branch locked.</li>
+  <li>Fill in: Guest Name, Contact, M-No (leave blank for the next number), Type <b>New</b> or <b>Renewed</b>, Amount (₹), Payment Mode (Cash / UPI / Card), Total Sessions, Remaining Sessions, Purchase Date (today by default) and Expiry Date.</li>
+  <li>Press <span class="mg-btn">Save membership</span>. The drawer closes and the sale appears straight away in <b>Net Revenue</b>, <b>Memberships</b> and the <b>Cash / UPI / Card</b> totals.</li>
+</ol>
+<div class="mg-card">
+  <b>Revenue rules</b>
+  <ul>
+    <li><b>Selling</b> a package with an amount = revenue on the purchase date, at that branch, in the chosen payment mode.</li>
+    <li><b>Amount 0</b> = record only (e.g. an old paper package being entered), no revenue.</li>
+    <li><b>Redeeming</b> a session with a membership is <b>not</b> revenue (it was paid when sold). If the guest also pays for an add-on, record it as a split (Membership + Cash/UPI/Card); only that part counts.</li>
+    <li><b>Renewed</b> uses the same M-No and adds to it. A New sale with an M-No that already exists is refused with a reminder to choose Renewed.</li>
+  </ul>
+</div>
+
+<h3>Redeem a session</h3>
+<ol class="mg-steps">
+  <li>In the Booking Ribbon (or the Billing drawer) choose payment <b>Membership / GC</b>.</li>
+  <li>Type the code (e.g. <b>M-3</b> or <b>GC-1</b>) and press <span class="mg-btn">Look up</span>. Remaining sessions are shown.</li>
+  <li>Save the booking. <b>Branch lock:</b> a membership is only found at the branch where it was sold.</li>
+</ol>
+
+<h3>Import existing members from Excel / CSV <span class="mg-role mg-role-admin">Owners &amp; GMs</span></h3>
+<ol class="mg-steps">
+  <li>Open <span class="mg-btn">Admin</span> → <b>Memberships &amp; Import</b>.</li>
+  <li>Choose the <b>Branch for this upload</b> (required; every row is locked to it) and the payment mode for rows that have an amount.</li>
+  <li>Press <span class="mg-btn">Download Sample Template</span> and fill it in. The 9 columns are:
+    <div class="mg-scrollx"><table class="mg-cols">
+      <tr><th>Name</th><th>Contact</th><th>M-No</th><th>Amount</th><th>Sessions</th><th>SessionsRemaining</th><th>Purchase Date</th><th>ExpiryDate</th><th>New or Renewed</th></tr>
+      <tr><td>Asha Verma</td><td>9876543210</td><td>M-1</td><td>0</td><td>10</td><td>6</td><td>2026-06-15</td><td>2027-06-14</td><td>New</td></tr>
+    </table></div>
+    Headers can be in any letter case. Dates may be 2026-06-15, 15/06/2026 or "15 Jun 2026". Old packages: Amount blank or 0 so they are not counted as revenue.</li>
+  <li>Choose the file (<b>.xlsx</b> or <b>.csv</b>; an old <b>.xls</b> must first be saved as .xlsx or CSV in Excel).</li>
+  <li>Check the preview: <span class="mg-sw mg-sw-free">OK</span> rows will import; <span class="mg-sw mg-sw-busy">red</span> rows have a problem (e.g. duplicate M-No, missing name) and are skipped; <span class="mg-sw mg-sw-pend">amber</span> notes are warnings only.</li>
+  <li>Press <span class="mg-btn">Confirm &amp; Import X Members</span>. Existing M-Nos at that branch are updated, new ones added.</li>
+</ol>
+</section>
+
+<!-- ============================================================ 6 -->
+<section class="mg-section" id="mg-6">
+<h2><span class="mg-num">6</span>Admin controls <span class="mg-role mg-role-admin">Owners &amp; GMs only</span></h2>
+<p>Press <span class="mg-btn">Admin</span> (top left). Four tabs keep everything on one screen: <b>Services &amp; Pricing</b> · <b>Rooms &amp; Hours</b> · <b>Memberships &amp; Import</b> · <b>Therapists</b>. Press <span class="mg-btn">Day View</span> to go back.</p>
+
+<h3>Services &amp; Pricing</h3>
+<ul>
+  <li>Use the <b>branch / menu</b> box, the <b>search</b> box and the <b>category pills</b> (All, Signature, Therapeutic…) to find a therapy.</li>
+  <li>Each therapy card shows all its durations on one line, e.g. <span class="mg-btn">60m ₹3500 ✓</span> <span class="mg-btn">90m ₹5000 ✓</span>.</li>
+  <li><b>Change a price</b>: type the new amount (the chip turns amber), then press <span class="mg-btn">Save changes</span> and confirm. Guests see it immediately; existing bookings keep their price.</li>
+  <li><b>Switch a duration off</b>: untick its ✓ and save. It disappears for guests and the front desk.</li>
+  <li><span class="mg-btn">+ Duration</span> adds a new length and price; <span class="mg-btn">Edit</span> changes the name, category, description or switches the whole therapy off; <span class="mg-btn">+ Add</span> in the toolbar creates a new therapy. These save straight away with their own button.</li>
+</ul>
+
+<h3>Rooms &amp; Hours</h3>
+<ul>
+  <li><b>Rename rooms</b>: pick the branch, type a name next to each room (e.g. "Couples Suite", "VIP 1"), press <span class="mg-btn">Save room names</span>. The Room View shows the new names at once; bookings stay in their rooms.</li>
+  <li><b>Add a room</b>: <span class="mg-btn">+ Add Room</span> (saved immediately; the branch can take one more booking at a time).</li>
+  <li><b>Remove a room</b>: only the last room, with <span class="mg-btn">Remove</span> clicked twice. It is refused while that room still has a booking today or later.</li>
+  <li><b>Opening hours</b>: set Open and Close for the branch. If you close after midnight, tick <b>Next day (past midnight)</b> (latest 6:00 AM). Press <span class="mg-btn">Save Hours</span>. The new hours are permanent: the guest booking page, the Booking Ribbon and the Room View use them from then on.</li>
+</ul>
+
+<h3>Memberships &amp; Import · Therapists</h3>
+<ul>
+  <li><b>Memberships &amp; Import</b>: the same sell / renew form for any branch, plus the Excel / CSV import (section 5).</li>
+  <li><b>Therapists</b>: everyone on file per branch. <span class="mg-btn">+ Add to today's roster</span> opens the attendance form on the Day View.</li>
+</ul>
+</section>
+
+<!-- ============================================================ 7 -->
+<section class="mg-section" id="mg-7">
+<h2><span class="mg-num">7</span>Daily checklist &amp; quick answers</h2>
+<div class="mg-grid2">
+  <div class="mg-card"><b>Opening</b>
+    <ul><li>Select your branch and today's date.</li><li>Mark each therapist's arrival (<span class="mg-btn">Now</span>).</li><li>Check today's bookings have rooms (Unassigned column empty).</li></ul></div>
+  <div class="mg-card"><b>During the day</b>
+    <ul><li>Take bookings in the Booking Ribbon.</li><li>Press <span class="mg-btn">End Therapy</span> as each session finishes.</li><li>Collect payment for every amber PENDING card.</li></ul></div>
+  <div class="mg-card"><b>Closing</b>
+    <ul><li>No amber PENDING cards left.</li><li>Tally the drawer and machines with <b>Payment Modes</b>.</li><li>End each therapist's shift; download the <span class="mg-btn">CSV</span> if needed.</li></ul></div>
+  <div class="mg-card"><b>Quick answers</b>
+    <ul>
+      <li><i>No rooms visible?</i> Choose a single branch, not "All".</li>
+      <li><i>"Fully booked"?</i> Every room is taken at that time; try another time.</li>
+      <li><i>Membership not found?</i> It was sold at another branch.</li>
+      <li><i>Therapist not offered?</i> She has not arrived, is busy, or her shift has ended.</li>
+      <li><i>Message asks to install a database update?</i> Contact your system administrator.</li>
+    </ul></div>
+</div>
+<p class="mg-foot">Manager &amp; Front-Desk Operations Guide · Staff Console. Open it any time with the <b>Guide</b> button in the top bar.</p>
+</section>
+</div>
+<!-- GUIDE:END -->
+</body>
+</html>

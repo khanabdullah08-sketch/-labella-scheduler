@@ -56,6 +56,13 @@
 - `minsToText` wraps past midnight (1470 → "12:30 AM", was "12:30 PM").
 - verify-today Area 14 (uuid argument, 600/1470 past-midnight save, Room View redraw, refusals, live hours override + invalid ignored, minsToText) → **298 PASS, 0 FAIL**.
 
+**Manager & Front-Desk Operations Guide (after `597f541`):**
+- **`docs/manager-guide.html`** is the single source: a standalone Warm Sand & Sage page with print CSS (`@page A4`, `print-color-adjust: exact`, one section per page). Open it in Safari → File → Export as PDF (or Print → Save as PDF) for a client hand-out. Sections: 1 quick start & live numbers · 2 therapist attendance & rotation · 3 phone / walk-in / couples / group bookings · 4 Room View cards, Edit / Billing / End Therapy / No-Show / Cancel, Table View, CSV · 5 sell / redeem / import memberships · 6 Admin (Services & Pricing, Rooms & Hours, Memberships & Import, Therapists) · 7 daily checklist & quick answers. Tenant-neutral text (LaBella-only GST is labelled).
+- **`MANAGER_GUIDE.md`** = Markdown copy of the same text. When the guide changes, edit the HTML first and mirror it in the Markdown.
+- **In-app Guide**: `scripts/build.mjs` `readGuide()` copies the block between `<!-- GUIDE:START -->` and `<!-- GUIDE:END -->` into `{{{guideHtml}}}` → `#mgBody` inside the body-level modal `#mgModal` (z-70, above `#dvModal`). The block must not contain double curly braces or `<script>` (the build fails if it does). Top-bar button `#dvGuideBtn` sits right after the Day View / Admin tabs, outside `#dvTools`, so front desk and the Admin view both have it. room-view.js: `dvGuideOpen` / `dvGuideClose` / `dvGuideIsOpen` (Escape and backdrop click close), `dvGuidePrint` adds `body.mg-printing` so `@media print` hides everything except the guide, removed on `afterprint`.
+- `scripts/build.mjs` `minsToText` now wraps past midnight too: the guest page's static "Operating Hours" / "Capped at" text for Thalasso (close 1470) read "12:30 PM", now "12:30 AM".
+- verify-today Area 15 (guide page + palette + print CSS + all topics and the 9 import columns, Markdown mirror, verbatim injection, button position, open / close / print-only, build-time past-midnight label) → **312 PASS, 0 FAIL**.
+
 ---
 
 ## 1. THE GOAL

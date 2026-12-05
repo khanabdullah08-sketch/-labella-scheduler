@@ -28,6 +28,22 @@
         .no-scrollbar::-webkit-scrollbar { display: none; }
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         @media print { #holdBar, .no-print { display: none !important; } }
+        /* In-app guide (Guide button): modal over the console; "Print / Save PDF" prints ONLY the guide */
+        #mgModal { position: fixed; inset: 0; z-index: 70; background: rgba(44, 42, 41, .45); display: flex; justify-content: center; padding: 24px; }
+        #mgModal.hidden { display: none; }
+        #mgModal .mg-panel { background: #F5F3EE; border: 1px solid #E2DDD5; border-radius: 16px; width: min(960px, 100%); max-height: 100%; display: flex; flex-direction: column; box-shadow: 0 20px 50px rgba(0,0,0,.25); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+        #mgModal .mg-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #FCFBF8; border-bottom: 1px solid #E2DDD5; color: #2C2A29; }
+        #mgModal .mg-bar-sub { font-size: 12px; color: #6B655E; }
+        #mgModal .mg-bar-btn { white-space: nowrap; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 8px; border: 1px solid #E2DDD5; background: #fff; color: #2C2A29; }
+        #mgModal .mg-bar-primary { margin-left: auto; background: #3B6E5C; border-color: #3B6E5C; color: #fff; }
+        #mgModal .mg-scroll { overflow-y: auto; }
+        @media print {
+            body.mg-printing > *:not(#mgModal) { display: none !important; }
+            body.mg-printing #mgModal { position: static; display: block; padding: 0; background: #fff; }
+            body.mg-printing #mgModal .mg-panel { border: 0; border-radius: 0; box-shadow: none; max-height: none; width: auto; display: block; background: #fff; }
+            body.mg-printing #mgModal .mg-bar { display: none; }
+            body.mg-printing #mgModal .mg-scroll { overflow: visible; }
+        }
         /* Ledger row click → flash the booking's Room View card (dvJumpToBooking) */
         .bk-highlight { outline: 2px solid #f59e0b; outline-offset: -1px; background: #fffbeb !important; }
         /* Alternating row shading for the booking table */
@@ -266,6 +282,7 @@
                     <button id="dvTabPrices" onclick="dvTab('prices')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-100 text-brand-800">Admin</button>
                 </span>
             </span>
+            <button id="dvGuideBtn" onclick="dvGuideOpen()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold" style="background:#E7EFEA;color:#2F5A4B;border:1px solid #C9DBD2" title="Manager &amp; Front-Desk Operations Guide">Guide</button>
             <div id="dvTools" class="contents">
             <select id="dvBranch" class="px-2 py-1.5 border border-sand-200 rounded-lg text-xs font-semibold"></select>
             <input id="dvDate" type="date" class="px-2 py-1.5 border border-sand-200 rounded-lg text-xs">
@@ -626,6 +643,19 @@
                 <div id="expList" class="space-y-1.5 text-xs"></div>
                 <div id="expSummary" class="text-xs font-semibold text-brand-900 border-t border-sand-200 pt-2"></div>
             </div>
+        </div>
+    </div>
+
+    <!-- MANAGER & FRONT-DESK GUIDE (Guide button). Content = docs/manager-guide.html, injected by scripts/build.mjs. -->
+    <div id="mgModal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="mgTitle" onclick="if(event.target===this)dvGuideClose()">
+        <div class="mg-panel">
+            <div class="mg-bar">
+                <strong id="mgTitle">Operations Guide</strong>
+                <span class="mg-bar-sub">Manager &amp; Front-Desk</span>
+                <button id="mgPrintBtn" type="button" onclick="dvGuidePrint()" class="mg-bar-btn mg-bar-primary">Print / Save PDF</button>
+                <button type="button" onclick="dvGuideClose()" class="mg-bar-btn">Close</button>
+            </div>
+            <div id="mgBody" class="mg-scroll">{{{guideHtml}}}</div>
         </div>
     </div>
 

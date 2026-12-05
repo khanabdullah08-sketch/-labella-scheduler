@@ -48,7 +48,7 @@ const get = (obj, dotted) => dotted.split('.').reduce((o, k) => (o == null ? und
 const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const pad2 = n => String(n).padStart(2, '0');
 export const minsToText = m => {
-  const h = Math.floor(m / 60), mm = m % 60;
+  const h = Math.floor(m / 60) % 24, mm = m % 60;        // past midnight (>= 1440) wraps: 1470 -> 12:30 AM
   return (h % 12 || 12) + ':' + pad2(mm) + ' ' + (h >= 12 ? 'PM' : 'AM');
 };
 /* { 50:'#f6f8f6',100:'#e3ebe3' }  — same shape the Tailwind config used before */
@@ -187,7 +187,8 @@ export function build({ tenant, outDir = path.join(ROOT, 'dist'), quiet = false 
     headerBadge: `${n} ${n === 1 ? t.labels.location : t.labels.locationPlural}`,
     hoursText: `${minsToText(t.rules.openMin)} \u2013 ${minsToText(t.rules.closeMin)} daily.`,
     closeText: minsToText(t.rules.closeMin),
-    colors: { brand: paletteLiteral(t.colors.brand), sand: paletteLiteral(t.colors.sand) }
+    colors: { brand: paletteLiteral(t.colors.brand), sand: paletteLiteral(t.colors.sand) },
+    guideHtml: readGuide()
   };
 
   /* render template: {{{x}}} = raw, {{x}} = HTML-escaped */
@@ -219,6 +220,18 @@ export function build({ tenant, outDir = path.join(ROOT, 'dist'), quiet = false 
 
   if (!quiet) console.log(`Built tenant "${tenant}" \u2192 ${path.relative(ROOT, outDir)}/  (${n} branches, ${Object.keys(catalog.menus).length} menus)`);
   return { outDir, html, appConfig };
+}
+
+/** The Manager & Front-Desk Operations Guide (docs/manager-guide.html, between <!-- GUIDE:START --> and <!-- GUIDE:END -->),
+ *  shown inside the staff console by the Guide button. One source for the printable page and the in-app guide. */
+export function readGuide() {
+  const file = path.join(ROOT, 'docs', 'manager-guide.html');
+  if (!fs.existsSync(file)) throw new Error('docs/manager-guide.html is missing (needed for the in-app Guide)');
+  const src = fs.readFileSync(file, 'utf8');
+  const m = src.match(/<!-- GUIDE:START[\s\S]*?-->([\s\S]*?)<!-- GUIDE:END -->/);
+  if (!m || !m[1].trim()) throw new Error('docs/manager-guide.html: GUIDE:START / GUIDE:END block not found');
+  if (/\{\{|<script/i.test(m[1])) throw new Error('docs/manager-guide.html: the guide block must not contain "{{" or <script>');
+  return m[1].trim();
 }
 
 /* run only when executed directly (so tests can import build()) */

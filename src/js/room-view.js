@@ -74,6 +74,7 @@ function dvInitPickers() {
 
     document.addEventListener('keydown', e => {
         if (e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); dvGate(); }
+        if (e.key === 'Escape' && dvGuideIsOpen()) dvGuideClose();
     });
     if (location.hash === '#staff') setTimeout(dvGate, 300);
     window.addEventListener('hashchange', () => { if (location.hash === '#staff') dvGate(); });
@@ -163,6 +164,27 @@ function dvShowAdd(force) {
     aUpdateBranchLabel();
 }
 /* "Show Table View" toggle for the Excel-style booking ledger under the Room View (collapsed by default). */
+/* ---- Manager & Front-Desk Guide (top-bar "Guide" button) ----
+   The guide text lives in docs/manager-guide.html and is built into #mgBody (scripts/build.mjs → readGuide). */
+const dvGuideIsOpen = () => { const m = document.getElementById('mgModal'); return !!m && !m.classList.contains('hidden'); };
+function dvGuideOpen() {
+    const m = document.getElementById('mgModal'); if (!m) return false;
+    dvCloseRoomPicker();
+    m.classList.remove('hidden');
+    const body = document.getElementById('mgBody'); if (body) body.scrollTop = 0;
+    const btn = document.getElementById('mgPrintBtn'); if (btn && btn.focus) btn.focus();
+    return true;
+}
+function dvGuideClose() { const m = document.getElementById('mgModal'); if (m) m.classList.add('hidden'); }
+/** Print only the guide (Safari: Print → PDF → Save as PDF). */
+function dvGuidePrint() {
+    if (!dvGuideIsOpen()) dvGuideOpen();
+    document.body.classList.add('mg-printing');
+    const done = () => { document.body.classList.remove('mg-printing'); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();                  // blocks until the print dialog closes in Safari / Chrome
+    if (!('onafterprint' in window)) done();
+}
 function dvTableShow(force) {
     const wrap = document.getElementById('dvList');
     const btn  = document.getElementById('dvTableToggle');
