@@ -12,3 +12,6 @@ dist/
 
 # Client-supplied source material (large binaries) stays on disk only
 client_inputs/*.pdf
+
+# Local session scratchpad (napkin skill)
+.claude/napkin.md
