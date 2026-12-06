@@ -383,7 +383,7 @@ function dvGrid() {
            Paid cards: progressive gradient — Sage #DCFCE7 = elapsed (above NOW), Pink #FEE2E2 = remaining (below NOW),
            sharp stop at pct = clamp((now − start) / duration × 100, 0, 100). Ended (End Therapy) = full sage.
            Pending payment: Amber #FEF3C7 + PENDING badge.
-           Text (sized for a 27" screen): line 1 "Time · Guest · XXm" · line 2 full therapy name · line 3 "Therapist 1 & Therapist 2".
+           Text (sized for a 27" screen): line 1 "Time · Guest · XXm" · line 2 full therapy name · line 3 "Therapist 1 & Therapist 2" · line 4 payment (dvCardPayText).
            Actions: Edit · Billing · End Therapy · No-Show (Edit / Billing open an inline drawer right under the card). */
         const makeBlock = (b, isUn) => {
             const top  = (b.start_min - openMin) * PX;
@@ -409,13 +409,14 @@ function dvGrid() {
                 (b.duration ? ` · <span class="dv-cdur">${b.duration}m</span>` : '') + badge + '</div>';
             const line2 = `<div class="dv-cl2" title="${srv}">${srv}${ended ? ' · ended ' + minsToText(b.actual_end_min) : ''}</div>`;
             const line3 = `<div class="dv-cl3">${ther || '<span class="dv-cmuted">No therapist</span>'}</div>`;
+            const line4 = `<div class="dv-cl4" title="Payment">${esc(dvCardPayText(b))}</div>`;
             const actions = `<div class="dv-cacts">` +
                 btn('edit', 'Edit', 'Edit session: therapy, time, duration, room, therapists') +
                 btn('billing', 'Billing', 'Payment, split payment, add-on, discount') +
                 (ended ? '<span class="dv-cbtn dv-cbtn-done">Ended ✓</span>'
                        : btn('end', 'End Therapy', 'End now: frees the room + therapist(s) immediately', 'dv-cbtn-end')) +
                 btn('noshow', 'No-Show', 'Mark as No-Show (click again to confirm)', 'dv-cbtn-ns') + '</div>';
-            const body = line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + (h >= 84 ? actions : '');
+            const body = line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + ((h >= 96 || (h >= 74 && h < 84)) ? line4 : '') + (h >= 84 ? actions : '');
             const common = `position:absolute;top:${top}px;left:3px;right:3px;height:${h}px;` +
                 `background:${bg};border:${brd};border-radius:6px;color:#2C2A29;` +
                 `overflow:hidden;padding:3px 6px;box-sizing:border-box;cursor:pointer;z-index:2;`;
@@ -467,6 +468,29 @@ function dvProgressBg(pct) {
     return `linear-gradient(to bottom,#DCFCE7 0%,#DCFCE7 ${p}%,#FEE2E2 ${p}%,#FEE2E2 100%)`;
 }
 
+/** Payment line of a Room View card (below the therapist): "Cash - ₹3,500" · split "Cash - ₹2,000 · UPI - ₹1,500" ·
+ *  part-paid "UPI - ₹1,500 · Pending ₹2,000" · unpaid "Pending - ₹3,500" · group guest "Group · Paid via Guest 1". Plain text (escape on output). */
+function dvCardPayText(b, rows) {
+    const g = parseGroupFromNotes(b.notes);
+    if (g && g.role === 'CHILD') return 'Group · Paid via Guest 1';
+    const pm = b.payment_method || 'pending', net = bkNet(b, rows || DV.rows);
+    if (pm === 'membership') return 'Membership';
+    const split = parseSplitFromNotes(b.notes), paid = parsePaidFromNotes(b.notes);
+    const part = (m, a) => pmShort(m) + ' - ' + money(a);
+    if (paid) {
+        const out = [];
+        if (paid.mode === 'split' && split) {
+            const tot = (split[0].amt + split[1].amt) || 1, a1 = Math.round(paid.amt * split[0].amt / tot);
+            out.push(part(split[0].mode, a1), part(split[1].mode, paid.amt - a1));
+        } else out.push(part(paid.mode === 'split' ? 'cash' : paid.mode, paid.amt));
+        const rest = Math.max(0, net - paid.amt);
+        if (rest > 0) out.push(pm === 'pending' ? 'Pending ' + money(rest) : part(pm, rest));
+        return out.join(' · ');
+    }
+    if (pm === 'pending') return 'Pending - ' + money(net);
+    if (split) return part(split[0].mode, split[0].amt) + ' · ' + part(split[1].mode, split[1].amt);
+    return part(pm, net);
+}
 /* Room View card actions. Everything stays inside the Room View: Edit / Billing open an inline drawer under the card. */
 function dvCardAction(id, kind, el) {
     dvCloseRoomPicker();

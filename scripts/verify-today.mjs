@@ -9,7 +9,7 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 16 areas. READ-ONLY: never edits app code.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 17 areas. READ-ONLY: never edits app code.
  * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
@@ -52,7 +52,8 @@ const AREAS = {
   13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management',
   14: 'Save Hours branch uuid + live branch hours on load',
   15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print',
-  16: 'Owner & Manager Dashboard: role gate, KPIs + splits, drill-down + Gemini, Pro lock'
+  16: 'Owner & Manager Dashboard: role gate, KPIs + splits, drill-down + Gemini, Pro lock',
+  17: 'Per-branch Services & Pricing + payment line on Room View cards'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -1760,13 +1761,15 @@ async function area13(t, S) {
   }, defLine('mpRender'));
   await check('toolbar: Branch/Menu switcher, search and category pills (All + distinct categories) filter the grid; price edits still mark Save', () => {
     loadModel(); run('mpRender()');
-    assert.ok(getEl('mpMenuSel').innerHTML.includes('value="zz_other"') && getEl('mpMenuSel').innerHTML.includes(`value="${S.cfg.branches[0].menu}"`), 'menu switcher');
+    for (const br of S.cfg.branches.filter(x => x.menu === S.cfg.branches[0].menu)) assert.ok(getEl('mpMenuSel').innerHTML.includes(`value="${br.id}"`), 'switcher lists branch ' + br.id);
+    const lastBr = S.cfg.branches[S.cfg.branches.length - 1].id; run(`LOCATIONS[LOCATIONS.length-1].menu='zz_other'`); run('mpRender()');   // give the last branch its own menu
     const pills = getEl('mpCatPills').innerHTML; assert.deepEqual([...pills.matchAll(/>([^<]+)<\/button>/g)].map(m => m[1]), ['All', 'Signature', 'Therapeutic', 'Relaxation']);
     assert.ok(/ad-pill ad-pill-on[^>]*>All</.test(pills));
     run(`mpFilter('cat','Therapeutic')`); let h = getEl('mpBody').innerHTML; assert.ok(h.includes('Deep Tissue') && !h.includes('Royal Ritual'), 'category filter');
     run(`mpFilter('cat','All'); mpFilter('q','royal')`); h = getEl('mpBody').innerHTML; assert.ok(h.includes('Royal Ritual') && !h.includes('Deep Tissue'), 'search');
-    run(`mpFilter('q',''); mpFilter('menu','zz_other')`); h = getEl('mpBody').innerHTML; assert.ok(h.includes('Elsewhere Only') && !h.includes('Royal Ritual'), 'menu switch');
-    run(`mpFilter('menu',${JSON.stringify(S.cfg.branches[0].menu)})`); run(`mpEdit('o1','price','3700')`);
+    run(`mpFilter('q',''); mpFilter('menu',${JSON.stringify(lastBr)})`); h = getEl('mpBody').innerHTML; assert.ok(h.includes('Elsewhere Only') && !h.includes('Royal Ritual'), 'menu switch');
+    run(`LOCATIONS[LOCATIONS.length-1].menu=${JSON.stringify(S.cfg.branches[S.cfg.branches.length - 1].menu)}`);
+    run(`mpFilter('menu',${JSON.stringify(S.cfg.branches[0].id)})`); run(`mpEdit('o1','price','3700')`);
     assert.equal(getEl('mpSave').disabled, false); assert.equal(getEl('mpSave').innerText, 'Save 1 change'); assert.ok(getEl('mpRow_o1').classList.contains('mp-dur-dirty'));
     run('mpAddForSelected()'); assert.equal(run('MP.form.kind'), 'add'); assert.deepEqual(JSON.parse(JSON.stringify(run('MP.form.menus'))), [S.cfg.branches[0].menu]);
     run('MP.form=null; MP.model=null; MP.rows={}; MP.canEdit=false');
@@ -2083,8 +2086,89 @@ async function area16(t, S) {
   });
 }
 
+
+/* ================================================================== AREA 17 — per-branch Services & Pricing + payment line on Room View cards */
+async function area17(t, S) {
+  curArea = 17; S.reset();
+  const { run, getEl, mock, dialogs } = S;
+  const brs = S.cfg.branches.map(b => ({ id: b.id, menu: b.menu }));
+  const restoreMenus = () => run(`${JSON.stringify(brs)}.forEach((b,i)=>{LOCATIONS[i].menu=b.menu})`);
+  const perBranchModel = () => {                              // post-migration shape: every branch owns a menu
+    S.reset(); run('MP.canEdit=true; MP.filter=null');
+    brs.forEach((b, i) => run(`LOCATIONS[${i}].menu='pb_${b.id}'`));
+    const m = { menus: brs.map((b, i) => ({ id: 'mn' + i, code: 'pb_' + b.id, name: 'Menu ' + b.id })),
+      services: brs.map((b, i) => ({ id: 'sv' + i, menu_id: 'mn' + i, code: 'thai', category: 'Signature', name: 'Thai Massage', description: '', sort: 1, active: true })),
+      options: brs.map((b, i) => ({ id: 'op' + i, service_id: 'sv' + i, duration_min: 60, price: 3000, active: true })) };
+    run(`MP.model=${JSON.stringify(m)}; MP.rows={}; for (const op of MP.model.options) MP.rows[op.id]={id:op.id,serviceId:op.service_id,duration:op.duration_min,orig:{price:op.price,active:!!op.active},raw:String(op.price),active:!!op.active};`);
+  };
+  await check('migration 20261206000300 gives every branch its own menu (clones services + durations/prices; first branch keeps the original); get_catalog returns the menu per branch', () => {
+    const m = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261206000300_per_branch_menus.sql'), 'utf8');
+    assert.match(m, /row_number\(\) over \(partition by br\.menu_id order by br\.sort, br\.code\)/); assert.match(m, /continue when b\.rn = 1/);
+    assert.match(m, /insert into public\.menus/); assert.match(m, /insert into public\.services/); assert.match(m, /insert into public\.service_options/); assert.match(m, /update public\.branches set menu_id = v_new where id = b\.id/);
+    const c = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261206000100_branch_room_names.sql'), 'utf8');
+    assert.ok(c.includes("'menu', m.code") && c.includes('join public.menus m on m.id = b.menu_id'), 'catalog must expose each branch\'s own menu');
+  });
+  await check('Admin → Services & Pricing lists EVERY branch separately (value = branch id, no combined "A, B, C" entry)', () => {
+    perBranchModel(); run('mpRender()'); const h = getEl('mpMenuSel').innerHTML;
+    assert.equal((h.match(/<option /g) || []).length, brs.length, 'one option per branch');
+    for (const b of S.cfg.branches) assert.ok(h.includes(`value="${b.id}"`) && h.includes(`>${b.name || b.shortName}`), b.id);
+    assert.ok(!h.includes('shared menu') && !/ · /.test(h), 'no combined entry'); restoreMenus();
+  }, defLine('mpMenusOrdered'));
+  await check('editing one branch\'s price touches ONLY that branch: dirty row, save writes only its option, other branches keep their price', async () => {
+    if (brs.length < 2) return 'single-branch tenant';
+    perBranchModel(); run('mpRender()'); const last = brs.length - 1;
+    run(`mpFilter('menu',${JSON.stringify(brs[last].id)})`); run(`mpEdit('op${last}','price','3800')`);
+    assert.equal(getEl('mpSave').innerText, 'Save 1 change');
+    mock.handler = (table, ops) => table === 'service_options' ? { data: [{ id: 'op' + last, price: 3800, active: true }], error: null } : { data: [], error: null };
+    await run('mpSave')(makeEl('btn'));
+    const ups = mock.calls.filter(c => c.table === 'service_options' && c.op === 'update');
+    assert.equal(ups.length, 1, 'exactly one option written'); assert.ok(JSON.stringify(ups[0].ops).includes('"op' + last + '"') && JSON.stringify(ups[0].args).includes('3800'));
+    assert.equal(run(`MP.model.options.find(o=>o.id==='op${last}').price`), 3800);
+    for (let i = 0; i < last; i++) assert.equal(run(`MP.model.options.find(o=>o.id==='op${i}').price`), 3000, 'branch ' + brs[i].id + ' must be untouched');
+    run(`mpFilter('menu',${JSON.stringify(brs[0].id)})`); assert.ok(getEl('mpBody').innerHTML.includes('value="3000"') && !getEl('mpBody').innerHTML.includes('value="3800"'));
+    restoreMenus();
+  }, defLine('mpSave'));
+  await check('a menu still shared by several branches is flagged "⚠ shared menu" and saving asks for confirmation first', async () => {
+    if (brs.length < 2) return 'single-branch tenant';
+    S.reset(); run('MP.canEdit=true; MP.filter=null'); brs.forEach((b, i) => run(`LOCATIONS[${i}].menu='shared_x'`));
+    run(`MP.model={menus:[{id:'mn0',code:'shared_x',name:'Shared'}],services:[{id:'sv0',menu_id:'mn0',code:'a',category:'Signature',name:'Thai',description:'',sort:1,active:true}],options:[{id:'op0',service_id:'sv0',duration_min:60,price:3000,active:true}]}; MP.rows={op0:{id:'op0',serviceId:'sv0',duration:60,orig:{price:3000,active:true},raw:'3000',active:true}}`);
+    run('mpRender()'); assert.ok(getEl('mpMenuSel').innerHTML.includes('⚠ shared menu (' + brs.length + ' branches)'));
+    run(`mpEdit('op0','price','3100')`); dialogs.confirms.length = 0; dialogs.confirms.push; S.ctx.confirm = m => { dialogs.confirms.push(String(m)); return false; };
+    await run('mpSave')(makeEl('btn')); assert.ok(/still shared by \d+ branches/.test(dialogs.confirms[0] || ''), 'no shared warning');
+    assert.equal(mock.calls.filter(c => c.table === 'service_options').length, 0, 'declined → nothing written');
+    S.ctx.confirm = m => { dialogs.confirms.push(String(m)); return true; }; restoreMenus();
+  });
+
+  /* ---------- payment line on Room View cards ---------- */
+  const b0 = S.cfg.branches[0].id, open0 = run(`openOf(${JSON.stringify(b0)})`);
+  const pay = (o) => run(`dvCardPayText(${JSON.stringify(bk({ price: 3500, ...o }))}, [])`);
+  const m$ = n => run(`money(${n})`);
+  await check('dvCardPayText: single mode, split, partial, pending, membership and group guest', () => {
+    assert.equal(pay({ payment_method: 'cash' }), 'Cash - ' + m$(3500)); assert.equal(pay({ payment_method: 'upi' }), 'UPI - ' + m$(3500)); assert.equal(pay({ payment_method: 'card' }), 'Card - ' + m$(3500));
+    assert.equal(pay({ payment_method: 'upi', notes: 'x [[SP:cash:2000:upi:1500]]' }), 'Cash - ' + m$(2000) + ' · UPI - ' + m$(1500));
+    assert.equal(pay({ payment_method: 'pending', notes: 'x [[PAID:1500:upi]]' }), 'UPI - ' + m$(1500) + ' · Pending ' + m$(2000));
+    assert.equal(pay({ payment_method: 'pending' }), 'Pending - ' + m$(3500)); assert.equal(pay({ payment_method: 'membership' }), 'Membership');
+    assert.equal(pay({ payment_method: 'cash', notes: '[[GRP:G1:CHILD]]' }), 'Group · Paid via Guest 1');
+    assert.equal(pay({ payment_method: 'cash', addon_amt: 500, addon_text: 'Hot Stone', discount_amt: 200 }), 'Cash - ' + m$(3800), 'net of add-on and discount');
+  }, defLine('dvCardPayText'));
+  await check('Room View card shows the payment line (4th line, under the therapist, above the buttons); billing changes refresh it; short cards drop it before the buttons', () => {
+    S.reset();
+    const mk = (o) => bk({ loc_id: b0, room_no: 1, start_min: open0 + 60, therapist_id: null, therapist_name: 'Asha', price: 3500, ...o });
+    const render = rows => { run(`DV.rows=${JSON.stringify(rows)}; DV.branch=${JSON.stringify(b0)}; DV.date=${JSON.stringify(ymd(new Date()))}`); run('dvGrid()'); return getEl('dvGrid').innerHTML; };
+    let h = render([mk({ payment_method: 'cash', notes: 'None' })]);
+    const i3 = h.indexOf('class="dv-cl3"'), i4 = h.indexOf('class="dv-cl4"'), ia = h.indexOf('class="dv-cacts"');
+    assert.ok(i3 > 0 && i4 > i3 && ia > i4, 'order: therapist → payment → buttons'); assert.ok(h.includes('Cash - ' + m$(3500)));
+    for (const x of ['>Edit<', '>Billing<', '>End Therapy<', '>No-Show<']) assert.ok(h.includes(x), x);
+    const row = mk({ payment_method: 'pending', notes: 'None' }); h = render([row]); assert.ok(h.includes('Pending - ' + m$(3500)));
+    h = render([{ ...row, payment_method: 'upi', notes: 'x [[SP:cash:2000:upi:1500]]' }]); assert.ok(h.includes('Cash - ' + m$(2000) + ' · UPI - ' + m$(1500)) && !h.includes('Pending - '), 'billing update refreshes the line');
+    h = render([mk({ duration: 45, payment_method: 'cash' })]); assert.ok(h.includes('dv-cacts') && !h.includes('class="dv-cl4"'), '45-min card keeps the buttons');
+    h = render([mk({ duration: 30, payment_method: 'cash' })]); assert.ok(!h.includes('dv-cacts'), '30-min card: no buttons');
+    assert.match(fs.readFileSync(path.join(JS_DIR, 'billing.js'), 'utf8'), /dvLoad\(\);/, 'billing save reloads the day (card refresh)');
+  }, defLine('dvGrid'));
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16, area17];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -2108,7 +2192,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 16; a++) {
+for (let a = 0; a <= 17; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

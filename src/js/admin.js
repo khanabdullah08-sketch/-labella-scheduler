@@ -76,35 +76,38 @@ function adTab(which) {
 
 /* ---- Services & Pricing: menu switcher, search, category pills, 2-column cards with every duration on ONE row ---- */
 function mpFilter(field, value) {
-    MP.filter = Object.assign({ menu: '', q: '', cat: 'All' }, MP.filter || {});
-    MP.filter[field] = value;
-    if (field === 'menu') MP.filter.cat = 'All';
+    MP.filter = Object.assign({ menu: '', branch: '', q: '', cat: 'All' }, MP.filter || {});
+    if (field === 'menu') { MP.filter.branch = value; MP.filter.cat = 'All'; }     // the switcher lists BRANCHES (value = branch id)
+    else MP.filter[field] = value;
     mpRender();
 }
-/** Menus in branch order, labelled with their branches. */
+/** One entry per BRANCH (in branch order) with that branch's menu; `shared` = how many branches still use the same menu
+ *  (1 after migration 20261206000300 gave every branch its own copy). */
 function mpMenusOrdered() {
-    const rank = code => { const i = LOCATIONS.findIndex(l => l.menu === code); return i < 0 ? 999 : i; };
-    return [...MP.model.menus].sort((a, b) => rank(a.code) - rank(b.code)).map(m => {
-        const br = LOCATIONS.filter(l => l.menu === m.code).map(l => l.shortName || l.name);
-        return { ...m, label: br.length ? br.join(' · ') : m.name };
-    });
+    const out = [];
+    for (const l of LOCATIONS) {
+        const menu = MP.model.menus.find(m => m.code === l.menu); if (!menu) continue;
+        out.push({ ...menu, branchId: l.id, label: l.name || l.shortName || l.id, shared: LOCATIONS.filter(x => x.menu === l.menu).length });
+    }
+    return out;
 }
 function mpAddForSelected() {
     if (!MP.model) return;
     const menus = mpMenusOrdered(); const f = MP.filter || {};
-    const m = menus.find(x => x.code === f.menu) || menus[0];
+    const m = menus.find(x => x.branchId === f.branch) || menus[0];
     if (m) mpOpenAdd(m.code);
 }
 function mpRender() {
     if (!MP.model) return;
     const { services, options } = MP.model;
     const menus = mpMenusOrdered();
-    const f = MP.filter = Object.assign({ menu: '', q: '', cat: 'All' }, MP.filter || {});
-    if (!menus.some(m => m.code === f.menu)) f.menu = menus.length ? menus[0].code : '';
-    const menu = menus.find(m => m.code === f.menu);
+    const f = MP.filter = Object.assign({ menu: '', branch: '', q: '', cat: 'All' }, MP.filter || {});
+    if (!menus.some(m => m.branchId === f.branch)) f.branch = menus.length ? menus[0].branchId : '';
+    const menu = menus.find(m => m.branchId === f.branch);
+    f.menu = menu ? menu.code : '';
     /* toolbar: menu switcher + category pills (search box keeps its own value while typing) */
     const sel = document.getElementById('mpMenuSel');
-    if (sel) { sel.innerHTML = menus.map(m => `<option value="${esc(m.code)}">${esc(m.label)} — ${esc(m.name)}</option>`).join(''); sel.value = f.menu; }
+    if (sel) { sel.innerHTML = menus.map(m => `<option value="${esc(m.branchId)}">${esc(m.label)}${m.shared > 1 ? ' ⚠ shared menu (' + m.shared + ' branches)' : ''}</option>`).join(''); sel.value = f.branch; }
     const inMenu = menu ? services.filter(sv => sv.menu_id === menu.id && options.some(op => op.service_id === sv.id)) : [];
     const cats = ['All', ...new Set(inMenu.map(sv => sv.category).filter(Boolean))];
     if (!cats.includes(f.cat)) f.cat = 'All';
@@ -364,6 +367,8 @@ async function mpSave(btn) {
         const br = menu ? LOCATIONS.filter(l => l.menu === menu.code).map(l => l.shortName || l.name).join('/') : '';
         return (br ? br + ' · ' : '') + (sv ? sv.name : 'Treatment') + ' ' + r.duration + ' min';
     };
+    const sharedHit = mpMenusOrdered().find(m => m.shared > 1 && dirty.some(r => (MP.model.services.find(x => x.id === r.serviceId) || {}).menu_id === m.id));
+    if (sharedHit && !confirm('This menu is still shared by ' + sharedHit.shared + ' branches, so saving changes all of them.\nRun migration 20261206000300 to give each branch its own menu. Save anyway?')) return;
     const bad = dirty.filter(r => !mpPriceOk(r.raw));
     if (bad.length) {
         alert('Enter a whole-rupee price between 1 and ' + MP_MAX_PRICE.toLocaleString(CFG.locale.numberLocale) + ' for:\n' + bad.map(nameOf).join('\n'));
