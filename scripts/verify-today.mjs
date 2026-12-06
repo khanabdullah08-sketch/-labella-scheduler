@@ -2091,6 +2091,7 @@ async function area16(t, S) {
 async function area17(t, S) {
   curArea = 17; S.reset();
   const { run, getEl, mock, dialogs } = S;
+  const v2 = S.cfg.backend === 'v2';
   const brs = S.cfg.branches.map(b => ({ id: b.id, menu: b.menu }));
   const restoreMenus = () => run(`${JSON.stringify(brs)}.forEach((b,i)=>{LOCATIONS[i].menu=b.menu})`);
   const perBranchModel = () => {                              // post-migration shape: every branch owns a menu
@@ -2108,6 +2109,19 @@ async function area17(t, S) {
     const c = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261206000100_branch_room_names.sql'), 'utf8');
     assert.ok(c.includes("'menu', m.code") && c.includes('join public.menus m on m.id = b.menu_id'), 'catalog must expose each branch\'s own menu');
   });
+  await check('loadLiveCatalog applies each branch\'s own live menu code (tenant.json\'s shared code is overridden) → no "shared menu" flag, booking page uses the branch menu', async () => {
+    if (!v2) return 'legacy backend: no live catalog';
+    S.reset(); const a = brs[0].id, c = brs[brs.length - 1].id; if (a === c) return 'single-branch tenant';
+    const catalog = { tenant: {}, menus: { shared_old: [{ id: 'x', cat: 'C', name: 'Old', options: [{ duration: 60, price: 1000 }] }], [`pb_${a}`]: [{ id: 'x', cat: 'C', name: 'A only', options: [{ duration: 60, price: 1100 }] }], [`pb_${c}`]: [{ id: 'x', cat: 'C', name: 'C only', options: [{ duration: 60, price: 1300 }] }] },
+      branches: brs.map(b => ({ id: b.id, menu: b.id === a ? `pb_${a}` : b.id === c ? `pb_${c}` : 'shared_old' })) };
+    mock.rpc = n => n === 'get_catalog' ? { data: catalog, error: null } : { data: 'ok', error: null };
+    run(`${JSON.stringify(brs)}.forEach((b,i)=>{LOCATIONS[i].menu='thal_shared'})`);
+    assert.equal(await run('loadLiveCatalog()'), true);
+    assert.equal(run(`LOCATIONS[0].menu`), `pb_${a}`); assert.equal(run(`LOCATIONS[LOCATIONS.length-1].menu`), `pb_${c}`);
+    assert.equal(run(`menuFor(${JSON.stringify(c)})[0].name`), 'C only'); assert.equal(run(`menuFor(${JSON.stringify(a)})[0].name`), 'A only');
+    run('MP.canEdit=true; MP.filter=null'); run(`MP.model={menus:[{id:'m1',code:'pb_${a}',name:'A'},{id:'m2',code:'pb_${c}',name:'C'}],services:[],options:[]}`);
+    assert.ok(run('mpMenusOrdered()').every(m => m.shared === 1), 'still flagged shared'); restoreMenus();
+  }, defLine('loadLiveCatalog'));
   await check('Admin → Services & Pricing lists EVERY branch separately (value = branch id, no combined "A, B, C" entry)', () => {
     perBranchModel(); run('mpRender()'); const h = getEl('mpMenuSel').innerHTML;
     assert.equal((h.match(/<option /g) || []).length, brs.length, 'one option per branch');

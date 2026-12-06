@@ -99,6 +99,9 @@ async function loadLiveCatalog() {
         if (Array.isArray(data.branches)) for (const br of data.branches) if (br && br.id) {
             applyBranchRooms(br.id, br.rooms, br.roomNames);
             applyBranchHours(br.id, br.openMin, br.closeMin);
+            /* each branch's OWN menu (migration 20261206000300): tenant.json only knows the old shared code */
+            const loc = LOCATIONS.find(l => l.id === br.id);
+            if (loc && typeof br.menu === 'string' && br.menu && live[br.menu]) loc.menu = br.menu;
         }
         MENU_LIST = { ...CFG.menus, ...live };
         indexMenus();
