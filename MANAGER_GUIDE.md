@@ -189,6 +189,14 @@ Press **Admin** (top left). Four tabs keep everything on one screen: **Services 
 - **Memberships & Import**: the same sell / renew form for any branch, plus the Excel / CSV import (section 5).
 - **Therapists**: everyone on file per branch. **+ Add to today's roster** opens the attendance form on the Day View.
 
+### Owner & Manager Dashboard (Owners & GMs only)
+Press **Dashboard** (between Day View and Admin). Front-desk staff never see it.
+- **Filters**: pick one branch or **All branches**, and **Today / This Week / This Month / Last 30 Days**. **Export CSV** saves what is on screen.
+- **Top row**: Net Revenue (with the % change against the previous period), Completed sessions (and membership sessions redeemed), Average Ticket (with room occupancy), Membership Sales (count and GST) and Discounts (% of gross). Membership redemptions are never counted as revenue.
+- **Payment & Branch Split** shows Cash / UPI / Card and each branch's share; **Top Services & Add-ons** also shows Phone / Walk-in / Web bookings.
+- **Click any card** to open the side drawer: branch-by-branch comparison, a daily trend chart and the top drivers. **Get Gemini AI Suggestions to Improve** returns 3 short recommendations (only totals are sent, never guest names or phone numbers).
+- **Pro add-on** (Therapist Scorecard, Peak-Hour Bottlenecks, Retention & Alerts) shows a lock until your Platform Admin switches it on for your business.
+
 ---
 
 ## 7. Daily checklist & quick answers

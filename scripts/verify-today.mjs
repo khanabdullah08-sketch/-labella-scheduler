@@ -9,7 +9,7 @@
  *   (dist/ is not touched, no real credentials are read).
  * - Loads each tenant's real dist/config.js + dist/app.js into a node:vm sandbox with a fake DOM and a mocked
  *   Supabase client. NO network calls are possible.
- * - Reports PASS / FAIL (+ root cause and src/js file:line) for 15 areas. READ-ONLY: never edits app code.
+ * - Reports PASS / FAIL (+ root cause and src/js file:line) for 16 areas. READ-ONLY: never edits app code.
  * Only uses node:vm, node:fs, node:assert, node:os, node:path, node:zlib (to build a test .xlsx).
  */
 import fs from 'node:fs';
@@ -51,7 +51,8 @@ const AREAS = {
   12: 'Admin tab, membership revenue + branch-locked importer, group booking',
   13: 'Front-desk + Membership drawer, Admin sub-tabs + compact services, room management',
   14: 'Save Hours branch uuid + live branch hours on load',
-  15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print'
+  15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print',
+  16: 'Owner & Manager Dashboard: role gate, KPIs + splits, drill-down + Gemini, Pro lock'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -1952,8 +1953,138 @@ async function area15(t, S) {
   }, 'scripts/build.mjs (minsToText)');
 }
 
+
+/* ================================================================== AREA 16 — Owner & Manager Dashboard */
+const dashFx = pro => ({
+  pro_unlocked: pro, period: { start: '2026-12-06', end: '2026-12-06', days: 1, prev_start: '2026-12-05', prev_end: '2026-12-05' },
+  kpis: { net_revenue: 48200, prev_period_net_revenue: 40000, completed_sessions: 21, membership_redemptions: 4, avg_ticket: 2300, room_occupancy_pct: 62.5,
+          membership_sales_amt: 15000, membership_sales_count: 3, gst_collected: 1250, discounts_amt: 2400, discounts_pct: 4.8, gross_amt: 50000 },
+  payment_split: { cash: 18000, upi: 20200, card: 10000 },
+  branches: [{ branch_id: 'b1', branch_name: 'Alpha Spa', revenue: 30000, sessions: 12, share_pct: 62.2, discounts: 1400, avg_ticket: 2500, occupancy_pct: 70 },
+             { branch_id: 'b2', branch_name: 'Beta Spa', revenue: 18200, sessions: 9, share_pct: 37.8, discounts: 1000, avg_ticket: 2022, occupancy_pct: 50 }],
+  top_services: [{ name: 'Thai Massage (60 Mins)', sessions: 9, revenue: 18000 }, { name: 'Deep Tissue (90 Mins)', sessions: 5, revenue: 15000 }],
+  top_addons: [{ name: 'Hot Stone', sessions: 4, revenue: 2000 }],
+  booking_sources: { phone: 8, walkin: 9, web: 4 },
+  discount_reasons: [{ name: 'Loyalty', sessions: 3, amount: 1500 }, { name: 'Unspecified', sessions: 2, amount: 900 }],
+  daily: [{ date: '2026-12-06', revenue: 48200, sessions: 21, discounts: 2400, mem_sales: 15000 }],
+  therapist_scorecard: pro ? [{ therapist: 'Asha Verma', branch: 'b1', sessions: 8, utilization_pct: 74.5, requested_pct: 37.5, revenue: 16000, est_commission: 1600 }] : null,
+  peak_bottlenecks: pro ? { by_day: [{ dow: 6, sessions: 9, occupancy_pct: 91 }, { dow: 2, sessions: 2, occupancy_pct: 38 }], by_hour: [{ hour: 18, sessions: 7, occupancy_pct: 88 }, { hour: 11, sessions: 1, occupancy_pct: 24 }] } : null,
+  retention_alerts: pro ? { overdue_regulars_count: 14, overdue_regulars: [], expiring_memberships_count: 6, expiring_memberships: [],
+                            lost_revenue: { noshow_count: 2, noshow_amt: 4200, cancelled_count: 3, cancelled_amt: 6800 } } : null
+});
+async function area16(t, S) {
+  curArea = 16; S.reset();
+  const { run, getEl, mock } = S;
+  const v2 = S.cfg.backend === 'v2';
+  const page = fs.readFileSync(path.join(builds[t].out, 'index.html'), 'utf8');
+  const mig = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261206000200_owner_dashboard_and_pro_gate.sql'), 'utf8');
+  const html = () => getEl('dbView').innerHTML;
+  const open = async pro => {
+    S.reset(); mock.rpc = (n, a) => n === 'get_dashboard_summary' ? { data: dashFx(pro), error: null } : { data: 'ok', error: null };
+    run('dvApplyRole("owner")'); await run('dvTab')('dash'); await sleep(5);
+  };
+  await check('migration: pro_dashboard flag is service_role-write-only; get_dashboard_summary is owner/manager only and server-gates the Pro payload', () => {
+    assert.match(mig, /create table if not exists public\.tenant_features[\s\S]*pro_dashboard\s+boolean not null default false/);
+    assert.match(mig, /revoke all on public\.tenant_features from public, anon, authenticated;\s*grant select on public\.tenant_features to authenticated;/);
+    assert.ok(!/grant (insert|update|delete|all)[^;]*public\.tenant_features to authenticated/i.test(mig), 'authenticated must not write the flag');
+    assert.match(mig, /grant all\s+on public\.tenant_features to service_role/);
+    assert.match(mig, /get_dashboard_summary\(\s*p_start_date date,\s*p_end_date\s+date,\s*p_branch_id\s+uuid default null/);
+    assert.ok(mig.includes("raise exception 'Access denied: Owner or Manager required'") && /not private\.is_manager\(v_tenant\)/.test(mig));
+    assert.match(mig, /revoke all on function public\.get_dashboard_summary\(date, date, uuid\) from public, anon;\s*grant execute[^;]*to authenticated;/);
+    for (const key of ['therapist_scorecard', 'peak_bottlenecks', 'retention_alerts']) assert.match(mig, new RegExp("'" + key + "', case when v_pro then"), key + ' not gated by the flag');
+    for (const key of ['net_revenue', 'completed_sessions', 'membership_redemptions', 'avg_ticket', 'room_occupancy_pct', 'membership_sales_amt', 'membership_sales_count', 'gst_collected', 'discounts_amt', 'discounts_pct', 'prev_period_net_revenue', 'share_pct']) assert.ok(mig.includes("'" + key + "'"), key);
+  });
+  await check('header: Dashboard button sits between Day View and Admin; #dbView container + drawer host exist', () => {
+    const a = page.indexOf('id="dvTabDay"'), b = page.indexOf('id="dvTabDash"'), c = page.indexOf('id="dvTabPrices"');
+    assert.ok(a > 0 && b > a && c > b, 'order Day View → Dashboard → Admin'); assert.match(page, /<button id="dvTabDash" onclick="dvTab\('dash'\)"[^>]*>Dashboard<\/button>/);
+    assert.ok(page.includes('id="dbView"') && page.includes('id="dbDrawerHost"'));
+    for (const c2 of ['#F5F3EE', '#FCFBF8', '#3B6E5C', '#B8965A']) assert.ok(page.includes(c2), c2);
+  });
+  await check('Dashboard tab: visible for owner & manager, hidden for front desk (v2); legacy backend never shows it', () => {
+    for (const [role, shown] of [['owner', v2], ['manager', v2], ['frontdesk', false], ['staff', false], [null, false]]) {
+      S.reset(); run(`dvApplyRole(${JSON.stringify(role)})`);
+      assert.equal(!getEl('dvTabs').classList.contains('hidden'), shown, 'role ' + role);
+    }
+    S.reset(); run('dvApplyRole("frontdesk")'); run('mpShow("dash")'); assert.notEqual(run('MP.view'), 'dash', 'front desk must not reach the dashboard');
+  }, defLine('mpShow'));
+  await check('period ranges: Today / This Week (Mon→) / This Month / Last 30 Days', () => {
+    const r = p => JSON.parse(run(`JSON.stringify(dbRange(${JSON.stringify(p)}, new Date(2026, 11, 6, 15, 0)))`));        // Sunday 6 Dec 2026
+    assert.deepEqual(r('today'), ['2026-12-06', '2026-12-06']); assert.deepEqual(r('week'), ['2026-11-30', '2026-12-06']);
+    assert.deepEqual(r('month'), ['2026-12-01', '2026-12-06']); assert.deepEqual(r('last30'), ['2026-11-07', '2026-12-06']);
+  }, defLine('dbRange'));
+  if (!v2) { record('dashboard flows (v2 only — legacy Thalasso backend has no dashboard)', true, '', 'skipped on legacy'); return; }
+
+  await check('loads via get_dashboard_summary and renders 5 KPI cards, Payment & Branch split, Top Services & Add-ons, booking source', async () => {
+    await open(false);
+    const c = mock.calls.find(x => x.rpc === 'get_dashboard_summary'); assert.ok(c, 'rpc not called');
+    assert.deepEqual([c.args.p_start_date, c.args.p_end_date, c.args.p_branch_id], [ymd(new Date()), ymd(new Date()), null]);
+    const h = html();
+    for (const l of ['Net Revenue', 'Completed', 'Avg Ticket', 'Membership Sales', 'Discounts']) assert.ok(h.includes(l), l);
+    for (const id of ['dbKpi_revenue', 'dbKpi_sessions', 'dbKpi_ticket', 'dbKpi_membership', 'dbKpi_discounts']) assert.ok(h.includes('id="' + id + '"') && h.includes("dbDrill('" + id.slice(6) + "')"), id);
+    assert.ok(h.includes(run('money(48200)')) && h.includes('▲ 20.5%'), 'net revenue + % vs previous'); assert.ok(h.includes('4 Mem. Redeemed') && h.includes('Room Occ 62.5%') && h.includes('3 sold') && h.includes('GST collected'));
+    for (const x of ['Cash', 'UPI', 'Card', 'Alpha Spa', 'Beta Spa', 'Thai Massage', 'Hot Stone', 'Phone', 'Walk-in', 'Web']) assert.ok(h.includes(x), x);
+    assert.ok(h.includes('Export CSV') && h.includes('This Week') && h.includes('Last 30 Days') && h.includes('All branches'));
+    assert.equal(getEl('dbView').classList.contains('hidden'), false); assert.equal(run('MP.view'), 'dash');
+  }, defLine('dbLoad'));
+  await check('Pro suite LOCKED when pro_unlocked=false: 3 gold-PRO cards with the frosted "Contact Platform Admin" overlay, not clickable, no Pro data', async () => {
+    await open(false); const h = html();
+    assert.equal((h.match(/🔒 Pro Add-On — Contact Platform Admin to Unlock/g) || []).length, 3);
+    assert.equal((h.match(/class="db-pro">PRO</g) || []).length, 3); assert.ok(!h.includes('Asha Verma') && !h.includes("dbDrill('therapists')"));
+    await run('dbDrill')('therapists'); assert.equal(getEl('dbDrawerHost').innerHTML, '', 'locked card must not open a drawer');
+  });
+  await check('Pro suite UNLOCKED when pro_unlocked=true: live scorecard / peak / retention metrics, clickable cards, no lock overlay', async () => {
+    await open(true); const h = html();
+    assert.ok(!h.includes('Contact Platform Admin to Unlock'));
+    assert.ok(h.includes('Asha Verma') && h.includes('74.5%') && h.includes('Sat · 91%') && h.includes('Tue · 38%') && h.includes('6pm · 88%') && h.includes('11am · 24%'));
+    assert.ok(h.includes(run('money(4200)')) && h.includes(run('money(6800)')) && h.includes('14') && h.includes('Regulars overdue 45+ days'));
+    for (const k of ['therapists', 'peaks', 'retention']) assert.ok(h.includes("dbDrill('" + k + "')"), k);
+    await run('dbDrill')('therapists'); assert.ok(getEl('dbDrawerHost').innerHTML.includes('Therapist Scorecard'));
+  });
+  await check('clicking a KPI opens the drill-down drawer: Branch Comparison (rupee + share), Daily Trend SVG, Top Drivers and the Gemini button', async () => {
+    await open(false); await run('dbDrill')('revenue');
+    const d = getEl('dbDrawerHost').innerHTML; assert.equal(getEl('dbDrawerHost').classList.contains('hidden'), false);
+    assert.ok(d.includes('Branch Comparison') && d.includes('Alpha Spa') && d.includes('Beta Spa') && d.includes('62% share') && d.includes('Daily Trend') && d.includes('<svg') && d.includes('<rect'));
+    assert.ok(d.includes('Top services by revenue') && d.includes('Thai Massage'));
+    assert.ok(d.includes('✨ Get Gemini AI Suggestions to Improve')); assert.equal(run('DB.drawer'), 'revenue');
+    await run('dbDrill')('discounts'); assert.ok(getEl('dbDrawerHost').innerHTML.includes('Top discount reasons') && getEl('dbDrawerHost').innerHTML.includes('Loyalty'));
+    run('dbDrawerClose()'); assert.equal(getEl('dbDrawerHost').classList.contains('hidden'), true);
+  }, defLine('dbDrill'));
+  await check('Gemini button: sends ONLY aggregated anonymised numbers (no guest / therapist names) and shows 3 tips; falls back to benchmark tips offline', async () => {
+    await open(true); await run('dbDrill')('therapists');
+    let sent = null; S.ctx.fetch = async (url, init) => { sent = { url, body: init.body }; return { ok: true, json: async () => ({ tips: ['Tip one', 'Tip two', 'Tip three'], source: 'gemini' }) }; };
+    await run('dbAiSuggest')();
+    assert.equal(sent.url, '/.netlify/functions/gemini-insights'); assert.ok(!/Asha|Verma|Alpha Spa|Beta Spa|phone|@/.test(sent.body), 'PII / names leaked: ' + sent.body);
+    assert.ok(/Branch A/.test(sent.body) && /Therapist 1/.test(sent.body));
+    const o = getEl('dbAiOut').innerHTML; assert.equal((o.match(/<li /g) || []).length, 3); assert.ok(o.includes('Tip one') && o.includes('Gemini suggestions'));
+    delete S.ctx.fetch; await run('dbAiSuggest')();                       // no fetch → benchmark fallback
+    const o2 = getEl('dbAiOut').innerHTML; assert.equal((o2.match(/<li /g) || []).length, 3); assert.ok(o2.includes('benchmark based'));
+    S.ctx.fetch = async () => { throw new Error('offline'); }; await run('dbAiSuggest')(); assert.equal((getEl('dbAiOut').innerHTML.match(/<li /g) || []).length, 3); delete S.ctx.fetch;
+    for (const k of ['revenue', 'sessions', 'ticket', 'membership', 'discounts', 'therapists', 'peaks', 'retention']) assert.equal(run(`dbFallbackTips(dbAiPayload(${JSON.stringify(k)}, DB.data)).length`), 3, k);
+  }, defLine('dbAiSuggest'));
+  await check('Export CSV builds a summary file; access-denied from the server is shown instead of data', async () => {
+    await open(true); run('dbExportCsv()'); assert.ok(/net_revenue/.test(S.ctx.__lastBlob.text) && /Alpha Spa/.test(S.ctx.__lastBlob.text) && /Asha Verma/.test(S.ctx.__lastBlob.text));
+    S.reset(); mock.rpc = () => ({ data: null, error: { message: 'Access denied: Owner or Manager required' } });
+    run('dvApplyRole("owner")'); await run('dvTab')('dash'); await sleep(5); assert.ok(getEl('dbView').innerHTML.includes('Access denied: Owner or Manager required') && getEl('dbView').innerHTML.includes('id="dbError"'));
+  }, defLine('dbExportCsv'));
+  await check('netlify/functions/gemini-insights.mjs: reads GEMINI_API_KEY, calls gemini-2.5-flash, strips PII; benchmark answer without a key / on error', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'netlify', 'functions', 'gemini-insights.mjs'), 'utf8');
+    assert.ok(src.includes('process.env.GEMINI_API_KEY') && src.includes("'gemini-2.5-flash'"));
+    const { handler } = await import(path.join(ROOT, 'netlify', 'functions', 'gemini-insights.mjs'));
+    const ev = { httpMethod: 'POST', body: JSON.stringify({ metric: 'discounts', label: 'Discounts', kpis: { discounts_pct: 12 }, branches: [{ name: 'Branch A', value: 5, name2: 'x' }], drivers: [{ name: 'Loyalty', value: 9 }], guest_phone: '9999999999', guest_name: 'Priya' }) };
+    delete process.env.GEMINI_API_KEY;
+    let r = JSON.parse((await handler(ev)).body); assert.equal(r.source, 'benchmark'); assert.equal(r.tips.length, 3);
+    process.env.GEMINI_API_KEY = 'test-key'; const realFetch = globalThis.fetch; let body = null;
+    globalThis.fetch = async (u, init) => { body = init.body; assert.ok(/gemini-2\.5-flash:generateContent/.test(u)); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(['a', 'b', 'c', 'd']) }] } }] }) }; };
+    r = JSON.parse((await handler(ev)).body); assert.deepEqual([r.source, r.tips], ['gemini', ['a', 'b', 'c']]);
+    assert.ok(!/9999999999|Priya/.test(body), 'PII reached the model prompt');
+    globalThis.fetch = async () => ({ ok: false, status: 500 }); r = JSON.parse((await handler(ev)).body); assert.equal(r.source, 'benchmark');
+    globalThis.fetch = realFetch; delete process.env.GEMINI_API_KEY;
+    assert.equal((await handler({ httpMethod: 'GET' })).statusCode, 405);
+  });
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -1977,7 +2108,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 15; a++) {
+for (let a = 0; a <= 16; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

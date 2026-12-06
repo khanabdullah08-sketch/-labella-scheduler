@@ -214,6 +214,12 @@ TENANT=labella node scripts/build.mjs   # Builds LaBella dist/
 
 ---
 
+### Owner & Manager Dashboard (demo branch, v2 tenants only)
+- **DB** `supabase/migrations/20261206000200_owner_dashboard_and_pro_gate.sql` (run it): `tenant_features(tenant_id, pro_dashboard default false)` — owners/managers can only SELECT; ONLY `service_role` can write. Flip it with `update public.tenant_features set pro_dashboard = true where tenant_id = '<uuid>';` (Platform Admin, SQL editor / service key). RPC `get_dashboard_summary(p_start_date, p_end_date, p_branch_id default null)` raises `Access denied: Owner or Manager required` for front desk / anon; returns KPIs, payment split, per-branch split, top services/add-ons, booking sources, discount reasons, daily series, and the Pro payload (`therapist_scorecard`, `peak_bottlenecks`, `retention_alerts`) ONLY when the flag is true (`pro_unlocked:false` + NULL arrays otherwise — gated server-side). Revenue rules mirror `paymentModeTotals` (confirmed only, membership redemptions excluded, group CHILD = ₹0, `[[SP]]` honoured, pending not counted, `membership_sales` added). `[[PAID]]` partial payments are approximated by full net; therapist commission is an estimate at 10% of revenue.
+- **UI** `src/js/dashboard.js` (+ `Dashboard` button `#dvTabDash` between Day View and Admin, `#dbView`, `#dbDrawerHost`, `.db-*` CSS in `index.template.html`; `mpShow`/`dvTab` handle the third view). Visible only when `MP.canEdit` (v2 owner/manager) — role value for front desk is `frontdesk`. Click a KPI/Pro card → right drawer (branch comparison, daily SVG trend, top drivers) + `✨ Get Gemini AI Suggestions to Improve`.
+- **Gemini** `netlify/functions/gemini-insights.mjs` (`[functions]` in `netlify.toml`): set `GEMINI_API_KEY` in Netlify env; model `gemini-2.5-flash`; client sends only aggregated numbers (branches → "Branch A", therapists → "Therapist N"). No key / error / offline → data-driven benchmark tips (also duplicated client-side in `dbFallbackTips`) so the button always works.
+- **Tests** `scripts/verify-today.mjs` Area 16 (role gate, KPI + split render, drawer + Gemini, Pro lock/unlock, function + migration contract). Guide: new subsection under section 6 of `MANAGER_GUIDE.md` / `docs/manager-guide.html`.
+
 ## 5. WHAT FAILED AND WHY (STRICT GUARDRAILS)
 
 **Testing & Validation Rules:**

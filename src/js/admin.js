@@ -20,6 +20,7 @@ const mpDirtyRows = () => Object.values(MP.rows).filter(mpDirty);
 function dvApplyRole(role) {
     MP.canEdit = V2 && mpIsManager(role);
     MP.model = null; MP.rows = {}; MP.form = null;
+    if (typeof dbReset === 'function') dbReset();
     expApplyRole(role);
     document.getElementById('mpBody').innerHTML = '';
     mpFormRender();
@@ -31,21 +32,26 @@ function dvApplyRole(role) {
 }
 function mpShow(which) {
     const prices = which === 'prices' && MP.canEdit;
-    MP.view = prices ? 'prices' : 'day';
+    const dash = which === 'dash' && MP.canEdit;
+    MP.view = prices ? 'prices' : dash ? 'dash' : 'day';
     document.getElementById('mpView').classList[prices ? 'remove' : 'add']('hidden');
-    document.getElementById('dvView').classList[prices ? 'add' : 'remove']('hidden');
-    document.getElementById('dvTools').classList[prices ? 'add' : 'remove']('hidden');
-    document.getElementById('dvTools').classList[prices ? 'remove' : 'add']('contents');   // `contents` keeps the buttons in the toolbar row
-    document.getElementById('dvKpi').classList[prices ? 'add' : 'remove']('hidden');      // header KPIs belong to the Day View
+    document.getElementById('dbView').classList[dash ? 'remove' : 'add']('hidden');
+    document.getElementById('dvView').classList[prices || dash ? 'add' : 'remove']('hidden');
+    document.getElementById('dvTools').classList[prices || dash ? 'add' : 'remove']('hidden');
+    document.getElementById('dvTools').classList[prices || dash ? 'remove' : 'add']('contents');   // `contents` keeps the buttons in the toolbar row
+    document.getElementById('dvKpi').classList[prices || dash ? 'add' : 'remove']('hidden');      // header KPIs belong to the Day View
     const on = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-800 text-white';
     const off = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-100 text-brand-800';
-    document.getElementById('dvTabDay').className = prices ? off : on;
+    document.getElementById('dvTabDay').className = prices || dash ? off : on;
+    document.getElementById('dvTabDash').className = dash ? on : off;
     document.getElementById('dvTabPrices').className = prices ? on : off;
+    if (!dash && typeof dbDrawerClose === 'function') dbDrawerClose();
 }
 function dvTab(which) {
     if (MP.view === 'prices' && which !== 'prices' && mpDirtyRows().length &&
         !confirm('You have unsaved price changes. Leave without saving?')) return;
     mpShow(which);
+    if (MP.view === 'dash') return dbLoad();
     if (MP.view !== 'prices') return;
     adTab(MP.adTab || 'services');
     mbrInitForm();

@@ -33,7 +33,7 @@ function loadEnvFile(file) {
 /* Client-side modules, concatenated into ONE classic script (dist/app.js) in exactly this order.
    No ES modules at runtime: every file shares the global scope, so order only matters for top-level
    statements that execute at load time (config/consts first, then helpers, then feature modules). */
-const JS_MODULES = ['state', 'utils', 'booking-form', 'room-view', 'roster', 'billing', 'admin'];
+const JS_MODULES = ['state', 'utils', 'booking-form', 'room-view', 'roster', 'billing', 'admin', 'dashboard'];
 
 function bundleJs() {
   return JS_MODULES.map(name => {
