@@ -14,6 +14,13 @@ the root build, `netlify.toml` and `tenants/` are not changed by it.
     npm run preview    # serve dist/
     npm test           # parser, slot rules, export -> real scheduler build
 
+## Jarvis voice
+
+The site asks `/api/jarvis-speak` for audio and caches each line for the session. Without it (plain `npm run dev`,
+no key, or an ElevenLabs error) the browser's British voice is used. To try it locally, run `netlify dev` in `website/`.
+The endpoint accepts 400 characters at most, only from the site itself, 20 calls a minute per visitor. The origin check
+does not stop a determined script, so also set a credit limit on the key in ElevenLabs.
+
 ## Deploy
 
 A new Netlify site from this repo with **Base directory = website**.
@@ -26,7 +33,9 @@ A new Netlify site from this repo with **Base directory = website**.
 | `VITE_DEMO_WEBHOOK_URL` | demo requests are POSTed here as JSON |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | alternative: insert into `demo_requests` (run `demo_requests.sql`) |
 | `VITE_JARVIS_ENDPOINT` | your own server for a live model (contract in `src/jarvis/llm.ts`) |
-| `VITE_JARVIS_VOICE_ENDPOINT` | your own server for a neural voice (contract in `src/jarvis/voice.ts`); API keys stay there |
+| `VITE_JARVIS_VOICE_ENDPOINT` | optional: replaces `/api/jarvis-speak` with another voice server |
+| `ELEVENLABS_API_KEY` | **server only**, for `netlify/functions/jarvis-speak.js`; set in Netlify, then redeploy |
+| `ELEVENLABS_VOICE_ID` | server only, optional; defaults to George (`JBFqnCBsd6RMkjVDRZzb`) |
 
 With neither delivery option set, the form says the request was not sent.
 

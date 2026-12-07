@@ -8,6 +8,7 @@ import { buildCatalog, buildTenant, sanitizeProfile, DEFAULT_PROFILE } from '../
 import { parseCommand } from '../src/jarvis/parser.ts';
 import { checkSlot, sampleDay } from '../src/demo/schedule.ts';
 import { pickVoice } from '../src/jarvis/pickVoice.ts';
+import jarvisSpeak from '../netlify/functions/jarvis-speak.js';
 import { importDemo } from '../scripts/import-demo.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -58,6 +59,47 @@ test('British male voices are preferred in the requested order', () => {
   const order = [];
   for (let p; (p = pickVoice(rest)); rest = rest.filter(x => x !== p)) order.push(p.name.split(' - ')[0]);
   assert.deepEqual(order, ['Daniel (Enhanced)', 'Daniel', 'Arthur', 'Google UK English Male', 'Microsoft George', 'Kate', 'Karen', 'Samantha']);
+});
+
+test('voice function: guards its credits and sends the requested settings', async () => {
+  const real = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push([url, init]); return new Response('mp3', { status: 200 }); };
+  const call = (body, origin = 'https://site.test', method = 'POST') => jarvisSpeak(new Request('https://site.test/api/jarvis-speak',
+    { method, headers: { origin }, body: method === 'POST' ? JSON.stringify(body) : undefined }));
+  try {
+    delete process.env.ELEVENLABS_API_KEY;
+    delete process.env.ELEVENLABS_VOICE_ID;
+    assert.equal((await call({ text: 'Hello' })).status, 503);
+    process.env.ELEVENLABS_API_KEY = 'test-key';
+    assert.equal((await call({ text: 'Hello' }, 'https://evil.test')).status, 403);
+    assert.equal((await call(null, 'https://site.test', 'GET')).status, 405);
+    assert.equal((await call({ text: 'x'.repeat(401) })).status, 400);
+    assert.equal(calls.length, 0);
+    const ok = await call({ text: 'Hello' });
+    assert.equal(ok.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(calls[0][0], 'https://api.elevenlabs.io/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb');
+    assert.deepEqual(JSON.parse(calls[0][1].body), { text: 'Hello', model_id: 'eleven_turbo_v2_5',
+      voice_settings: { stability: 0.7, similarity_boost: 0.75, style: 0.15, use_speaker_boost: true } });
+  } finally { globalThis.fetch = real; delete process.env.ELEVENLABS_API_KEY; }
+});
+
+test('voice player: one request per line, browser voice when the endpoint fails', async () => {
+  const saved = { fetch: globalThis.fetch, window: globalThis.window, Audio: globalThis.Audio, U: globalThis.SpeechSynthesisUtterance };
+  let requests = 0, plays = 0, spoken = 0, up = true;
+  globalThis.fetch = async () => { requests++; return up ? new Response('mp3', { headers: { 'content-type': 'audio/mpeg' } }) : new Response('<html>', { status: 404 }); };
+  globalThis.Audio = class { pause() {} async play() { plays++; } };
+  globalThis.SpeechSynthesisUtterance = class {};
+  globalThis.window = { speechSynthesis: { cancel() {}, speak() { spoken++; }, getVoices: () => [{ name: 'Daniel', lang: 'en-GB' }], addEventListener() {} } };
+  try {
+    const { speak } = await import('../src/jarvis/voice.ts');
+    await speak('A stage line.', () => {});
+    await speak('A stage line.', () => {});
+    assert.deepEqual([requests, plays, spoken], [1, 2, 0]);
+    up = false;
+    await speak('Another line.', () => {});
+    assert.equal(spoken, 1);
+  } finally { Object.assign(globalThis, { fetch: saved.fetch, window: saved.window, Audio: saved.Audio, SpeechSynthesisUtterance: saved.U }); }
 });
 
 /* A throwaway copy of the engine, so nothing is written into the real tenants/ folder. */

@@ -1,11 +1,11 @@
-/* Speech output: an optional neural voice first, then the browser's own. Every function is a safe no-op without support. */
+/* Speech output: the neural voice first, then the browser's own. Every function is a safe no-op without support. */
 import { pickVoice } from './pickVoice.ts';
 
-/* Your own server, which holds any provider API key. POST { text } -> audio bytes, or JSON { audioUrl }.
-   Never put a provider key in a VITE_ variable: those are published to every visitor. */
-const NEURAL = import.meta.env.VITE_JARVIS_VOICE_ENDPOINT as string | undefined;
+/* netlify/functions/jarvis-speak.js holds the ElevenLabs key. Override with your own server if wanted:
+   POST { text } -> audio bytes, or JSON { audioUrl }. Never put a provider key in a VITE_ variable. */
+const NEURAL: string = import.meta.env?.VITE_JARVIS_VOICE_ENDPOINT || '/api/jarvis-speak';
 
-export const canSpeak = () => typeof window !== 'undefined' && (!!NEURAL || 'speechSynthesis' in window);
+export const canSpeak = () => typeof window !== 'undefined' && (typeof Audio !== 'undefined' || 'speechSynthesis' in window);
 
 let voices: Promise<SpeechSynthesisVoice[]> | null = null;
 let loaded: SpeechSynthesisVoice[] = [];
@@ -24,28 +24,49 @@ export function loadVoices(): Promise<SpeechSynthesisVoice[]> {
 }
 
 let turn = 0; // a newer reply or a mute cancels anything still loading
-let audio: HTMLAudioElement | null = null;
+let audio: HTMLAudioElement | null = null; // one element for the session: iOS only lets a tapped element play later
+let unlocked = false;
+const cache = new Map<string, string>(); // line -> audio URL, so a repeat costs no credits
+const pending = new Map<string, Promise<string | null>>();
+
+const player = () => (audio ??= new Audio());
 
 function silence() {
   audio?.pause();
-  audio = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
 }
 
-async function playNeural(text: string, mine: number, onState: (speaking: boolean) => void): Promise<boolean> {
+async function request(text: string): Promise<string | null> {
   try {
-    const res = await fetch(NEURAL!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return false;
-    const json = res.headers.get('content-type')?.includes('json');
-    const url = json ? String((await res.json()).audioUrl || '') : URL.createObjectURL(await res.blob());
-    if (!url) return false;
-    if (mine !== turn) return true;
-    const a = (audio = new Audio(url));
-    a.onplaying = () => onState(true);
-    a.onpause = a.onended = a.onerror = () => { onState(false); if (url.startsWith('blob:')) URL.revokeObjectURL(url); };
-    await a.play();
-    return true;
-  } catch { return false; }
+    const res = await fetch(NEURAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(9000) });
+    const type = res.headers.get('content-type') ?? '';
+    if (!res.ok) return null;
+    const url = type.startsWith('audio/') ? URL.createObjectURL(await res.blob())
+      : type.includes('json') ? String((await res.json()).audioUrl || '') : ''; // an HTML page is not audio
+    if (url) cache.set(text, url);
+    return url || null;
+  } catch { return null; }
+}
+
+function fetchLine(text: string): Promise<string | null> {
+  const hit = cache.get(text);
+  if (hit) return Promise.resolve(hit);
+  let job = pending.get(text);
+  if (!job) pending.set(text, (job = request(text).finally(() => pending.delete(text))));
+  return job;
+}
+
+async function playNeural(text: string, mine: number, onState: (speaking: boolean) => void): Promise<boolean> {
+  if (typeof Audio === 'undefined') return false;
+  const url = await fetchLine(text); // kept in the cache even if the visitor has already moved on
+  if (mine !== turn) return true;
+  if (!url) return false;
+  const a = player();
+  a.onplaying = () => onState(true);
+  a.onpause = a.onended = a.onerror = () => onState(false);
+  a.src = url;
+  try { await a.play(); return true; }
+  catch { return mine !== turn; } // interrupted by a newer line, otherwise blocked: use the browser voice
 }
 
 function playBrowser(text: string, onState: (speaking: boolean) => void) {
@@ -64,17 +85,27 @@ export async function speak(text: string, onState: (speaking: boolean) => void) 
   const mine = ++turn;
   silence();
   onState(false);
-  if (NEURAL && (await playNeural(text, mine, onState))) return;
+  if (await playNeural(text, mine, onState)) return;
   if (mine !== turn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   if (!loaded.length) await loadVoices(); // no await once loaded, which keeps the click gesture on iOS
   if (mine === turn) playBrowser(text, onState);
 }
-/** Call directly inside a click or tap: a silent utterance lets later speech play in Safari and iOS. */
+const SILENT = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQQAAAAAAAAA';
+
+/** Call directly inside a click or tap, so that speech and audio may play later in Safari and iOS. */
 export function unlockSpeech() {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  const u = new SpeechSynthesisUtterance(' ');
-  u.volume = 0;
-  window.speechSynthesis.speak(u);
+  if (unlocked || typeof window === 'undefined') return;
+  unlocked = true;
+  if (typeof Audio !== 'undefined') {
+    const a = player();
+    a.src = SILENT;
+    a.play()?.catch(() => {});
+  }
+  if ('speechSynthesis' in window) {
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+  }
 }
 export const stopSpeaking = () => { turn++; silence(); };
 

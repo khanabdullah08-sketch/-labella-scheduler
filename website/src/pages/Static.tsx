@@ -40,7 +40,7 @@ export const Privacy = () => <Legal title="Privacy Policy" sections={[
   ['Who we are', '[Registered legal entity, address and privacy contact email.]'],
   ['What we collect', 'Details you submit on the demo request form: name, business name, work email, phone, number of locations, category, notes, and the demo configuration you built on this website.'],
   ['The live demo', 'Demo settings are held in your browser session. The previews use sample bookings and send no messages. If a hosted language model is connected, text you send to Jarvis and your demo settings are sent to that service.'],
-  ['Voice features', 'Voice input and speech use your browser’s own speech services. Some browsers send audio to their vendor for recognition. If a hosted voice service is connected, the text of Jarvis’s replies, which may include your business name, is sent to it. The microphone is used only after you press the microphone button.'],
+  ['Voice features', 'Voice input and speech use your browser’s own speech services. Some browsers send audio to their vendor for recognition. Jarvis’s spoken lines, which may include your business name, are sent through our server to a voice service (ElevenLabs) to create the audio. The microphone is used only after you press the microphone button.'],
   ['Why we use it', 'To respond to your request and prepare a demonstration. We rely on the consent you give on the form.'],
   ['Retention and sharing', '[Retention period, processors such as hosting and database providers, and any cross-border transfer.]'],
   ['Your rights', 'You may ask to access, correct or delete your data, or withdraw consent, including rights under India’s Digital Personal Data Protection Act, 2023. [Contact route and grievance officer.]'],

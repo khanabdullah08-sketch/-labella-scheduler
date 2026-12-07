@@ -2,9 +2,16 @@
 [build]
   command = "npm run build"
   publish = "dist"
+  functions = "netlify/functions"
 
 [build.environment]
   NODE_VERSION = "22"
+
+# must stay above the 404 catch-all
+[[redirects]]
+  from = "/api/jarvis-speak"
+  to = "/.netlify/functions/jarvis-speak"
+  status = 200
 
 [[redirects]]
   from = "/*"

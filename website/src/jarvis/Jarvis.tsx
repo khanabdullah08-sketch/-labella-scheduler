@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useDemo } from '../demo/DemoTenantContext.tsx';
 import { useRouter, scrollToId } from '../router.tsx';
 import { ask } from './llm.ts';
-import { canSpeak, loadVoices, recognitionCtor, speak, stopSpeaking, type Recognition } from './voice.ts';
+import { canSpeak, loadVoices, recognitionCtor, speak, stopSpeaking, unlockSpeech, type Recognition } from './voice.ts';
 
 export const STARTERS: [string, string][] = [
   ['Customise for my Spa / Salon', 'Customise for my spa'],
@@ -47,6 +47,7 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
 
   const send = async (text: string) => {
     if (!text.trim()) return;
+    unlockSpeech(); // still inside the click here
     setLog(l => [...l, { who: 'you', text: text.trim() }]);
     const r = await ask(text, live.current.demo.profile);
     const d = live.current.demo;
@@ -60,6 +61,7 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
   const listen = () => {
     const Ctor = recognitionCtor();
     if (!Ctor) return;
+    unlockSpeech();
     if (listening) { rec.current?.stop(); return; }
     stopSpeaking(); setNotice('');
     const r = new Ctor();
@@ -71,7 +73,7 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
     try { r.start(); setListening(true); } catch { setNotice('Voice input is unavailable here. Please type instead.'); }
   };
 
-  const toggleMute = () => { if (!muted) { stopSpeaking(); setSpeaking(false); } setMuted(!muted); };
+  const toggleMute = () => { unlockSpeech(); if (!muted) { stopSpeaking(); setSpeaking(false); } setMuted(!muted); };
 
   return (
     <Ctx.Provider value={{ log, send, announce, muted, toggleMute, speaking, listening, listen, canListen: support.mic, hasVoice: support.voice, notice }}>

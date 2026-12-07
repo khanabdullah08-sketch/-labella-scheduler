@@ -168,7 +168,7 @@ export function Walkthrough() {
           </div>
           {phase === 'tour' && (
             <div className="steps">
-              <button type="button" onClick={() => (stage ? setStage(stage - 1) : setPhase('card'))}>Back</button>
+              <button type="button" onClick={() => { if (stage) setStage(stage - 1); else { stopSpeaking(); setPhase('card'); } }}>Back</button>
               {stage < STAGES.length - 1 && <button type="button" className="btn primary" onClick={() => setStage(stage + 1)}>Next Feature →</button>}
             </div>
           )}
