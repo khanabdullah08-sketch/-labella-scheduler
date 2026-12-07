@@ -1,0 +1,72 @@
+import { useDemo } from '../demo/DemoTenantContext.tsx';
+import { inr, metrics, therapistName, timeText } from '../demo/schedule.ts';
+import { Frame } from './Frame.tsx';
+
+const Bar = ({ label, value, max, text }: { label: string; value: number; max: number; text: string }) => (
+  <div className="bar"><span>{label}</span><div><i style={{ width: `${max ? Math.min(100, (value / max) * 100) : 0}%` }} /></div><b>{text}</b></div>
+);
+
+export function Dashboard() {
+  const { profile, catalog, bookings, view, setView, branchId } = useDemo();
+  const rows = catalog.branches.map(b => ({ b, ...metrics(bookings, b) }));
+  const total = rows.reduce((t, r) => ({ count: t.count + r.count, revenue: t.revenue + r.revenue, minutes: t.minutes + r.minutes, capacity: t.capacity + r.capacity }), { count: 0, revenue: 0, minutes: 0, capacity: 0 });
+  const rooms = catalog.branches.reduce((n, b) => n + b.rooms, 0);
+
+  const open = Math.min(...catalog.branches.map(b => b.openMin));
+  const close = Math.max(...catalog.branches.map(b => b.closeMin));
+  const peak = [];
+  for (let h = Math.floor(open / 60) * 60; h < close; h += 60) {
+    const busy = bookings.reduce((n, x) => n + Math.max(0, Math.min(x.end, h + 60) - Math.max(x.start, h)), 0);
+    peak.push({ h, pct: Math.round((busy / (rooms * 60)) * 100) });
+  }
+  const top = Math.max(1, ...peak.map(p => p.pct));
+
+  const bi = catalog.branches.findIndex(b => b.id === branchId);
+  const br = catalog.branches[bi];
+  const staff = Array.from({ length: profile.branches[bi].therapists }, (_, i) => {
+    const mins = bookings.filter(x => x.branch === br.id && x.therapist === i).reduce((n, x) => n + x.end - x.start, 0);
+    return { name: therapistName(i), mins, pct: Math.round((mins / (br.closeMin - br.openMin)) * 100) };
+  }).sort((a, b) => b.mins - a.mins).slice(0, 8);
+
+  return (
+    <Frame id="dashboard" title="Owner Dashboard" note="Today across every centre, from the sample bookings on the schedule."
+      actions={
+        <div className="tabs" role="group" aria-label="Dashboard view">
+          {(['simple', 'pro'] as const).map(v => <button type="button" key={v} aria-pressed={view === v} onClick={() => setView(v)}>{v === 'simple' ? 'Simple View' : 'Pro View'}</button>)}
+        </div>
+      }>
+      <div className="stats">
+        <div><span>Bookings today</span><b>{total.count}</b></div>
+        <div><span>Room utilisation</span><b>{Math.round((total.minutes / total.capacity) * 100)}%</b></div>
+        <div><span>Today’s revenue</span><b>{inr(total.revenue)}</b></div>
+      </div>
+      {view === 'pro' && (
+        <div className="panels">
+          <div className="panel wide">
+            <h4>Branch comparison</h4>
+            <div className="table-scroll"><table>
+              <thead><tr><th>Branch</th><th>Bookings</th><th>Utilisation</th><th>Revenue</th><th>Avg. ticket</th></tr></thead>
+              <tbody>{rows.map(r => <tr key={r.b.id}><td>{r.b.shortName}</td><td>{r.count}</td><td>{r.utilisation}%</td><td>{inr(r.revenue)}</td><td>{inr(r.count ? r.revenue / r.count : 0)}</td></tr>)}</tbody>
+            </table></div>
+          </div>
+          <div className="panel">
+            <h4>Peak-hour occupancy (all rooms)</h4>
+            {peak.map(p => <Bar key={p.h} label={timeText(p.h).replace(':00', '')} value={p.pct} max={top} text={p.pct + '%'} />)}
+          </div>
+          <div className="panel">
+            <h4>Therapist efficiency · {br.shortName}</h4>
+            {staff.map(s => <Bar key={s.name} label={s.name} value={s.pct} max={100} text={s.pct + '%'} />)}
+          </div>
+          <div className="panel wide">
+            <h4>Retention alerts (illustrative)</h4>
+            <ul className="alerts">
+              <li><b>Regular guest overdue.</b> A monthly {catalog.menus.standard[0].name} guest has not visited in 52 days. Suggested: send a WhatsApp reminder.</li>
+              <li><b>Package expiring.</b> 3 sessions unused, expiring in 9 days. Suggested: offer two open weekday slots.</li>
+              <li><b>Quiet window.</b> {rows.reduce((a, r) => (r.utilisation < a.utilisation ? r : a)).b.shortName} has the most spare capacity today. Suggested: a same-day offer.</li>
+            </ul>
+          </div>
+        </div>
+      )}
+    </Frame>
+  );
+}
