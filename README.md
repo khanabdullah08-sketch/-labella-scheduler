@@ -53,6 +53,29 @@ add a duration to a treatment, rename / re-categorise / switch off a treatment. 
 functions (`manager_add_service`, `manager_add_option`, `manager_update_service`); front-desk logins cannot reach them.
 Nothing can be deleted from the browser: switch it off instead.
 
+## WhatsApp concierge (`netlify/functions/whatsapp-concierge.js`)
+
+Guests ask for the menu or locations on WhatsApp and book with one line
+(`Branch | Guest Name | Therapy | Duration | Date & Time`). Bookings go into the shared database with
+`booking_source = 'whatsapp_ai'`. Only `"backend": "v2"` clients can be booked; others get the menu and a phone number.
+
+Setup: run `supabase/migrations/20261207000100_whatsapp_concierge.sql`, set the variables below on the Netlify site,
+then in the Meta app set the callback URL to `https://<site>/.netlify/functions/whatsapp-concierge` and subscribe to `messages`.
+
+| Variable (server side only) | Purpose |
+|---|---|
+| `WHATSAPP_VERIFY_TOKEN` | any string you choose; typed into Meta when registering the webhook |
+| `WHATSAPP_APP_SECRET` | Meta app secret. **Required**: unsigned requests are rejected |
+| `WHATSAPP_ACCESS_TOKEN` | permanent (system user) token used to send replies |
+| `WHATSAPP_PHONE_NUMBER_ID` | the business number's ID; it serves the site's `TENANT` |
+| `WHATSAPP_TENANTS` | optional, for several numbers on one site: `{"<phone number id>":"labella"}` |
+| `SUPABASE_URL` | the shared project |
+| `SUPABASE_SERVICE_ROLE_KEY` | lets the function book. Secret: never in `tenant.json`, the build or the browser |
+| `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | optional: understands free-form messages (the message text is sent to that provider). Without it a built-in parser is used |
+
+Each branch in `catalog.json` may add `"googleMapsUrl"`; without it a Google Maps search link is made from the name and address.
+Therapist capacity counts the branch's active therapists (minus leave and shift times); with none registered, rooms are the limit.
+
 ## Tests
 
 `npm test` (page, build, config) and `npm run test:db` (Postgres rules, the Thalasso cut-over scripts; needs

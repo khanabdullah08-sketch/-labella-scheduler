@@ -112,6 +112,7 @@ function validate(t, catalog) {
     need(/^[a-z0-9_]+$/.test(b.id || ''), `${w}: id must be lowercase letters/digits/underscore`);
     need(!ids.has(b.id), `${w}: duplicate id`); ids.add(b.id);
     for (const k of ['name', 'shortName', 'city', 'address']) need(b[k], `${w}: ${k} is required`);
+    need(b.googleMapsUrl === undefined || /^https:\/\/\S+$/.test(b.googleMapsUrl), `${w}: googleMapsUrl (optional) must be an https:// link`);
     need(/^\d{10,15}$/.test(b.phone || ''), `${w}: phone must be digits only incl. country code (e.g. 919876543210)`);
     need(Number.isInteger(b.rooms) && b.rooms >= 1 && b.rooms <= 30, `${w}: rooms must be 1-30`);
     need(catalog.menus && catalog.menus[b.menu], `${w}: menu "${b.menu}" does not exist`);

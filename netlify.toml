@@ -12,5 +12,7 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
+  # whatsapp-concierge reads each tenant's config at run time
+  included_files = ["tenants/*/tenant.json", "tenants/*/catalog.json"]
 
 # Set GEMINI_API_KEY in the site environment variables for the dashboard "Get Gemini AI Suggestions" button.
