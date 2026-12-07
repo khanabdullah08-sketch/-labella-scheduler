@@ -17,17 +17,21 @@ export const timeText = (m: number) => {
 };
 export const inr = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 
-const overlaps = (b: Booking, start: number, end: number) => start < b.end && end > b.start;
+/** Minutes a room is held for cleaning after a session (tenant rules.bufferMins). */
+export const CLEAN_GAP = 15;
+const overlaps = (b: Booking, start: number, end: number) => start < b.end + CLEAN_GAP && end + CLEAN_GAP > b.start;
+/** The sample day's "current time": 3:20 PM, kept inside the branch's hours. */
+export const simNow = (b: { openMin: number; closeMin: number }) => Math.min(Math.max(920, b.openMin + 30), b.closeMin - 30);
 
 /** First free room + therapist for the slot, or the reason there is none. */
 export function checkSlot(list: Booking[], branch: { id: string; rooms: number; openMin: number; closeMin: number },
-  therapists: number, start: number, duration: number, ignoreId?: string) {
+  therapists: number, start: number, duration: number, ignoreId?: string, off: number[] = []) {
   const end = start + duration;
   if (start < branch.openMin || end > branch.closeMin) return { ok: false as const, reason: 'outside opening hours' };
   const busy = list.filter(b => b.branch === branch.id && b.id !== ignoreId && overlaps(b, start, end));
   const room = Array.from({ length: branch.rooms }, (_, i) => i + 1).find(r => !busy.some(b => b.room === r));
   if (!room) return { ok: false as const, reason: 'every room is taken' };
-  const therapist = Array.from({ length: therapists }, (_, i) => i).find(t => !busy.some(b => b.therapist === t));
+  const therapist = Array.from({ length: therapists }, (_, i) => i).find(t => !off.includes(t) && !busy.some(b => b.therapist === t));
   if (therapist === undefined) return { ok: false as const, reason: 'no therapist is free' };
   return { ok: true as const, room, therapist };
 }

@@ -7,10 +7,10 @@ export const CONNECTED = !!(WEBHOOK || (SUPA && KEY));
 
 export async function deliver(body: object) {
   const res = WEBHOOK
-    ? await fetch(WEBHOOK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })
+    ? await fetch(WEBHOOK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(15000) })
     : await fetch(`${SUPA!.replace(/\/$/, '')}/rest/v1/demo_requests`, {
         method: 'POST', headers: { 'content-type': 'application/json', apikey: KEY!, authorization: `Bearer ${KEY}`, prefer: 'return=minimal' },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+        body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(15000),
       });
   if (!res.ok) throw new Error(String(res.status));
 }

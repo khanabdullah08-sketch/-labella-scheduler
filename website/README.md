@@ -5,6 +5,8 @@ the root build, `netlify.toml` and `tenants/` are not changed by it.
 
 `/` is the Jarvis walkthrough (`src/pages/Walkthrough.tsx`); `/explore` is the scrolling page with the editable previews.
 
+The walkthrough asks for contact details, sends the lead **on launch** (only if `VITE_DEMO_WEBHOOK_URL` or Supabase is set; otherwise leads are lost), plays six auto-advancing stages (script and timing: `src/tour/script.ts`) and ends in a sandbox. In the demo, laundry/stock, payroll, the CA file, self check-in and the WhatsApp agent are previews: the real console in `../src` does not have them. The demo tenant uses a 15-minute cleaning gap; check `rules.bufferMins` before going live with an imported one.
+
 ## Run (Node 22.6+)
 
     cd website

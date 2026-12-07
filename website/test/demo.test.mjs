@@ -10,6 +10,7 @@ import { checkSlot, sampleDay } from '../src/demo/schedule.ts';
 import { pickVoice } from '../src/jarvis/pickVoice.ts';
 import jarvisSpeak from '../netlify/functions/jarvis-speak.js';
 import { importDemo } from '../scripts/import-demo.mjs';
+import { buildStages, estimateSeconds, introLine, readingMs, spokenDuration } from '../src/tour/script.ts';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const apply = (text, p = DEFAULT_PROFILE) => sanitizeProfile({ ...p, ...parseCommand(text, p).patch });
@@ -130,4 +131,27 @@ test('an exported demo imports and passes the REAL scheduler build and seed gene
   const file = path.join(tmp, 'evil.json');
   fs.writeFileSync(file, JSON.stringify(evil));
   assert.throws(() => importDemo(file, 'evil', tmp), /Unsafe/);
+});
+
+test('walkthrough narration stays within the voice limit and states a believable duration', () => {
+  for (const [name, centres] of [['A', 1], ['W'.repeat(40), 5], ['Aura Wellness', 2]]) {
+    const p = sanitizeProfile({ ...DEFAULT_PROFILE, name, branches: Array(centres).fill(DEFAULT_PROFILE.branches[0]) });
+    const stages = buildStages(p.name, buildCatalog(p));
+    assert.equal(stages.length, 6);
+    const seconds = estimateSeconds(stages);
+    assert.ok(seconds > 100 && seconds < 170, `estimate ${seconds}`);
+    for (const clip of [introLine(seconds), ...stages.flatMap(s => s.clips)]) assert.ok(clip.length < 350, `${clip.length}: ${clip}`);
+    for (const s of stages) assert.ok(readingMs(s) >= 12000 && readingMs(s) <= 15000);
+  }
+  assert.equal(spokenDuration(128), 'just over two minutes');
+  assert.equal(spokenDuration(148), 'just under two and a half minutes');
+  assert.equal(spokenDuration(120), 'about two minutes');
+});
+
+test('cleaning gap and off-shift therapists block a slot', () => {
+  const branch = { id: 'b', rooms: 1, openMin: 600, closeMin: 1260 };
+  const list = [{ id: 'x', branch: 'b', room: 1, therapist: 0, start: 600, end: 660 }];
+  assert.equal(checkSlot(list, branch, 2, 660, 60).ok, false);
+  assert.equal(checkSlot(list, branch, 2, 675, 60).ok, true);
+  assert.equal(checkSlot(list, branch, 2, 675, 60, undefined, [0, 1]).ok, false);
 });

@@ -220,8 +220,8 @@ fieldset{border:0} legend{font-size:.88rem;font-weight:600;margin-bottom:5px}
 .handover .panel{background:#fff;display:flex;flex-direction:column;gap:10px} .handover h4{margin:0;font-size:1.1rem}
 .controls{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #1c2336}
 .voice,.steps{display:flex;align-items:center;gap:8px}
-.steps{margin-left:auto}
-.controls button:not(.btn){min-height:40px;background:#1b2338;border:1px solid #333d5c;color:#e5e9f4;border-radius:10px;padding:0 14px;font-weight:600}
+.steps{margin-left:auto} .steps button{white-space:nowrap}
+.controls button:not(.btn):not(.subtle){min-height:40px;background:#1b2338;border:1px solid #333d5c;color:#e5e9f4;border-radius:10px;padding:0 14px;font-weight:600}
 @media (max-width:720px){
   .wide-only{display:none}
   .os-top{padding:12px 14px} .os-top .logo{font-size:.92rem} .os-top nav{font-size:.78rem;max-width:150px}
@@ -240,3 +240,37 @@ fieldset{border:0} legend{font-size:.88rem;font-weight:600;margin-bottom:5px}
   .core{width:120px;height:120px}
 }
 @media (prefers-reduced-motion:reduce){.core,.enter{animation:none}}
+
+/* console walkthrough and sandbox */
+.rooms-now{list-style:none;padding:0;margin:0 0 10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:6px}
+.rooms-now li{border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:.74rem;line-height:1.35}
+.rooms-now b,.rooms-now span{display:block} .rooms-now span{color:var(--mute);font-variant-numeric:tabular-nums}
+.rooms-now li.busy{border-color:var(--em);background:#ecfdf5} .rooms-now li.cleaning{border-color:#d9a53f;background:#fff8e8}
+.room-row s{position:absolute;top:3px;bottom:3px;text-decoration:none;background:repeating-linear-gradient(45deg,#d9a53f55 0 3px,transparent 3px 6px)}
+.room-row i[role=button]{cursor:pointer} .room-row i.picked{outline:3px solid var(--ink);outline-offset:-1px}
+.row.start{justify-content:flex-start;margin-top:12px}
+.stage .panel>h4 .chip{margin-left:6px}
+.stage #payroll,.stage #retention{scroll-margin-top:10px}
+.sandbox-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 14px;margin-bottom:10px;border:1px solid rgba(16,185,129,.4);border-radius:var(--r);font-size:.88rem}
+.sandbox-bar h2{font-size:1rem;color:#fff;margin-right:auto}
+.sandbox-bar button:not(.btn){background:none;border:0;color:#fff;text-decoration:underline}
+.console-tabs{margin-bottom:10px;background:#1b2338;border-color:#333d5c} .console-tabs button{color:#c4cbdb;flex:1 0 auto}
+.console-tabs button[aria-pressed=true]{background:var(--em);color:#04231a}
+.call{background:#fff;color:var(--text);display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px} .call>.check,.call>.alert{grid-column:1/-1}
+.handoff{background:#fff;color:var(--text);display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.pips{display:flex;gap:6px}
+.controls .pips button:not(.btn){width:22px;height:20px;min-height:20px;padding:0!important;border:0;border-radius:0;background:linear-gradient(#333d5c,#333d5c) center/100% 6px no-repeat}
+.controls .pips button.done:not(.btn){background-image:linear-gradient(#047857,#047857)}
+.controls .pips button[aria-current]:not(.btn){background-image:linear-gradient(#10B981,#10B981)}
+.ring{display:inline-block;width:14px;height:14px;margin-right:6px;vertical-align:-2px;border-radius:50%;background:conic-gradient(var(--em) calc(var(--p)*1turn),#333d5c 0);-webkit-mask:radial-gradient(circle,transparent 4px,#000 5px);mask:radial-gradient(circle,transparent 4px,#000 5px)}
+@media (max-width:720px){
+  .call{grid-template-columns:minmax(0,1fr)}
+  .sandbox-bar span{display:none}
+  .console-tabs button{padding:7px 8px;font-size:.8rem}
+  .os-main.touring~.controls{flex-wrap:wrap;justify-content:center}
+  .os-main.touring~.controls .pips{margin-inline:auto}
+  .os-main.touring~.controls .steps{order:3;margin:0;width:100%;justify-content:center} .os-main.touring~.controls .steps button{flex:1}
+  .os-main.touring~.controls>.subtle{order:4;background:none;border:0;min-height:30px;text-decoration:underline}
+  .stage .rooms-now{grid-template-columns:repeat(3,1fr);gap:4px} .stage .rooms-now li{padding:3px 5px;font-size:.65rem}
+  .duo .rooms-now{display:none}
+}

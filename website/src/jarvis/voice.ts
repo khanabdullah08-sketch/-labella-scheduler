@@ -31,7 +31,27 @@ const pending = new Map<string, Promise<string | null>>();
 
 const player = () => (audio ??= new Audio());
 
+let paused = false;
+let waiting: (() => void)[] = []; // lines that arrived while paused
+
+export function pauseSpeaking() {
+  paused = true;
+  audio?.pause();
+  if (typeof window !== 'undefined') window.speechSynthesis?.pause?.();
+}
+export function resumeSpeaking() {
+  if (!paused) return;
+  paused = false;
+  if (audio && audio.currentTime > 0 && !audio.ended) audio.play()?.catch(() => {});
+  if (typeof window !== 'undefined') window.speechSynthesis?.resume?.();
+  waiting.splice(0).forEach(go => go());
+}
+/** Fetch a line ahead of time so the next clip starts without a gap. */
+export const prefetch = (text: string) => { void fetchLine(text); };
+
 function silence() {
+  paused = false;
+  waiting.splice(0).forEach(go => go());
   audio?.pause();
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
 }
@@ -56,20 +76,22 @@ function fetchLine(text: string): Promise<string | null> {
   return job;
 }
 
-async function playNeural(text: string, mine: number, onState: (speaking: boolean) => void): Promise<boolean> {
+async function playNeural(text: string, mine: number, onState: (speaking: boolean) => void, done: () => void): Promise<boolean> {
   if (typeof Audio === 'undefined') return false;
   const url = await fetchLine(text); // kept in the cache even if the visitor has already moved on
+  if (paused) await new Promise<void>(go => waiting.push(go));
   if (mine !== turn) return true;
   if (!url) return false;
   const a = player();
   a.onplaying = () => onState(true);
-  a.onpause = a.onended = a.onerror = () => onState(false);
+  a.onpause = () => onState(false);
+  a.onended = a.onerror = () => { onState(false); if (mine === turn) done(); };
   a.src = url;
   try { await a.play(); return true; }
   catch { return mine !== turn; } // interrupted by a newer line, otherwise blocked: use the browser voice
 }
 
-function playBrowser(text: string, onState: (speaking: boolean) => void) {
+function playBrowser(text: string, onState: (speaking: boolean) => void, done: () => void) {
   const u = new SpeechSynthesisUtterance(text);
   const voice = pickVoice(loaded);
   if (voice) u.voice = voice;
@@ -77,18 +99,20 @@ function playBrowser(text: string, onState: (speaking: boolean) => void) {
   u.pitch = 0.92;
   u.rate = 0.96;
   u.onstart = () => onState(true);
-  u.onend = u.onerror = () => onState(false);
+  u.onend = u.onerror = () => { onState(false); done(); };
   window.speechSynthesis.speak(u);
 }
 
-export async function speak(text: string, onState: (speaking: boolean) => void) {
+/** onDone fires when this line finishes by itself, not when something newer replaces it. */
+export async function speak(text: string, onState: (speaking: boolean) => void, onDone: () => void = () => {}) {
   const mine = ++turn;
   silence();
   onState(false);
-  if (await playNeural(text, mine, onState)) return;
+  const done = () => { if (mine === turn) onDone(); };
+  if (await playNeural(text, mine, onState, done)) return;
   if (mine !== turn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   if (!loaded.length) await loadVoices(); // no await once loaded, which keeps the click gesture on iOS
-  if (mine === turn) playBrowser(text, onState);
+  if (mine === turn) playBrowser(text, onState, done);
 }
 const SILENT = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQQAAAAAAAAA';
 

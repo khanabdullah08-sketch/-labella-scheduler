@@ -14,15 +14,18 @@ function times(text: string): number[] {
   }).filter(m => m < 1440);
 }
 
-/* auto: a message the walkthrough types for the visitor; the stage narrates, so Jarvis stays quiet here */
-export function WhatsApp({ auto }: { auto?: string }) {
-  const { profile, tenant, catalog, bookings, setBookings, setBranchId, setHighlight } = useDemo();
+/* step: set by the walkthrough (1 message arrives, 2 checking, 3 moved); the stage narrates, so Jarvis stays quiet */
+const ASK = 'Can we move my 4 PM to 6 PM today?';
+export function WhatsApp({ step }: { step?: number }) {
+  const auto = step !== undefined;
+  const { profile, tenant, catalog, bookings, setBookings, setBranchId, setHighlight, shifts } = useDemo();
   const jarvis = useJarvis();
   const announce = (t: string) => { if (!auto) jarvis.announce(t); };
   const branch = catalog.branches[0];
   const therapists = profile.branches[0].therapists;
   const menu = catalog.menus[branch.menu];
   const mine = bookings.find(b => b.id === WA_ID);
+  const off = Array.from({ length: therapists }, (_, i) => i).filter(i => { const s = shifts[`${branch.id}:${i}`]; return s?.in === null || s?.out != null; });
   // fixed when the business changes, so the first message does not rewrite itself after a reschedule
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const greeting = useMemo(() => `Hi Priya, this is ${tenant.brand.name} ${branch.shortName}. ${mine ? `Your ${mine.service} is at ${timeText(mine.start)} today.` : 'How can I help?'}`, [catalog]);
@@ -33,11 +36,11 @@ export function WhatsApp({ auto }: { auto?: string }) {
   useEffect(() => { if (end.current) end.current.scrollTop = end.current.scrollHeight; }, [chat]);
 
   const nearestFree = (want: number, duration: number) => {
-    for (let d = 0; d <= 720; d += 30) for (const t of [want + d, want - d]) if (checkSlot(bookings, branch, therapists, t, duration, WA_ID).ok) return t;
+    for (let d = 0; d <= 720; d += 30) for (const t of [want + d, want - d]) if (checkSlot(bookings, branch, therapists, t, duration, WA_ID, off).ok) return t;
     return null;
   };
   const place = (b: Omit<Booking, 'room' | 'therapist'>): string => {
-    const slot = checkSlot(bookings, branch, therapists, b.start, b.end - b.start, WA_ID);
+    const slot = checkSlot(bookings, branch, therapists, b.start, b.end - b.start, WA_ID, off);
     if (!slot.ok) {
       const alt = nearestFree(b.start, b.end - b.start);
       return `Sorry, ${timeText(b.start)} is not possible (${slot.reason}).${alt !== null ? ` The nearest free time is ${timeText(alt)}. Reply "move to ${timeText(alt)}" to take it.` : ''}`;
@@ -83,16 +86,16 @@ export function WhatsApp({ auto }: { auto?: string }) {
   const send = (raw: string) => {
     if (!raw.trim()) return;
     const reply = answer(raw);
-    setChat(c => [...c, { me: true, text: raw.trim() }, { me: false, text: reply }]);
+    setChat(c => (auto ? [...c, { me: false, text: reply }] : [...c, { me: true, text: raw.trim() }, { me: false, text: reply }]));
     setText('');
   };
   const sendRef = useRef(send);
   sendRef.current = send;
   useEffect(() => {
-    if (!auto) return;
-    const t = setTimeout(() => sendRef.current(auto), 2600);
-    return () => clearTimeout(t);
-  }, [auto]);
+    if (step === 1) setChat([{ me: true, text: ASK }]);
+    if (step === 2) setChat([{ me: true, text: ASK }, { me: false, text: 'Checking rooms and therapists for 6 PM…' }]);
+    if (step === 3) sendRef.current('move to 6 PM');
+  }, [step]);
   const to = mine && mine.start >= 1080 ? mine.start - 60 : 1080;
   const suggestions = mine
     ? [`Reschedule my ${timeText(mine.start).replace(':00', '')} ${mine.service} to ${timeText(to).replace(':00', '')}`, 'Cancel my booking']

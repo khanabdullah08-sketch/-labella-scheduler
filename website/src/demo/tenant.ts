@@ -159,7 +159,7 @@ export function buildTenant(p: Profile) {
     },
     rules: {
       openMin: Math.min(...p.branches.map(b => b.openMin)), closeMin: Math.max(...p.branches.map(b => b.closeMin)),
-      slotStep: 30, bufferMins: 0, leadMins: 30, holdMinutes: 7, bookingDays: 14,
+      slotStep: 30, bufferMins: 15, leadMins: 30, holdMinutes: 7, bookingDays: 14,
       therapistMax: Math.max(...p.branches.map(b => b.therapists)), digitalGstPercent: 0,
     },
   };
