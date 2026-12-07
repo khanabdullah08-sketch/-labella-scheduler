@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCatalog, buildTenant, sanitizeProfile, DEFAULT_PROFILE } from '../src/demo/tenant.ts';
 import { parseCommand } from '../src/jarvis/parser.ts';
 import { checkSlot, sampleDay } from '../src/demo/schedule.ts';
+import { pickVoice } from '../src/jarvis/pickVoice.ts';
 import { importDemo } from '../scripts/import-demo.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -48,6 +49,15 @@ test('sample day never double-books a room or therapist', () => {
       if (a !== b && a.branch === b.branch && a.start < b.end && a.end > b.start) assert.ok(a.room !== b.room && a.therapist !== b.therapist);
     assert.equal(checkSlot(list, c.branches[0], 7, c.branches[0].closeMin - 30, 60).ok, false);
   }
+});
+
+test('British male voices are preferred in the requested order', () => {
+  const v = (name, lang) => ({ name, lang });
+  let rest = [v('Samantha', 'en-US'), v('Karen', 'en-AU'), v('Kate', 'en-GB'), v('Microsoft George - English (United Kingdom)', 'en-GB'),
+    v('Google UK English Male', 'en-GB'), v('Arthur', 'en-GB'), v('Daniel', 'en-GB'), v('Daniel (Enhanced)', 'en_GB'), v('Anna', 'de-DE')];
+  const order = [];
+  for (let p; (p = pickVoice(rest)); rest = rest.filter(x => x !== p)) order.push(p.name.split(' - ')[0]);
+  assert.deepEqual(order, ['Daniel (Enhanced)', 'Daniel', 'Arthur', 'Google UK English Male', 'Microsoft George', 'Kate', 'Karen', 'Samantha']);
 });
 
 /* A throwaway copy of the engine, so nothing is written into the real tenants/ folder. */

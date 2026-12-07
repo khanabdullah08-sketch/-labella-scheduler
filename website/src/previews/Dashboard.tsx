@@ -6,7 +6,7 @@ const Bar = ({ label, value, max, text }: { label: string; value: number; max: n
   <div className="bar"><span>{label}</span><div><i style={{ width: `${max ? Math.min(100, (value / max) * 100) : 0}%` }} /></div><b>{text}</b></div>
 );
 
-export function Dashboard() {
+export function Dashboard({ compact = false }: { compact?: boolean }) {
   const { profile, catalog, bookings, view, setView, branchId } = useDemo();
   const rows = catalog.branches.map(b => ({ b, ...metrics(bookings, b) }));
   const total = rows.reduce((t, r) => ({ count: t.count + r.count, revenue: t.revenue + r.revenue, minutes: t.minutes + r.minutes, capacity: t.capacity + r.capacity }), { count: 0, revenue: 0, minutes: 0, capacity: 0 });
@@ -49,6 +49,7 @@ export function Dashboard() {
               <tbody>{rows.map(r => <tr key={r.b.id}><td>{r.b.shortName}</td><td>{r.count}</td><td>{r.utilisation}%</td><td>{inr(r.revenue)}</td><td>{inr(r.count ? r.revenue / r.count : 0)}</td></tr>)}</tbody>
             </table></div>
           </div>
+          {!compact && <>
           <div className="panel">
             <h4>Peak-hour occupancy (all rooms)</h4>
             {peak.map(p => <Bar key={p.h} label={timeText(p.h).replace(':00', '')} value={p.pct} max={top} text={p.pct + '%'} />)}
@@ -65,6 +66,7 @@ export function Dashboard() {
               <li><b>Quiet window.</b> {rows.reduce((a, r) => (r.utilisation < a.utilisation ? r : a)).b.shortName} has the most spare capacity today. Suggested: a same-day offer.</li>
             </ul>
           </div>
+          </>}
         </div>
       )}
     </Frame>

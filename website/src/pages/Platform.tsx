@@ -15,7 +15,7 @@ export function Platform() {
               <header>
                 <span className={'badge ' + statusClass(m.status)}>{m.status}</span>
                 <h2>{i + 1}. {m.name}</h2>
-                <Link to={'/#' + PREVIEW[m.id]}>Try the preview →</Link>
+                <Link to={'/explore#' + PREVIEW[m.id]}>Try the preview →</Link>
               </header>
               <dl>
                 <div><dt>What it does</dt><dd>{m.does}</dd></div>

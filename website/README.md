@@ -3,6 +3,8 @@
 Marketing site and Jarvis live demo (React + TypeScript + Vite). It is separate from the client scheduler:
 the root build, `netlify.toml` and `tenants/` are not changed by it.
 
+`/` is the Jarvis walkthrough (`src/pages/Walkthrough.tsx`); `/explore` is the scrolling page with the editable previews.
+
 ## Run (Node 22.6+)
 
     cd website
@@ -24,6 +26,7 @@ A new Netlify site from this repo with **Base directory = website**.
 | `VITE_DEMO_WEBHOOK_URL` | demo requests are POSTed here as JSON |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | alternative: insert into `demo_requests` (run `demo_requests.sql`) |
 | `VITE_JARVIS_ENDPOINT` | your own server for a live model (contract in `src/jarvis/llm.ts`) |
+| `VITE_JARVIS_VOICE_ENDPOINT` | your own server for a neural voice (contract in `src/jarvis/voice.ts`); API keys stay there |
 
 With neither delivery option set, the form says the request was not sent.
 

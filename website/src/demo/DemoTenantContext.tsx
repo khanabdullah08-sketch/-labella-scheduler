@@ -4,7 +4,7 @@ import { sampleDay, type Booking } from './schedule.ts';
 
 interface Demo {
   profile: Profile; tenant: Tenant; catalog: Catalog; customised: boolean;
-  update: (patch: Partial<Profile>) => void; reset: () => void;
+  update: (patch: Partial<Profile>) => void; reset: () => void; resetBookings: () => void;
   bookings: Booking[]; setBookings: (fn: (list: Booking[]) => Booking[]) => void;
   branchId: string; setBranchId: (id: string) => void;
   view: 'simple' | 'pro'; setView: (v: 'simple' | 'pro') => void;
@@ -48,10 +48,11 @@ export function DemoTenantProvider({ children }: { children: ReactNode }) {
   const bookings = edits && edits.base === base ? edits.list : base;
   const setBookings = useCallback((fn: (l: Booking[]) => Booking[]) =>
     setEdits(prev => ({ base, list: fn(prev && prev.base === base ? prev.list : base) })), [base]);
+  const resetBookings = useCallback(() => { setEdits(null); setHighlight(''); }, []);
   const branchId = catalog.branches.some(b => b.id === branch) ? branch : catalog.branches[0].id;
 
   return (
-    <Ctx.Provider value={{ profile, tenant, catalog, customised, update, reset, bookings, setBookings, branchId, setBranchId, view, setView, highlight, setHighlight }}>
+    <Ctx.Provider value={{ profile, tenant, catalog, customised, update, reset, resetBookings, bookings, setBookings, branchId, setBranchId, view, setView, highlight, setHighlight }}>
       {children}
     </Ctx.Provider>
   );

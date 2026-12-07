@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useDemo } from '../demo/DemoTenantContext.tsx';
 import { useRouter, scrollToId } from '../router.tsx';
 import { ask } from './llm.ts';
-import { canSpeak, recognitionCtor, speak, stopSpeaking, type Recognition } from './voice.ts';
+import { canSpeak, loadVoices, recognitionCtor, speak, stopSpeaking, type Recognition } from './voice.ts';
 
 export const STARTERS: [string, string][] = [
   ['Customise for my Spa / Salon', 'Customise for my spa'],
@@ -13,6 +13,7 @@ export const STARTERS: [string, string][] = [
 interface Msg { who: 'you' | 'jarvis'; text: string }
 interface Api {
   log: Msg[]; send: (text: string) => void; muted: boolean; toggleMute: () => void;
+  announce: (reply: string) => void;
   speaking: boolean; listening: boolean; listen: () => void; canListen: boolean; hasVoice: boolean; notice: string;
 }
 const Ctx = createContext<Api | null>(null);
@@ -20,7 +21,7 @@ const Ctx = createContext<Api | null>(null);
 export function JarvisProvider({ children }: { children: ReactNode }) {
   const demo = useDemo();
   const { path, navigate } = useRouter();
-  const [log, setLog] = useState<Msg[]>([{ who: 'jarvis', text: 'Hello, I am Jarvis. Tell me about your business and I will tailor this demo to it.' }]);
+  const [log, setLog] = useState<Msg[]>([{ who: 'jarvis', text: 'Good day. I am Jarvis. Tell me about your business and I shall tailor this demonstration to it.' }]);
   const [muted, setMuted] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
@@ -34,8 +35,15 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setSupport({ voice: canSpeak(), mic: !!recognitionCtor() });
+    loadVoices();
     return () => { stopSpeaking(); rec.current?.stop(); };
   }, []);
+
+  /* say something in Jarvis's voice: after a command, or when a preview changes the schedule */
+  const announce = (reply: string) => {
+    setLog(l => [...l.slice(-30), { who: 'jarvis', text: reply }]);
+    if (!mutedRef.current) speak(reply, setSpeaking);
+  };
 
   const send = async (text: string) => {
     if (!text.trim()) return;
@@ -44,10 +52,9 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
     const d = live.current.demo;
     if (r.patch) d.update(r.patch);
     if (r.view) d.setView(r.view);
-    setLog(l => [...l.slice(-30), { who: 'jarvis', text: r.reply }]);
-    if (!mutedRef.current) speak(r.reply, setSpeaking);
+    announce(r.reply);
     if (r.go) navigate(r.go);
-    else if (r.section) live.current.path === '/' ? scrollToId(r.section) : navigate('/#' + r.section);
+    else if (r.section) live.current.path === '/explore' ? scrollToId(r.section) : navigate('/explore#' + r.section);
   };
 
   const listen = () => {
@@ -59,7 +66,7 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
     rec.current = r;
     r.lang = 'en-IN'; r.interimResults = false;
     r.onresult = e => send(e.results[0][0].transcript);
-    r.onerror = e => setNotice(e.error === 'not-allowed' ? 'Microphone access is blocked. You can type instead.' : 'I could not hear that. Please try again or type.');
+    r.onerror = e => setNotice(e.error === 'not-allowed' ? 'Microphone access is blocked. You are welcome to type instead.' : 'I am afraid I did not catch that. Please try again, or type.');
     r.onend = () => setListening(false);
     try { r.start(); setListening(true); } catch { setNotice('Voice input is unavailable here. Please type instead.'); }
   };
@@ -67,12 +74,12 @@ export function JarvisProvider({ children }: { children: ReactNode }) {
   const toggleMute = () => { if (!muted) { stopSpeaking(); setSpeaking(false); } setMuted(!muted); };
 
   return (
-    <Ctx.Provider value={{ log, send, muted, toggleMute, speaking, listening, listen, canListen: support.mic, hasVoice: support.voice, notice }}>
+    <Ctx.Provider value={{ log, send, announce, muted, toggleMute, speaking, listening, listen, canListen: support.mic, hasVoice: support.voice, notice }}>
       {children}
     </Ctx.Provider>
   );
 }
-const useJarvis = () => useContext(Ctx)!;
+export const useJarvis = () => useContext(Ctx)!;
 
 function Wave({ on }: { on: boolean }) {
   return <span className={'wave' + (on ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span>;

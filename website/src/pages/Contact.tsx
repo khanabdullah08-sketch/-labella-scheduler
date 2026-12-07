@@ -3,23 +3,9 @@ import { useDemo } from '../demo/DemoTenantContext.tsx';
 import { PageHead } from './shared.tsx';
 import { exportConfig } from '../previews/export.ts';
 import { Link } from '../router.tsx';
+import { CONNECTED, deliver, saveRequest } from '../demo/deliver.ts';
 
-const env = import.meta.env;
-const WEBHOOK = env.VITE_DEMO_WEBHOOK_URL as string | undefined;
-const SUPA = env.VITE_SUPABASE_URL as string | undefined;
-const KEY = env.VITE_SUPABASE_ANON_KEY as string | undefined;
-const CONNECTED = !!(WEBHOOK || (SUPA && KEY));
 const CATEGORIES = ['Spa', 'Salon', 'Wellness studio', 'Clinic', 'Other appointment business'];
-
-async function deliver(body: object) {
-  const res = WEBHOOK
-    ? await fetch(WEBHOOK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })
-    : await fetch(`${SUPA!.replace(/\/$/, '')}/rest/v1/demo_requests`, {
-        method: 'POST', headers: { 'content-type': 'application/json', apikey: KEY!, authorization: `Bearer ${KEY}`, prefer: 'return=minimal' },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
-      });
-  if (!res.ok) throw new Error(String(res.status));
-}
 
 export function Contact() {
   const { profile, tenant, catalog, customised } = useDemo();
@@ -47,13 +33,7 @@ export function Contact() {
     try { await deliver(body); setState('sent'); } catch { setState('failed'); }
   };
 
-  const saveCopy = () => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-    a.download = `demo-request-${tenant.slug}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  const saveCopy = () => saveRequest(payload!, tenant.slug);
   const [founder, setFounder] = useState(false);
   useEffect(() => setFounder(new URLSearchParams(location.search).has('founder') || sessionStorage.getItem('cs-founder') === '1'), []);
 
@@ -99,7 +79,7 @@ export function Contact() {
                 <p><b>{tenant.brand.name}</b> · {catalog.menus.standard.length} services</p>
                 <ul>{catalog.branches.map((b, i) => <li key={b.id}>{b.shortName}, {b.city}: {b.rooms} rooms, {profile.branches[i].therapists} therapists</li>)}</ul>
               </>
-            ) : <p>Nothing yet. <Link to="/#customise">Set up your business in the live demo</Link> and its configuration will be included.</p>}
+            ) : <p>Nothing yet. <Link to="/explore#customise">Set up your business in the live demo</Link> and its configuration will be included.</p>}
             {founder && <button type="button" className="btn" onClick={() => exportConfig(profile)}>Export Tenant Config</button>}
           </aside>
         </div>

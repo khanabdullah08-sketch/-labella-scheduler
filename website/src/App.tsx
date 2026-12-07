@@ -4,12 +4,13 @@ import { Dock, JarvisProvider } from './jarvis/Jarvis.tsx';
 import { Link, Router, useRouter } from './router.tsx';
 import { META } from './meta.ts';
 import { Home } from './pages/Home.tsx';
+import { Walkthrough } from './pages/Walkthrough.tsx';
 import { Platform } from './pages/Platform.tsx';
 import { Solutions } from './pages/Solutions.tsx';
 import { About, NotFound, Privacy, Terms } from './pages/Static.tsx';
 import { Contact } from './pages/Contact.tsx';
 
-const PAGES: Record<string, () => React.JSX.Element> = { '/': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/privacy': Privacy, '/terms': Terms };
+const PAGES: Record<string, () => React.JSX.Element> = { '/explore': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/privacy': Privacy, '/terms': Terms };
 const NAV: [string, string][] = [['/platform', 'Platform'], ['/solutions', 'Solutions'], ['/about', 'About']];
 
 function Shell() {
@@ -17,6 +18,7 @@ function Shell() {
   const [menu, setMenu] = useState(false);
   const Page = PAGES[path] ?? NotFound;
   useEffect(() => { document.title = (META[path] ?? META['/404']).title; setMenu(false); }, [path]);
+  if (path === '/') return <Walkthrough />; // full-viewport: no site header, footer or dock
   return (
     <>
       <a className="skip" href="#main">Skip to content</a>

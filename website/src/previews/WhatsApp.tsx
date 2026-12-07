@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
 import { checkSlot, therapistName, timeText, inr, WA_ID, type Booking } from '../demo/schedule.ts';
+import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { Frame } from './Frame.tsx';
 
 /* "6 pm", "6:30", "18:00" -> minutes; a bare 1-8 means afternoon */
@@ -13,8 +14,11 @@ function times(text: string): number[] {
   }).filter(m => m < 1440);
 }
 
-export function WhatsApp() {
+/* auto: a message the walkthrough types for the visitor; the stage narrates, so Jarvis stays quiet here */
+export function WhatsApp({ auto }: { auto?: string }) {
   const { profile, tenant, catalog, bookings, setBookings, setBranchId, setHighlight } = useDemo();
+  const jarvis = useJarvis();
+  const announce = (t: string) => { if (!auto) jarvis.announce(t); };
   const branch = catalog.branches[0];
   const therapists = profile.branches[0].therapists;
   const menu = catalog.menus[branch.menu];
@@ -42,6 +46,8 @@ export function WhatsApp() {
     setBookings(list => [...list.filter(x => x.id !== WA_ID), next]);
     setBranchId(branch.id);
     setHighlight(WA_ID);
+    const short = (m: number) => timeText(m).replace(':00', '');
+    announce(mine ? `Schedule updated. Your ${short(mine.start)} session has been moved to ${short(b.start)}.` : `Schedule updated. Your session is booked for ${short(b.start)}.`);
     return `Done. ${b.service} is now at ${timeText(b.start)} in Room ${slot.room} with ${therapistName(slot.therapist)}.`;
   };
 
@@ -52,6 +58,7 @@ export function WhatsApp() {
     if (/\bcancel/.test(low)) {
       if (!mine) return 'You have no booking today.';
       setBookings(list => list.filter(x => x.id !== WA_ID));
+      announce('Schedule updated. Your session has been cancelled.');
       return `Your ${timeText(mine.start)} ${mine.service} is cancelled. Would you like another time?`;
     }
     if (/resched|move|shift|change|push|postpone/.test(low)) {
@@ -79,6 +86,13 @@ export function WhatsApp() {
     setChat(c => [...c, { me: true, text: raw.trim() }, { me: false, text: reply }]);
     setText('');
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (!auto) return;
+    const t = setTimeout(() => sendRef.current(auto), 2600);
+    return () => clearTimeout(t);
+  }, [auto]);
   const to = mine && mine.start >= 1080 ? mine.start - 60 : 1080;
   const suggestions = mine
     ? [`Reschedule my ${timeText(mine.start).replace(':00', '')} ${mine.service} to ${timeText(to).replace(':00', '')}`, 'Cancel my booking']
@@ -92,11 +106,13 @@ export function WhatsApp() {
           <p>{greeting}</p>
           {chat.map((m, i) => <p key={i} className={m.me ? 'me' : ''}>{m.text}</p>)}
         </div>
+        {!auto && <>
         <div className="pills light">{suggestions.map(s => <button type="button" key={s} onClick={() => send(s)}>{s}</button>)}</div>
         <form className="command" onSubmit={e => { e.preventDefault(); send(text); }}>
           <input value={text} onChange={e => setText(e.target.value)} placeholder="Type a message" aria-label="WhatsApp message" maxLength={200} />
           <button type="submit" className="btn primary">Send</button>
         </form>
+        </>}
       </div>
     </Frame>
   );

@@ -59,7 +59,7 @@ function findCities(text: string): string[] {
   return found.sort((a, b) => a[0] - b[0]).map(f => f[1]);
 }
 
-function makeBranches(count: number, cities: string[], current: ProfileBranch[]): ProfileBranch[] {
+export function makeBranches(count: number, cities: string[], current: ProfileBranch[]): ProfileBranch[] {
   const used: Record<string, number> = {};
   return Array.from({ length: count }, (_, i) => {
     const base = current[i] ?? current[0] ?? DEFAULT_PROFILE.branches[0];
@@ -115,6 +115,8 @@ export function parseBusiness(text: string, current: Profile): { patch: Partial<
   return said.length ? { patch, said } : null;
 }
 
+const spoken = (n: number) => Object.keys(WORDS).slice(2).find(w => WORDS[w] === n) ?? (n === 1 ? 'single' : String(n));
+
 export function parseCommand(input: string, current: Profile): Result {
   const text = input.trim().slice(0, 400);
   const low = text.toLowerCase();
@@ -123,28 +125,31 @@ export function parseCommand(input: string, current: Profile): Result {
     const n = Math.min(MAX_BRANCHES, Math.max(2, num(low.match(new RegExp(`${NUM}[\\s-]*branch`))?.[1] ?? '3')));
     const cities = findCities(text);
     const branches = makeBranches(n, cities.length ? cities : ['Delhi', 'Mumbai', 'Bengaluru'], current.branches);
-    return { reply: `Here is a ${n}-branch chain. The scheduler and the owner view now cover all ${n} centres.`, patch: { branches }, section: 'dashboard', view: 'pro' };
+    return { reply: `Right away. I have configured a ${spoken(n)}-centre chain for you. The scheduler and owner view now cover all ${spoken(n)}.`, patch: { branches }, section: 'dashboard', view: 'pro' };
   }
   if (/\b(book|schedule|arrange|request)\b.*\bdemo\b|\bcontact\b|talk to (?:someone|sales)|get started/.test(low))
-    return { reply: 'Opening the demo request form. The setup you built here is attached to it.', go: '/contact' };
-  if (/whats ?app/.test(low)) return { reply: 'This is the WhatsApp sandbox. Tap the suggested message and watch the booking move on the schedule.', section: 'whatsapp' };
+    return { reply: 'Certainly. Opening the demonstration request now. Any set-up you have made here will accompany it.', go: '/contact' };
+  if (/whats ?app/.test(low)) return { reply: 'Certainly. Here is the WhatsApp concierge. Do tap the suggested message and watch the schedule update.', section: 'whatsapp' };
 
   const business = /^(?:show|open|test|take me)\b/.test(low) ? null : parseBusiness(text, current);
   if (business) {
+    const { patch, said } = business;
+    const count = (patch.branches ?? current.branches).length;
+    const hours = said.find(x => x.startsWith('open '));
     return {
-      reply: `Done. I have set up ${business.said.join(', ')}. Every preview below now uses it, with sample prices you can edit.`,
-      patch: business.patch, section: 'scheduler',
+      reply: `Right away. I have configured a ${spoken(count)}-centre ${patch.category ?? current.category} profile for ${patch.name ?? current.name}${hours ? ', ' + hours : ''}. The previews now reflect it, with sample prices you may adjust.`,
+      patch, section: 'scheduler',
     };
   }
   if (/customi[sz]e|my (?:spa|salon|business|studio)/.test(low))
-    return { reply: 'Tell me your business name, city, number of branches and opening hours. You can also edit the fields below.', section: 'customise' };
+    return { reply: 'With pleasure. May I have your business name, city, number of centres and opening hours? You may also edit the details below.', section: 'customise' };
   if (/dashboard|revenue|utili[sz]|owner|report|earning/.test(low)) {
     const pro = /\bpro\b|compare|comparison|peak|retention|therapist/.test(low);
-    return { reply: pro ? 'This is the Pro view: branches side by side, peak hours, therapist load and retention alerts.' : 'This is the owner dashboard: today’s bookings, utilisation and revenue, using sample data.', section: 'dashboard', view: pro ? 'pro' : 'simple' };
+    return { reply: pro ? 'Certainly. Displaying branch revenue comparisons now.' : 'Certainly. Displaying today’s bookings, utilisation and revenue, using sample data.', section: 'dashboard', view: pro ? 'pro' : 'simple' };
   }
-  if (/inventory|stock|oil|linen|gst|account|financ/.test(low)) return { reply: 'Inventory and finance are on our roadmap. This preview shows how treatments would deduct stock and summarise GST.', section: 'inventory' };
-  if (/schedul|calendar|slot|room|\bbook/.test(low)) return { reply: 'Here is the scheduler. Pick a branch and a treatment, then tap a free time.', section: 'scheduler' };
-  if (/price|pricing|cost|how much/.test(low)) return { reply: 'Pricing depends on your setup, so we confirm it on a live demo. Say “book a demo” when you are ready.' };
-  if (/module|platform|what (?:can|do) you|feature/.test(low)) return { reply: 'There are six modules: scheduler, two dashboards, WhatsApp concierge, and inventory and finance on the roadmap.', go: '/platform' };
-  return { reply: 'I did not catch that. Try: I run a 2-branch spa in Delhi called Aura, open 10 AM to 9 PM.' };
+  if (/inventory|stock|oil|linen|gst|account|financ/.test(low)) return { reply: 'Of course. Inventory and finance are still on our roadmap. This preview shows how they are intended to work.', section: 'inventory' };
+  if (/schedul|calendar|slot|room|\bbook/.test(low)) return { reply: 'Certainly. Here is the scheduler. Choose a centre and treatment, then any free time.', section: 'scheduler' };
+  if (/price|pricing|cost|how much/.test(low)) return { reply: 'Pricing depends on your set-up, so we confirm it during a live demonstration. Simply say “book a demo” when ready.' };
+  if (/module|platform|what (?:can|do) you|feature/.test(low)) return { reply: 'Certainly. There are six modules, with inventory and finance still on the roadmap. Allow me to show you.', go: '/platform' };
+  return { reply: 'I am afraid I did not quite follow. You might say: I run a 2-branch spa in Delhi called Aura, open 10 AM to 9 PM.' };
 }

@@ -3,7 +3,7 @@ import { useDemo } from '../demo/DemoTenantContext.tsx';
 import { checkSlot, inr, therapistName, timeText, WA_ID } from '../demo/schedule.ts';
 import { Frame } from './Frame.tsx';
 
-export function Scheduler() {
+export function Scheduler({ compact = false, caption = '' }: { compact?: boolean; caption?: string }) {
   const { profile, tenant, catalog, bookings, setBookings, branchId, setBranchId, highlight, setHighlight } = useDemo();
   const bi = catalog.branches.findIndex(b => b.id === branchId);
   const branch = catalog.branches[bi];
@@ -40,6 +40,7 @@ export function Scheduler() {
             {catalog.branches.map(b => <button type="button" key={b.id} aria-pressed={b.id === branch.id} onClick={() => { setBranchId(b.id); setMsg(''); }}>{b.shortName}</button>)}
           </div>
         </div>
+        {!compact && <>
         <div className="fields">
           <label>{tenant.labels.serviceSummary}
             <select value={service.id} onChange={e => { setServiceId(e.target.value); setDur(0); }}>
@@ -58,7 +59,8 @@ export function Scheduler() {
             return <button type="button" key={m} disabled={!s.ok} title={s.ok ? `Room ${s.room}, ${therapistName(s.therapist)}` : s.reason} onClick={() => book(m)}>{timeText(m)}</button>;
           })}
         </div>
-        <p className="status" role="status">{msg || 'Struck-through times have no free room or therapist, or run past closing.'}</p>
+        </>}
+        <p className="status" role="status">{compact ? caption : msg || 'Struck-through times have no free room or therapist, or run past closing.'}</p>
         <div className="grid-scroll">
           <div className="room-grid">
             <div className="room-row head"><span /><div>{hours.map(h => <em key={h} style={{ left: pct(h) + '%' }}>{(Math.floor(h / 60) % 12) || 12}</em>)}</div></div>
