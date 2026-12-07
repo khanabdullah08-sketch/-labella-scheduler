@@ -13,7 +13,7 @@ import { WhatsApp } from '../previews/WhatsApp.tsx';
 import { Dashboard } from '../previews/Dashboard.tsx';
 import { Inventory } from '../previews/Inventory.tsx';
 import { exportConfig } from '../previews/export.ts';
-import { GAP_MS, buildStages, clipLimitMs, estimateSeconds, introLine, readingMs, type Tab } from '../tour/script.ts';
+import { GAP_MS, buildStages, clipLimitMs, estimateSeconds, introLine, readingMs, spokenDuration, type Tab } from '../tour/script.ts';
 
 const WELCOME = 'Welcome to Cognitive Systems. Tell me a little about your business, and I shall build your console.';
 const TABS: [Tab, string][] = [['floor', 'Rooms'], ['team', 'Team'], ['concierge', 'WhatsApp'], ['stock', 'Stock & Laundry'], ['owner', 'Owner']];
@@ -316,7 +316,7 @@ function Onboard({ lead, setLead, speaking, launch }: { lead: Lead; setLead: (l:
         <label className="hp" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={trap} onChange={e => setTrap(e.target.value)} /></label>
         <label className="check"><input type="checkbox" required checked={lead.consent} onChange={e => set({ consent: e.target.checked })} /><span>I agree to Cognitive Systems saving these details and contacting me about this demo (<Link to="/privacy">privacy draft</Link>).</span></label>
         <button type="submit" className="btn primary">Launch My Custom Console</button>
-        <p className="fine">About {Math.round(minutes / 30) / 2} minutes, guided.{CONNECTED ? '' : ' Online delivery is not connected on this site yet, so nothing is sent.'}</p>
+        <p className="fine">A guided tour of {spokenDuration(minutes)}.{CONNECTED ? '' : ' Online delivery is not connected on this site yet, so nothing is sent.'}</p>
         <button type="button" className="subtle" onClick={() => launch(false)}>Preview with Sample Spa</button>
         {founder && <button type="button" className="subtle" onClick={() => exportConfig(profileFor(lead))}>Export tenant.json</button>}
       </form>
