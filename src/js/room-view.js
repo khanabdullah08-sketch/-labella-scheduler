@@ -414,6 +414,8 @@ function dvGrid() {
             const line1 = `<div class="dv-cl1">${minsToText(b.start_min)} · ` +
                 `<span class="dv-clink" title="Click to edit name" onclick="${stop}dvGuestNameEdit('${b.id}',this)">${first(b)}</span>` +
                 (b.duration ? ` · <span class="dv-cdur">${b.duration}m</span>` : '') + badge + '</div>';
+            const wa = ended ? '' : `<button type="button" class="dv-wa" title="WhatsApp the therapist group" aria-label="WhatsApp the therapist group" ` +
+                `onclick="${stop}dvCardAction('${b.id}','wa',this)" ondblclick="${stop}">${DV_WA_ICON}</button>`;
             const line2 = `<div class="dv-cl2" title="${srv}">${srv}${ended ? ' · ended ' + minsToText(b.actual_end_min) : ''}</div>`;
             const line3 = `<div class="dv-cl3">${ther || '<span class="dv-cmuted">No therapist</span>'}</div>`;
             const line4 = `<div class="dv-cl4" title="Payment">${esc(dvCardPayText(b))}</div>`;
@@ -423,7 +425,7 @@ function dvGrid() {
                 (ended ? '<span class="dv-cbtn dv-cbtn-done">Ended ✓</span>'
                        : btn('end', 'End Therapy', 'End now: frees the room + therapist(s) immediately', 'dv-cbtn-end')) +
                 btn('noshow', 'No-Show', 'Mark as No-Show (click again to confirm)', 'dv-cbtn-ns') + '</div>';
-            const body = line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + ((h >= 96 || (h >= 74 && h < 84)) ? line4 : '') + (h >= 84 ? actions : '');
+            const body = wa + line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + ((h >= 96 || (h >= 74 && h < 84)) ? line4 : '') + (h >= 84 ? actions : '');
             const common = `position:absolute;top:${top}px;${side};height:${h}px;` +
                 `background:${bg};border:${brd};border-radius:6px;color:#2C2A29;` +
                 `overflow:hidden;padding:3px 6px;box-sizing:border-box;cursor:pointer;z-index:2;`;
@@ -527,12 +529,40 @@ function dvCardPayText(b, rows) {
     if (split) return part(split[0].mode, split[0].amt) + ' · ' + part(split[1].mode, split[1].amt);
     return part(pm, net);
 }
+/* ---- WhatsApp message for the centre's therapist group (staff pick the group and send). No guest name / phone. ---- */
+const DV_WA_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+    '<path d="M3 21l1.7-4.9A8.5 8.5 0 1 1 8 19.4z"/><path d="M9 8.5c0 3.5 3 6.5 6.5 6.5l1-1.5-2.3-1.1-.9 1c-1.2-.5-2.2-1.5-2.7-2.7l1-.9L10.5 7.5z"/></svg>';
+function dvWaText(b) {
+    const loc = LOCATIONS.find(l => l.id === b.loc_id) || {};
+    const srv = String(b.service_name || '').replace(/\s*\(\d+ Mins\)\s*/i, '').trim();
+    const ther = [b.therapist_name, b.therapist_id_2 ? therapistNameById(b.therapist_id_2) : ''].filter(Boolean).join(' & ');
+    return [
+        '*New Session — ' + (loc.shortName || loc.name || b.loc_name || '') + '*',
+        '• *Room:* ' + (b.room_no ? roomName(b.loc_id, b.room_no) : 'To be assigned'),
+        '• *Therapy:* ' + srv + ' (' + b.duration + ' mins)',
+        '• *Time:* ' + minsToText(b.start_min) + ' – ' + minsToText(b.end_min),
+        '• *Therapist:* ' + (ther || 'To be assigned')
+    ].join('\n');
+}
+function dvWhatsApp(id) {
+    const b = DV.rows.find(r => r.id === id); if (!b) return;
+    const text = dvWaText(b);
+    /* copy first (the new tab takes focus), then open WhatsApp Web inside the same click so it is not pop-up blocked */
+    const copied = navigator.clipboard
+        ? navigator.clipboard.writeText(text).then(() => true, () => false)
+        : Promise.resolve(false);
+    window.open('https://web.whatsapp.com/send?text=' + encodeURIComponent(text), '_blank', 'noopener');
+    return copied.then(ok => dvToast(ok ? 'Message copied. Pick the therapist group in WhatsApp and send.'
+                                       : 'Pick the therapist group in WhatsApp and send.'));
+}
+
 /* Room View card actions. Everything stays inside the Room View: Edit / Billing open an inline drawer under the card. */
 function dvCardAction(id, kind, el) {
     dvCloseRoomPicker();
     if (kind === 'edit')    return dvEditOpen(id);
     if (kind === 'billing') return dvBillingToggle(id);
     if (kind === 'end')     return dvEndTherapy(id);
+    if (kind === 'wa')      return dvWhatsApp(id);
     if (kind === 'room')    return dvOpenRoomPicker(id, el);
     if (kind === 'noshow')  return dvArmThen(el, 'Confirm No-Show?', () => dvMark(id, 'noshow'));
     if (kind === 'cancel')  return dvArmThen(el, 'Confirm Cancel?', () => dvMark(id, 'cancelled'));
@@ -950,7 +980,7 @@ async function dvEditOpen(id) {
             <button type="button" class="dv-dr-save" onclick="dvEditSave('${id}',this)">Save Changes</button>
             <button type="button" class="dv-dr-close" onclick="dvDrawerClose()">Close</button>
             <span style="flex:1"></span>
-            ${act('billing', 'Billing')}${ended ? '' : act('end', 'End Therapy', 'dv-cbtn-end')}${act('noshow', 'No-Show', 'dv-cbtn-ns')}${act('cancel', 'Cancel booking', 'dv-cbtn-end')}
+            ${act('billing', 'Billing')}${ended ? '' : act('wa', 'WhatsApp') + act('end', 'End Therapy', 'dv-cbtn-end')}${act('noshow', 'No-Show', 'dv-cbtn-ns')}${act('cancel', 'Cancel booking', 'dv-cbtn-end')}
         </div></div>`;
     dvEditPreview(id);
     return d;

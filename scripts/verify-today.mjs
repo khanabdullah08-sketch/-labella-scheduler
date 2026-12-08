@@ -2228,6 +2228,24 @@ async function area18(t, S) {
       'least(coalesce(actual_end_min, end_min), end_min))) with &&', 'and x.block_end_min > v_new_start']) assert.ok(sql.includes(x), x);
     assert.ok(!sql.includes('x.end_min) + v_buf'), 'old buffer after ended session');
   });
+  await check('WhatsApp: message matches the agreed format, is copied, and opens WhatsApp Web; icon on live cards only', async () => {
+    const w = bk({ id: 'WA1', loc_id: b0, start_min: 746, duration: 60, room_no: 6, service_name: 'Swedish Massage (60 Mins)', therapist_name: 'Sanjana', name: 'Secret Guest' });
+    load([w]);
+    const br = S.cfg.branches[0];
+    const text = run('dvWaText(DV.rows[0])');
+    assert.equal(text, `*New Session — ${br.shortName || br.name}*\n• *Room:* Room 6\n• *Therapy:* Swedish Massage (60 mins)\n• *Time:* 12:26 PM – 1:26 PM\n• *Therapist:* Sanjana`);
+    assert.ok(run(`dvWaText({ ...DV.rows[0], room_no: null, therapist_name: null })`).includes('*Room:* To be assigned'));
+    const got = {};
+    S.ctx.__wa = got;
+    run(`var _nav18 = navigator.clipboard, _open18 = window.open; navigator.clipboard = { writeText: async x => { __wa.copied = x; } }; window.open = u => { __wa.url = u; }`);
+    await run('dvWhatsApp')('WA1');
+    run('navigator.clipboard = _nav18; window.open = _open18');
+    assert.equal(got.copied, text);
+    assert.equal(got.url, 'https://web.whatsapp.com/send?text=' + encodeURIComponent(text));
+    run('dvGrid()'); assert.ok(getEl('dvGrid').innerHTML.includes(`dvCardAction('WA1','wa',this)`));
+    load([{ ...w, ended_early_at: 'x', actual_end_min: 750 }]); run('dvGrid()');
+    assert.ok(!getEl('dvGrid').innerHTML.includes('class="dv-wa"'), 'ended card still offers New Session message');
+  }, defLine('dvWhatsApp'));
   run(`Date = _Date18; dvLoad = _load18; applyBranchRooms(${JSON.stringify(b0)}, ${keep}, [])`);
 }
 

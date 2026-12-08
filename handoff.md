@@ -70,6 +70,8 @@
 - Client: one room assignment at a time (`dvRoomSaving`); overlapping Unassigned cards sit side by side (`dvLanes`); ended cards shrink under a following booking (`dvEndedHeight`); smaller header KPI pills.
 - verify-today Area 18.
 
+**WhatsApp therapist-group message (on `demo`, not yet on `main`):** icon at the top-right of Room View cards (hidden once ended) and a `WhatsApp` button in the Edit drawer → `dvWhatsApp` copies `dvWaText(b)` and opens `web.whatsapp.com/send?text=…`; staff pick the centre's group and send. No guest name / phone in the message. No DB change.
+
 ---
 
 ## 1. THE GOAL
