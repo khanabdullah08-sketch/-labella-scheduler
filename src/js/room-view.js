@@ -321,7 +321,7 @@ function dvGrid() {
             const rowCls = isToday && n >= t && n < t + SLOT_STEP ? 'bg-amber-50' : '';
             return `<tr class="${rowCls}"><td class="px-2 py-1 text-sand-800 whitespace-nowrap border-t border-sand-100">${minsToText(t)}</td>` +
                 LOCATIONS.map(l => {
-                    const c = live.filter(b => b.loc_id === l.id && b.start_min < t + SLOT_STEP && b.end_min > t).length;
+                    const c = live.filter(b => b.loc_id === l.id && b.start_min < t + SLOT_STEP && (b.actual_end_min || b.end_min) > t).length;
                     const k = capOf(l.id);
                     const cls = c === 0 ? 'bg-white text-sand-800' : (c >= k ? 'bg-rose-100 text-rose-900 font-bold' : 'bg-emerald-50 text-emerald-900 font-semibold');
                     return `<td class="px-2 py-1 text-center border-t border-l border-sand-100 ${cls}">${c}/${k}</td>`;
@@ -370,7 +370,11 @@ function dvGrid() {
             `<div style="position:relative;">${timeCells}${nowOverlay}</div></div>`;
 
         /* ---- Sticky header cells ---- */
-        const unHeader = `<div style="flex:1;min-width:140px;padding:4px 6px;font-weight:700;font-size:11px;` +
+        /* overlapping Unassigned bookings sit side by side; the column widens so every card keeps its buttons */
+        const unLanes = dvLanes(live.filter(x => !x.room_no));
+        const unWide = Math.max(1, ...unLanes.map(p => p.lanes));
+        const unSize = unWide > 1 ? `flex:${unWide};min-width:${140 * unWide}px;` : '';
+        const unHeader = `<div style="flex:1;min-width:140px;${unSize}padding:4px 6px;font-weight:700;font-size:11px;` +
             `color:#92400e;border-right:1px solid #E2DDD5;white-space:nowrap;">Unassigned</div>`;
         const roomHeaders = Array.from({length:k},(_,i) => {
             const busy = live.some(x => x.room_no === i + 1 && inSession(x));
@@ -385,9 +389,12 @@ function dvGrid() {
            Pending payment: Amber #FEF3C7 + PENDING badge.
            Text (sized for a 27" screen): line 1 "Time · Guest · XXm" · line 2 full therapy name · line 3 "Therapist 1 & Therapist 2" · line 4 payment (dvCardPayText).
            Actions: Edit · Billing · End Therapy · No-Show (Edit / Billing open an inline drawer right under the card). */
-        const makeBlock = (b, isUn) => {
+        const makeBlock = (b, isUn, pos) => {
             const top  = (b.start_min - openMin) * PX;
-            const h    = Math.max(b.duration * 2 - 2, 24);
+            const h    = (pos && pos.h) || Math.max(b.duration * 2 - 2, 24);
+            const side = pos && pos.lanes > 1
+                ? `left:calc(${pos.lane * 100 / pos.lanes}% + 2px);width:calc(${100 / pos.lanes}% - 4px)`
+                : 'left:3px;right:3px';
             const ended = !!(b.ended_early_at && b.actual_end_min);
             const pend = isPending(b);
             const pct  = dvProgressPct(b, isToday ? n : (DV.date < today ? 1e9 : -1e9));
@@ -417,7 +424,7 @@ function dvGrid() {
                        : btn('end', 'End Therapy', 'End now: frees the room + therapist(s) immediately', 'dv-cbtn-end')) +
                 btn('noshow', 'No-Show', 'Mark as No-Show (click again to confirm)', 'dv-cbtn-ns') + '</div>';
             const body = line1 + (h >= 42 ? line2 : '') + (h >= 58 ? line3 : '') + ((h >= 96 || (h >= 74 && h < 84)) ? line4 : '') + (h >= 84 ? actions : '');
-            const common = `position:absolute;top:${top}px;left:3px;right:3px;height:${h}px;` +
+            const common = `position:absolute;top:${top}px;${side};height:${h}px;` +
                 `background:${bg};border:${brd};border-radius:6px;color:#2C2A29;` +
                 `overflow:hidden;padding:3px 6px;box-sizing:border-box;cursor:pointer;z-index:2;`;
             if (isUn) {
@@ -431,10 +438,11 @@ function dvGrid() {
         /* ---- Data columns: repeating 30-min gridlines via CSS gradient ---- */
         const dataColStyle = `flex:1;min-width:140px;position:relative;border-right:1px solid #E2DDD5;height:${totalH}px;` +
             `background:repeating-linear-gradient(to bottom,transparent 0px,transparent 59px,#E2DDD5 59px,#E2DDD5 60px);`;
-        const unCol    = `<div style="${dataColStyle}">${live.filter(x=>!x.room_no).map(b=>makeBlock(b,true)).join('')}${nowBar}</div>`;
-        const roomCols = Array.from({length:k},(_,i) =>
-            `<div style="${dataColStyle}">${live.filter(x=>x.room_no===i+1).map(b=>makeBlock(b,false)).join('')}${nowBar}</div>`
-        ).join('');
+        const unCol    = `<div style="${dataColStyle}${unSize}">${unLanes.map(p => makeBlock(p.b, true, p)).join('')}${nowBar}</div>`;
+        const roomCols = Array.from({length:k},(_,i) => {
+            const col = live.filter(x => x.room_no === i + 1);
+            return `<div style="${dataColStyle}">${col.map(b => makeBlock(b, false, { h: dvEndedHeight(b, col) })).join('')}${nowBar}</div>`;
+        }).join('');
 
         document.getElementById('dvGrid').innerHTML =
             `<div style="font-size:11px;">` +
@@ -453,6 +461,34 @@ function dvGrid() {
             if (nowLineTop >= 0) sc.scrollTop = Math.max(0, nowLineTop - 150);
         }
     }
+}
+
+/* Side-by-side lanes for bookings that overlap in one column. Returns [{ b, lane, lanes }]; lanes = width of the
+   overlapping cluster. A card occupies at least 12 minutes (its 24px minimum height). */
+function dvLanes(list) {
+    const out = [];
+    let cluster = [], ends = [], clusterEnd = -Infinity;
+    const flush = () => { cluster.forEach(p => p.lanes = ends.length); cluster = []; ends = []; };
+    list.slice().sort((x, y) => x.start_min - y.start_min).forEach(b => {
+        if (b.start_min >= clusterEnd) flush();
+        const end = b.start_min + Math.max(b.duration, 12);
+        let lane = ends.findIndex(e => e <= b.start_min);
+        if (lane < 0) lane = ends.length;
+        ends[lane] = end;
+        clusterEnd = Math.max(clusterEnd, end);
+        const p = { b, lane, lanes: 1 };
+        cluster.push(p); out.push(p);
+    });
+    flush();
+    return out;
+}
+
+/* A card ended early shrinks when the next booking in its room starts inside its booked time, so it never covers it. */
+function dvEndedHeight(b, col) {
+    if (!(b.ended_early_at && b.actual_end_min)) return 0;
+    const next = col.filter(x => x.id !== b.id && x.start_min >= b.actual_end_min && x.start_min < b.start_min + b.duration)
+        .reduce((m, x) => Math.min(m, x.start_min), Infinity);
+    return next === Infinity ? 0 : Math.max((next - b.start_min) * 2 - 2, 24);
 }
 
 /* Elapsed share of a session, 0–100 (sharp gradient stop at the NOW line). Ended early → 100. */
@@ -558,6 +594,7 @@ function dvUnassignedDblClick(id, e) {
    grid changes size or moves. Closes on outside click / Escape / after choosing a room. */
 function dvOpenRoomPicker(id, anchorEl) {
     dvCloseRoomPicker();
+    if (dvRoomSaving) return dvToast('Still saving the last room…');
     const b = DV.rows.find(r => r.id === id); if (!b) return;
     const k = capOf(b.loc_id);
     const bEnd = b.actual_end_min || b.end_min;
@@ -580,14 +617,19 @@ function dvCloseRoomPicker() {
     if (dvRoomPickerOutside) { document.removeEventListener('click', dvRoomPickerOutside); dvRoomPickerOutside = null; }
     if (dvRoomPickerKey) { document.removeEventListener('keydown', dvRoomPickerKey); dvRoomPickerKey = null; }
 }
+let dvRoomSaving = false;   // one room assignment at a time: a 2nd click while saving does nothing
 async function dvAssignRoomFromGrid(id, room, pickerEl) {
+    if (dvRoomSaving) return;
+    dvRoomSaving = true;
     dvCloseRoomPicker();
     if (pickerEl) pickerEl.remove();
-    const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
-    if (error) alert('Could not assign: ' + error.message);
-    else if (data === 'busy') alert('That room is already in use during this session.');
-    else if (data !== 'ok') alert('Not assigned: ' + data);
-    dvLoad();
+    try {
+        const { data, error } = await sb.rpc('assign_room', { p_booking_id: id, p_room: room });
+        if (error) alert('Could not assign: ' + error.message);
+        else if (data === 'busy') alert('That room is already in use during this session.');
+        else if (data !== 'ok') alert('Not assigned: ' + data);
+        await dvLoad();
+    } finally { dvRoomSaving = false; }
 }
 
 

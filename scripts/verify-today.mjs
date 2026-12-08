@@ -53,7 +53,8 @@ const AREAS = {
   14: 'Save Hours branch uuid + live branch hours on load',
   15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print',
   16: 'Owner & Manager Dashboard: role gate, KPIs + splits, drill-down + Gemini, Pro lock',
-  17: 'Per-branch Services & Pricing + payment line on Room View cards'
+  17: 'Per-branch Services & Pricing + payment line on Room View cards',
+  18: 'Hotfix: room release after End Therapy, assign lock, Unassigned lanes, compact KPIs'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -2181,8 +2182,57 @@ async function area17(t, S) {
   }, defLine('dvGrid'));
 }
 
+/* ================================================================== AREA 18 — early-end room release hotfix */
+async function area18(t, S) {
+  curArea = 18; S.reset();
+  const { run, getEl, mock, dialogs } = S; const b0 = S.cfg.branches[0].id;
+  const today = ymd(new Date());
+  const keep = run(`({ rooms: capOf(${JSON.stringify(b0)}) })`).rooms;
+  run(`applyBranchRooms(${JSON.stringify(b0)}, 8, []); var _Date18 = Date, _load18 = dvLoad; Date = class extends _Date18 { constructor(...a) { if (a.length) super(...a); else { super(); this.setHours(12, 25, 0, 0); } } }; dvLoad = async function(){}`);
+  const old = bk({ id: 'E1', loc_id: b0, start_min: 720, duration: 60, room_no: 6, payment_method: 'cash' });
+  const nxt = bk({ id: 'N1', loc_id: b0, start_min: 745, duration: 60, room_no: null, payment_method: 'cash' });
+  const load = rows => run(`DV.rows=${JSON.stringify(rows)}; DV.branch=${JSON.stringify(b0)}; DV.date='${today}'`);
+
+  await check('End Therapy at 12:25 PM in Room 6 → a 12:25 PM booking is assigned to Room 6 at once', async () => {
+    load([old, nxt]); mock.calls.length = 0; dialogs.alerts && (dialogs.alerts.length = 0); mock.rpc = () => ({ data: 'ok', error: null });
+    await run('dvEndTherapy')('E1');
+    assert.equal(run(`DV.rows.find(r=>r.id==='E1').actual_end_min`), 745);
+    const pk = run('dvOpenRoomPicker')('N1', makeEl('a'));
+    assert.ok(pk.innerHTML.includes(`dvAssignRoomFromGrid('N1',6,`), 'Room 6 still busy');
+    await run('dvAssignRoomFromGrid')('N1', 6, pk);
+    assert.ok(mock.calls.some(c => c.rpc === 'assign_room' && c.args.p_booking_id === 'N1' && c.args.p_room === 6));
+    run(`DV.rows.find(r=>r.id==='N1').room_no=6`); run('dvGrid()');
+    assert.ok(/height:48px;[^>]*dvCardClick\('E1'/.test(getEl('dvGrid').innerHTML), 'ended card still covers the new one');
+  }, defLine('dvEndTherapy'));
+  await check('double click while saving sends assign_room only once, and the picker stays shut', async () => {
+    load([nxt]); mock.calls.length = 0;
+    let release; mock.rpc = () => new Promise(r => { release = () => r({ data: 'ok', error: null }); });
+    const p = run('dvAssignRoomFromGrid')('N1', 6); run('dvAssignRoomFromGrid')('N1', 7);
+    assert.ok(!run('dvOpenRoomPicker')('N1', makeEl('a')), 'picker opened while saving');
+    release(); await p;
+    assert.equal(mock.calls.filter(c => c.rpc === 'assign_room').length, 1);
+    assert.ok(run('dvOpenRoomPicker')('N1', makeEl('a')), 'lock not released'); run('dvCloseRoomPicker()');
+  }, defLine('dvAssignRoomFromGrid'));
+  await check('overlapping Unassigned bookings render side by side at 50%; a lone one keeps full width', () => {
+    const u = (id, start_min) => bk({ id, loc_id: b0, start_min, duration: 60, room_no: null });
+    load([u('A1', 720), u('A2', 750), u('A3', 900)]); run('dvGrid()'); const g = getEl('dvGrid').innerHTML;
+    const css = id => (g.match(new RegExp(`data-bid="${id}"[^>]*style="([^"]*)"`)) || [])[1] || '';
+    assert.ok(css('A1').includes('left:calc(0% + 2px);width:calc(50% - 4px)'), css('A1'));
+    assert.ok(css('A2').includes('left:calc(50% + 2px);width:calc(50% - 4px)'), css('A2'));
+    assert.ok(css('A3').includes('left:3px;right:3px'), css('A3'));
+    assert.equal(g.split('flex:2;min-width:280px;').length - 1, 2, 'header and column widen together');
+  }, defLine('dvLanes'));
+  await check('migration releases ended sessions in both overlap guards', () => {
+    const sql = fs.readFileSync(path.join(path.dirname(JS_DIR), '..', 'supabase/migrations/20261208000100_fix_ended_session_room_release.sql'), 'utf8');
+    for (const x of ['tenant_id, actual_end_min on public.bookings', 'update public.bookings set actual_end_min = actual_end_min',
+      'least(coalesce(actual_end_min, end_min), end_min))) with &&', 'and x.block_end_min > v_new_start']) assert.ok(sql.includes(x), x);
+    assert.ok(!sql.includes('x.end_min) + v_buf'), 'old buffer after ended session');
+  });
+  run(`Date = _Date18; dvLoad = _load18; applyBranchRooms(${JSON.stringify(b0)}, ${keep}, [])`);
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16, area17];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16, area17, area18];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -2206,7 +2256,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 17; a++) {
+for (let a = 0; a <= 18; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);

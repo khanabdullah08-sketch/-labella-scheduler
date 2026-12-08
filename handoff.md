@@ -63,6 +63,13 @@
 - `scripts/build.mjs` `minsToText` now wraps past midnight too: the guest page's static "Operating Hours" / "Capped at" text for Thalasso (close 1470) read "12:30 PM", now "12:30 AM".
 - verify-today Area 15 (guide page + palette + print CSS + all topics and the 9 import columns, Markdown mirror, verbatim injection, button position, open / close / print-only, build-time past-midnight label) → **312 PASS, 0 FAIL**.
 
+**Hotfix 2026-12-08 — room stayed busy after End Therapy (on `main`):**
+- Cause: `end_therapy` set only `actual_end_min`; the room / therapist exclusion constraints still used `block_end_min` (end + 5-min buffer) and `end_min`.
+- **DB migration `supabase/migrations/20261208000100_fix_ended_session_room_release.sql` — must be run in every Supabase project; the Netlify deploy alone does not fix it.** Ended sessions occupy `[start_min, actual_end_min)` with 0 buffer (existing ended rows are back-filled). Also updates `end_therapy` (after-midnight minutes), `reschedule_booking`, `adjust_session`, `get_busy_v2`. Not executed against a database before commit.
+- Normal (not ended) back-to-back sessions still need the tenant `buffer_mins` gap in the database.
+- Client: one room assignment at a time (`dvRoomSaving`); overlapping Unassigned cards sit side by side (`dvLanes`); ended cards shrink under a following booking (`dvEndedHeight`); smaller header KPI pills.
+- verify-today Area 18.
+
 ---
 
 ## 1. THE GOAL
