@@ -405,7 +405,7 @@ details{border-bottom:1px solid var(--line);padding:14px 0} details summary{curs
 
 /* phone, call and WhatsApp */
 .contact-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
-.contact-actions .phone{font-weight:700;font-variant-numeric:tabular-nums;margin-right:4px}
+.contact-actions .phone{white-space:nowrap;background:none;font-weight:700;font-variant-numeric:tabular-nums;margin-right:4px}
 .contact-actions .btn{min-height:40px;padding:0 14px}
 .contact-actions .btn.wa{background:#25D366;border-color:#25D366;color:#04231a}
 .contact-actions.on-dark .phone{color:#fff} .contact-actions.on-dark .btn:not(.wa){background:transparent;color:#fff;border-color:#39425a}
