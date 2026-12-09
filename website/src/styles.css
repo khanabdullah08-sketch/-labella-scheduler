@@ -357,3 +357,5 @@ td .flag{margin-left:4px}
 .chapters-btn .pill-title{display:none}
 @media (min-width:900px){ .chapters-btn .pill-title{display:inline;max-width:26ch;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;white-space:nowrap} }
 @media (prefers-reduced-motion:reduce){.enter,.enter.leaving{transition:none;animation:none}.controls .progress i{transition:none}}
+/* header skip button: wrap instead of running off a narrow screen */
+@media (max-width:720px){ .os-top nav{max-width:none;min-width:0} .os-top .skip-btn{white-space:normal;text-align:center;line-height:1.15;max-width:150px;padding:6px 12px} }
