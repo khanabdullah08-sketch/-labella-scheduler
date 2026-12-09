@@ -38,3 +38,13 @@ test('PIN: whitespace is trimmed on both sides', () => {
   assert.equal(pinMatches(undefined), false);
   delete process.env.CRM_ADMIN_PIN;
 });
+
+test('db() accepts an empty 201 body (Prefer: return=minimal)', async () => {
+  const { db } = await import('../netlify/lib/crm.js');
+  process.env.SUPABASE_URL = 'https://x.supabase.co'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'k';
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 201 });
+  try { assert.equal(await db('crm_activities', { method: 'POST', body: {}, prefer: 'return=minimal' }), null); } finally { globalThis.fetch = real; }
+  globalThis.fetch = async () => new Response('[{"id":"a"}]', { status: 201 });
+  try { assert.deepEqual(await db('crm_leads', { method: 'POST', body: {} }), [{ id: 'a' }]); } finally { globalThis.fetch = real; }
+});

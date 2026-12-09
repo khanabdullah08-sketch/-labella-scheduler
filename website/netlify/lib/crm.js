@@ -81,7 +81,8 @@ export async function db(path, { method = 'GET', body, prefer } = {}) {
     let why = ''; try { const d = await res.json(); why = [d.code, d.message].filter(Boolean).join(' ').slice(0, 200); } catch { /* no body */ }
     const e = new Error(`Supabase ${res.status}${why ? ` ${why}` : ''}`); e.status = res.status; throw e;
   }
-  return res.status === 204 ? null : res.json();
+  const text = await res.text(); // "return=minimal" answers 201 with an empty body, which res.json() rejects
+  return text ? JSON.parse(text) : null;
 }
 
 /** Optional alert to Slack, Make, Zapier or similar. Failure never affects the visitor. */
