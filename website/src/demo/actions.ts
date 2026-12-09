@@ -14,18 +14,26 @@ export function punchIn(d: Demo, branchIndex: number, i: number, at?: number) {
   d.setShift(key, { in: now, out: null });
   d.addPunch({ key, at: now, name, late });
   d.log(`${name} punched in by fingerprint at ${timeText(now)}${late ? ` (${late} min late)` : ''}`, now, 'ZKTeco K40 Pro+');
+  if (late) d.log(`Branch GM alerted: ${name} is ${late} min late`, now, 'Attendance');
 }
 
 /** Book the first free slot at or after `from`, for the named service. Returns the booking or null. */
-export function bookFirst(d: Demo, branchIndex: number, serviceId: string, guest: string, id: string, from: number, who?: string): Booking | null {
+export function bookFirst(d: Demo, branchIndex: number, serviceId: string, guest: string, id: string, from: number, who?: string, prep = 0, pair = false): Booking | null {
   const br = d.catalog.branches[branchIndex];
   const sv = d.catalog.menus[br.menu].find(s => s.id === serviceId) ?? d.catalog.menus[br.menu][0];
   const o = sv.options[0], count = d.profile.branches[branchIndex].therapists;
   const off = offList(d.shifts, br.id, count);
-  for (let t = Math.ceil(from / 15) * 15; t + o.duration <= br.closeMin; t += 15) {
-    const slot = findSlot(d.bookings, br, count, t, o.duration, sv.id, undefined, off);
+  for (let t = Math.ceil(from / 15) * 15; t + o.duration + prep <= br.closeMin; t += 15) {
+    const slot = findSlot(d.bookings, br, count, t, o.duration + prep, sv.id, undefined, off);
     if (!slot.ok) continue;
-    const b: Booking = { id, branch: br.id, room: slot.room, therapist: slot.therapist, guest, serviceId: sv.id, service: sv.name, start: t, end: t + o.duration, price: o.price };
+    let extra: number | undefined;
+    if (pair) { // a couple's suite needs a second therapist at the same time
+      const taken: Booking = { id: 'tmp', branch: br.id, room: slot.room, therapist: slot.therapist, guest, serviceId: sv.id, service: sv.name, start: t, end: t + o.duration + prep, price: 0 };
+      const second = findSlot([...d.bookings, taken], { ...br, rooms: br.rooms + 1 }, count, t, o.duration + prep, sv.id, undefined, off);
+      if (!second.ok) continue;
+      extra = second.therapist;
+    }
+    const b: Booking = { id, branch: br.id, room: slot.room, therapist: slot.therapist, extra, guest, serviceId: sv.id, service: prep ? `${sv.name} (+${prep} min prep)` : sv.name, start: t, end: t + o.duration + prep, price: o.price };
     d.setBookings(list => [...list, b]);
     d.setHighlight(id);
     d.log(`Created booking: ${guest}, ${sv.name} at ${timeText(t)}`, simNow(br), who);
@@ -44,7 +52,7 @@ export function addOn(d: Demo, id: string, extra: string, cost: number, who?: st
 }
 
 /** A receptionist's edit: move later, hand to another person, or lengthen. Returns what happened, or null if it did not fit. */
-export function editBooking(d: Demo, id: string, change: { later?: number; other?: boolean; extra?: number }, who: string): string | null {
+export function editBooking(d: Demo, id: string, change: { later?: number; other?: boolean; extra?: number }, who: string, reason = ''): string | null {
   const b = d.bookings.find(x => x.id === id);
   if (!b) return null;
   const bi = d.catalog.branches.findIndex(br => br.id === b.branch), br = d.catalog.branches[bi], count = d.profile.branches[bi].therapists;
@@ -63,6 +71,6 @@ export function editBooking(d: Demo, id: string, change: { later?: number; other
     : `Changed ${b.guest}'s session from ${b.end - b.start} to ${end - start} minutes`;
   d.setBookings(list => list.map(x => (x.id === id ? { ...x, start, end, therapist, room: slot.room } : x)));
   d.setHighlight(id);
-  d.log(text, simNow(br), who);
+  d.log(reason ? `${text} · reason: ${reason}` : text, simNow(br), who);
   return text;
 }

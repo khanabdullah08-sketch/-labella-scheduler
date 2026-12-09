@@ -24,7 +24,17 @@ The walkthrough asks for contact details, sends the lead **on launch** (only if 
 - `/crm` is the founder pipeline (noindex, not in the sitemap). The PIN is checked by `/api/crm-admin` on the server. To read leads with Supabase Auth instead, add yourself to `crm_admins` (see the SQL).
 - Demo-only previews, not in the real console in `../src`: audit trail, role split, biometric punches (`BIOMETRIC_BADGE` in `src/tour/script.ts` is the label), chair queue and add-ons, course tracker, laser lock, consent, batch/expiry, laundry, payroll and the CA file.
 
-## Jarvis voice
+## Jarvis voice: record once, play free forever
+
+The 10-chapter presentation (about 8 minutes) is fixed text, listed in `src/tour/narrationManifest.ts` (26 clips, each under 350 characters; nothing a visitor types is ever read aloud: their business name is shown on screen only).
+
+1. Put `ELEVENLABS_API_KEY` (and optionally `ELEVENLABS_VOICE_ID`, default George) in your shell or in `website/.env`.
+2. Run `npm run generate-audio`. It records every clip that has no file yet into `public/audio/<id>.mp3` (model `eleven_turbo_v2_5`, stability 0.70, similarity 0.75, style 0.15), and prints the characters used. `npm run generate-audio -- --force` records everything again. If a clip fails, run it again: it records only what is missing.
+3. `git add public/audio` and commit. The site plays those files: no API key on the server and no monthly cost.
+
+The player tries `/audio/<id>.mp3` first. Only if that file is missing does it ask `/api/jarvis-speak` (if you deployed that function with a key), and then the browser's British voice. So the site works before you record anything.
+
+## Jarvis voice (live function, optional)
 
 The site asks `/api/jarvis-speak` for audio and caches each line for the session. Without it (plain `npm run dev`,
 no key, or an ElevenLabs error) the browser's British voice is used. To try it locally, run `netlify dev` in `website/`.

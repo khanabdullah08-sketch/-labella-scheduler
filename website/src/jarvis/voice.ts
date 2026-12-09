@@ -47,13 +47,22 @@ export function resumeSpeaking() {
   waiting.splice(0).forEach(go => go());
 }
 /** Fetch a line ahead of time so the next clip starts without a gap. */
-export const prefetch = (text: string) => { void fetchLine(text); };
+export const prefetch = (text: string, id?: string) => { void fetchLine(text, id); };
 
 function silence() {
   paused = false;
   waiting.splice(0).forEach(go => go());
   audio?.pause();
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+}
+
+/** The recorded file /audio/<id>.mp3, if it has been generated. A missing file (404, or the site's HTML page) is not audio. */
+async function recorded(id: string): Promise<string | null> {
+  try {
+    const res = await fetch(`/audio/${encodeURIComponent(id)}.mp3`, { signal: AbortSignal.timeout(9000) });
+    if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('audio/')) return null;
+    return URL.createObjectURL(await res.blob());
+  } catch { return null; }
 }
 
 async function request(text: string): Promise<string | null> {
@@ -63,22 +72,28 @@ async function request(text: string): Promise<string | null> {
     if (!res.ok) return null;
     const url = type.startsWith('audio/') ? URL.createObjectURL(await res.blob())
       : type.includes('json') ? String((await res.json()).audioUrl || '') : ''; // an HTML page is not audio
-    if (url) cache.set(text, url);
     return url || null;
   } catch { return null; }
 }
 
-function fetchLine(text: string): Promise<string | null> {
-  const hit = cache.get(text);
+function fetchLine(text: string, id?: string): Promise<string | null> {
+  const key = id ? `id:${id}` : text;
+  const hit = cache.get(key);
   if (hit) return Promise.resolve(hit);
-  let job = pending.get(text);
-  if (!job) pending.set(text, (job = request(text).finally(() => pending.delete(text))));
+  let job = pending.get(key);
+  if (!job) pending.set(key, (job = (async () => {
+    // 1. the static recording (free); 2. the paid /api/jarvis-speak; 3. the browser voice (in speak)
+    const file = id ? await recorded(id) : null;
+    const url = file ?? await request(text);
+    if (url) cache.set(key, url);
+    return url;
+  })().finally(() => pending.delete(key))));
   return job;
 }
 
-async function playNeural(text: string, mine: number, onState: (speaking: boolean) => void, done: () => void): Promise<boolean> {
+async function playNeural(text: string, id: string | undefined, mine: number, onState: (speaking: boolean) => void, done: () => void): Promise<boolean> {
   if (typeof Audio === 'undefined') return false;
-  const url = await fetchLine(text); // kept in the cache even if the visitor has already moved on
+  const url = await fetchLine(text, id); // kept in the cache even if the visitor has already moved on
   if (paused) await new Promise<void>(go => waiting.push(go));
   if (mine !== turn) return true;
   if (!url) return false;
@@ -104,12 +119,12 @@ function playBrowser(text: string, onState: (speaking: boolean) => void, done: (
 }
 
 /** onDone fires when this line finishes by itself, not when something newer replaces it. */
-export async function speak(text: string, onState: (speaking: boolean) => void, onDone: () => void = () => {}) {
+export async function speak(text: string, onState: (speaking: boolean) => void, onDone: () => void = () => {}, id?: string) {
   const mine = ++turn;
   silence();
   onState(false);
   const done = () => { if (mine === turn) onDone(); };
-  if (await playNeural(text, mine, onState, done)) return;
+  if (await playNeural(text, id, mine, onState, done)) return;
   if (mine !== turn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   if (!loaded.length) await loadVoices(); // no await once loaded, which keeps the click gesture on iOS
   if (mine === turn) playBrowser(text, onState, done);

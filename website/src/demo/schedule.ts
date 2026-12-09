@@ -5,6 +5,8 @@ import type { Catalog, Profile, Service } from './tenant.ts';
 export interface Booking {
   id: string; branch: string; room: number; therapist: number; guest: string;
   serviceId: string; service: string; start: number; end: number; price: number;
+  /** a second person reserved for the same time, e.g. the other therapist of a couple's suite */
+  extra?: number;
 }
 export const THERAPISTS = ['Anita', 'Ravi', 'Meena', 'Sunil', 'Pooja', 'Imran', 'Neha', 'Joseph', 'Kavita', 'Arjun'];
 export const therapistName = (i: number) => THERAPISTS[i % THERAPISTS.length] + (i >= THERAPISTS.length ? ` ${Math.floor(i / THERAPISTS.length) + 1}` : '');
@@ -34,7 +36,10 @@ export const inr = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 export const CLEAN_GAP = 15;
 const overlaps = (b: Booking, start: number, end: number) => start < b.end + CLEAN_GAP && end + CLEAN_GAP > b.start;
 /** The sample day's "current time": 3:20 PM, kept inside the branch's hours. */
-export const simNow = (b: { openMin: number; closeMin: number }) => Math.min(Math.max(920, b.openMin + 30), b.closeMin - 30);
+let clock: number | null = null;
+/** The walkthrough moves the sample day's clock from chapter to chapter; null means the default 3:20 PM. */
+export const setClock = (minute: number | null) => { clock = minute; };
+export const simNow = (b: { openMin: number; closeMin: number }) => clock ?? Math.min(Math.max(920, b.openMin + 30), b.closeMin - 30);
 
 /** First free room + therapist for the slot, or the reason there is none. */
 export function checkSlot(list: Booking[], branch: { id: string; rooms: number; openMin: number; closeMin: number },
@@ -44,7 +49,7 @@ export function checkSlot(list: Booking[], branch: { id: string; rooms: number; 
   const busy = list.filter(b => b.branch === branch.id && b.id !== ignoreId && overlaps(b, start, end));
   const room = Array.from({ length: branch.rooms }, (_, i) => i + 1).find(r => !busy.some(b => b.room === r));
   if (!room) return { ok: false as const, reason: 'every room is taken' };
-  const therapist = Array.from({ length: therapists }, (_, i) => i).find(t => !off.includes(t) && !busy.some(b => b.therapist === t));
+  const therapist = Array.from({ length: therapists }, (_, i) => i).find(t => !off.includes(t) && !busy.some(b => b.therapist === t || b.extra === t));
   if (therapist === undefined) return { ok: false as const, reason: 'no therapist is free' };
   return { ok: true as const, room, therapist };
 }

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
-import { simNow, timeText, SECOND_SHIFT, WA_ID } from '../demo/schedule.ts';
+import { LATE_AFTER, SECOND_SHIFT, WA_ID, findSlot, setClock, shiftStart, simNow, timeText } from '../demo/schedule.ts';
 import { saveRequest } from '../demo/deliver.ts';
 import { CATEGORY_LABEL, DEFAULT_PROFILE, VERTICAL_LABEL, VOCAB, buildCatalog, buildTenant, sanitizeProfile, type Profile, type Vertical } from '../demo/tenant.ts';
 import { addOn, bookFirst, editBooking, punchIn } from '../demo/actions.ts';
 import { requestCall, sourceCampaign, startLead, track, type CrmLead } from '../crm/track.ts';
-import { ChairQueue, Packages } from '../previews/Ops.tsx';
-import { findSlot } from '../demo/schedule.ts';
+import { ChairQueue, Packages, SpaSuites } from '../previews/Ops.tsx';
+import { GuestBooking, HOLD_ID } from '../previews/GuestBooking.tsx';
 import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { makeBranches } from '../jarvis/parser.ts';
 import { pauseSpeaking, prefetch, resumeSpeaking, speak, stopSpeaking, unlockSpeech } from '../jarvis/voice.ts';
+import { BY_ID } from '../tour/narrationManifest.ts';
 import { Link } from '../router.tsx';
 import { Scheduler } from '../previews/Scheduler.tsx';
 import { WhatsApp } from '../previews/WhatsApp.tsx';
@@ -18,12 +19,13 @@ import { Inventory } from '../previews/Inventory.tsx';
 import { exportConfig } from '../previews/export.ts';
 import { Team } from '../previews/Team.tsx';
 import { AuditLog } from '../previews/AuditLog.tsx';
-import { GAP_MS, buildStages, clipLimitMs, estimateSeconds, introLine, readingMs, spokenDuration, type Tab } from '../tour/script.ts';
+import { BREATH_MS, GAP_MS, buildChapters, clipLimitMs, estimateSeconds, minutesText, readingMs, remainingSeconds, type Tab } from '../tour/script.ts';
 
-const WELCOME = 'Welcome to Cognitive Systems. Tell me a little about your business, and I shall build your console.';
-const OPS_LABEL: Partial<Record<Vertical, string>> = { salon: 'Chair Queue', clinic: 'Packages' };
-const tabsFor = (v: Vertical): [Tab, string][] => [['floor', VOCAB[v].units[0].toUpperCase() + VOCAB[v].units.slice(1)],
-  ...(OPS_LABEL[v] ? [['ops', OPS_LABEL[v]!] as [Tab, string]] : []), ['team', 'Attendance'], ['concierge', 'WhatsApp'], ['stock', 'Stock & Laundry'], ['owner', 'Owner']];
+const WELCOME = BY_ID.onboard.text;
+const OPS_LABEL: Record<Vertical, string> = { spa: 'Suites & Memberships', salon: 'Chair Queue', clinic: 'Packages' };
+const tabsFor = (v: Vertical): [Tab, string][] => [['floor', VOCAB[v].units[0].toUpperCase() + VOCAB[v].units.slice(1)], ['booking', 'Booking Link'],
+  ['ops', OPS_LABEL[v]], ['team', 'Attendance'], ['concierge', 'WhatsApp'], ['stock', 'Stock & Laundry'], ['intel', 'Owner']];
+const OpsPanel = ({ v, compact }: { v: Vertical; compact?: boolean }) => (v === 'salon' ? <ChairQueue compact={compact} /> : v === 'clinic' ? <Packages compact={compact} /> : <SpaSuites compact={compact} />);
 const VERTICALS: Vertical[] = ['spa', 'salon', 'clinic'];
 const asVertical = (v: unknown): Vertical | null => (VERTICALS.includes(v as Vertical) ? (v as Vertical) : null);
 
@@ -73,7 +75,6 @@ function Core({ active }: { active: boolean }) {
   );
 }
 
-const latecomers = (count: number) => (count >= 4 ? [count - 2, count - 1] : count >= 2 ? [count - 1] : []);
 
 export function Walkthrough() {
   const demo = useDemo();
@@ -81,35 +82,36 @@ export function Walkthrough() {
   const [phase, setPhase] = useState<'sleep' | 'card' | 'tour' | 'sandbox'>('sleep');
   const [lead, setLead] = useState(EMPTY);
   const [stage, setStage] = useState(0);
-  const [run, setRun] = useState(0); // bumped to replay a stage
+  const [run, setRun] = useState(0); // bumped to replay a chapter
   const [paused, setPaused] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [caption, setCaption] = useState('');
   const [line, setLine] = useState('');
-  const [wa, setWa] = useState(0);
-  const [ring, setRing] = useState(0); // 0..1 of the pause before the next stage
+  const [beat, setBeat] = useState(0); // what a chapter has shown so far (guest steps, chat messages, hand-over steps)
+  const [ring, setRing] = useState(0); // 0..1 of the pause before the next chapter
   const [tab, setTab] = useState<Tab>('floor');
   const [calling, setCalling] = useState(false);
-  const intro = useRef(true); // the duration announcement plays once, before stage 1
+  const [drawer, setDrawer] = useState(false);
+  const intro = useRef(true); // the duration announcement plays once, before chapter 1
   const used = useRef(false);
   const live = useRef({ demo, muted: jarvis.muted, paused });
   live.current = { demo, muted: jarvis.muted, paused };
 
-  const stages = useMemo(() => buildStages(demo.tenant.brand.name, demo.catalog, demo.vertical), [demo.tenant.brand.name, demo.catalog, demo.vertical]);
-  const minutes = estimateSeconds(stages);
-  const current = stages[stage];
+  const chapters = useMemo(() => buildChapters(demo.vertical), [demo.vertical]);
+  const total = estimateSeconds(chapters);
+  const current = chapters[stage];
 
   // a landing page or ?vertical= picks the business type before the card appears
   useEffect(() => {
     const v = asVertical(new URLSearchParams(location.search).get('vertical')) ?? asVertical(sessionStorage.getItem('cs-vertical'));
     if (v) setLead(l => ({ ...l, vertical: v }));
   }, []);
-  useEffect(() => () => { stopSpeaking(); live.current.demo.resetBookings(); }, []);
+  useEffect(() => () => { stopSpeaking(); setClock(null); live.current.demo.resetBookings(); }, []);
 
-  const quiet = () => { stopSpeaking(); setSpeaking(false); setPaused(false); setRing(0); };
-  const enterSandbox = () => { quiet(); setCalling(false); setTab('floor'); setPhase('sandbox'); window.scrollTo(0, 0); };
+  const quiet = () => { stopSpeaking(); setSpeaking(false); setPaused(false); setRing(0); setDrawer(false); };
+  const enterSandbox = (call = false) => { quiet(); setClock(null); setCalling(call); setTab('floor'); setPhase('sandbox'); window.scrollTo(0, 0); };
   const startTour = () => { quiet(); intro.current = true; setStage(0); setRun(r => r + 1); setPhase('tour'); };
-  const go = (to: number) => { if (to >= stages.length) return enterSandbox(); quiet(); intro.current = false; setStage(Math.max(0, to)); setRun(r => r + 1); };
+  const go = (to: number) => { if (to >= chapters.length) return enterSandbox(); quiet(); intro.current = false; setStage(Math.max(0, to)); setRun(r => r + 1); };
   const skip = () => {
     unlockSpeech();
     if (phase !== 'tour') { demo.reset(); demo.update({ category: lead.vertical }); }
@@ -120,101 +122,140 @@ export function Walkthrough() {
   useEffect(() => {
     if (phase !== 'sandbox') return;
     const d = live.current.demo;
+    setClock(null);
     d.resetBookings(); d.setView('simple'); d.setRole('owner'); d.setBranchId(d.catalog.branches[0].id);
     const count = d.profile.branches[0].therapists;
     if (count >= 2) d.setShift(`${d.catalog.branches[0].id}:${count - 1}`, { in: null });
   }, [phase, run]);
 
-  /* the on-screen actions, in the order of each stage's cues */
-  const act = (s: number, i: number) => {
+  /* the on-screen actions of each chapter, in the order of its cues */
+  const act = (c: number, i: number) => {
     const d = live.current.demo;
     const br = d.catalog.branches[0], now = simNow(br), menu = d.catalog.menus[br.menu];
     const plain = menu.filter(m => m.id !== 'laser');
     const count = d.profile.branches[0].therapists;
     const scroll = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     const unit = d.vocab.unit;
-    if (s === 0) {
-      if (i === 0 && bookFirst(d, 0, plain[0].id, 'Rhea (website)', 'web', now + 30, 'Website')) setCaption('Website booking received');
-      if (i === 1 && bookFirst(d, 0, plain[1 % plain.length].id, 'Priya (WhatsApp)', 'wa-in', now + 60, 'WhatsApp concierge')) setCaption('WhatsApp booking received');
-      // the day is busy, so try a few sizes of the same edit until one fits
-      const tries = [null, null, [60, 30, 90, 120].map(later => ({ later })), [{ other: true }], [15, 30].map(extra => ({ extra }))][i];
-      for (const change of tries ?? []) { const done = editBooking(d, 'web', change, 'Front Desk'); if (done) { setCaption(done); break; } }
+    const firstShift = Array.from({ length: count }, (_, k) => k).filter(k => shiftStart(k, count, br.openMin) < SECOND_SHIFT).slice(0, 5);
+
+    if (c === 0) { // morning roster
+      const k = firstShift[i];
+      if (i === 5) setCaption('Branch GM alerted about the late arrival');
+      else if (k !== undefined) {
+        const isLate = firstShift.length > 1 && i === firstShift.length - 1;
+        const at = isLate ? shiftStart(k, count, br.openMin) + LATE_AFTER + 14 : 586 + i * 5;
+        setClock(at);
+        punchIn(d, 0, k, at);
+        setCaption(`${d.staff(k)} verified at ${timeText(at)}${isLate ? `: ${at - shiftStart(k, count, br.openMin)} min late` : ''}`);
+      }
     }
-    if (s === 1) {
-      if (d.vertical === 'spa') {
-        if (i === 0) {
-          const run = d.bookings.find(b => b.branch === br.id && b.start <= now && b.end > now);
-          if (run) {
-            d.setBookings(list => list.map(b => (b.id === run.id ? { ...b, end: now } : b)));
-            d.log(`Session ended: ${unit} ${run.room}, cleaning gap started`, now, 'Front Desk');
-            setCaption(`${unit} ${run.room} is now in its 15-minute cleaning gap`);
-          }
-        } else {
-          const b = bookFirst(d, 0, plain[0].id, 'Next guest', 'next', now, 'Front Desk');
-          if (b) setCaption(`Next guest placed at ${timeText(b.start)} in ${unit} ${b.room}`);
-        }
+    if (c === 1) { // guest self-booking and the 7-minute hold
+      if (i === 0) { setBeat(1); setCaption(`Guest opens the ${d.tenant.brand.name} booking link`); }
+      if (i === 1) { setBeat(2); setCaption('Guest picks a treatment: only fitting times are offered'); }
+      if (i === 2) {
+        const b = bookFirst(d, 0, menu[0].id, 'Guest (held)', HOLD_ID, now + 30, 'Booking link');
+        if (b) { setBeat(3); setCaption(`${timeText(b.start)} held: ${unit} ${b.room} and ${d.staff(b.therapist)} reserved for 7:00`); }
       }
-      if (d.vertical === 'salon') {
-        if (i === 0 && bookFirst(d, 0, 'haircut', 'Walk-in guest', 'walkin-t', now, 'Front Desk')) setCaption('Walk-in added to the queue');
-        if (i === 1) { addOn(d, 'walkin-t', 'Bond repair treatment', 1200, 'Stylist'); setCaption('Add-on applied: bill updated'); }
+      if (i === 3) setCaption('Anyone else now sees that time as taken: no double-booking');
+      if (i === 4) setCaption('If the guest does not finish, the hold expires and the time returns');
+    }
+    if (c === 2) setBeat(Math.min(i + 1, 4)); // concierge messages
+    if (c === 3) { // floor, timers, buffers
+      const run = d.bookings.find(b => b.branch === br.id && b.start <= now && b.end > now && b.id !== WA_ID) ?? d.bookings.find(b => b.branch === br.id && b.start <= now && b.end > now);
+      if (i === 0 && run) { d.log(`Checked in: ${run.guest || 'guest'}, ${unit} ${run.room}`, now, 'Front Desk'); setCaption(`${run.guest || 'Guest'} checked in: ${unit} ${run.room} is in session`); }
+      if (i === 1 && run) setCaption(`${unit} ${run.room}: live countdown until ${timeText(run.end)}`);
+      if (i === 2 && run) {
+        d.setBookings(list => list.map(b => (b.id === run.id ? { ...b, end: now } : b)));
+        d.log(`Session ended: ${unit} ${run.room}, cleaning buffer started`, now, 'Front Desk');
+        setCaption(`${unit} ${run.room} is in its 15-minute cleaning buffer`);
       }
+      if (i === 3) {
+        const b = bookFirst(d, 0, plain[0].id, 'Next guest', 'next', now, 'Front Desk');
+        if (b) setCaption(`A rushed turnover is blocked: next guest placed at ${timeText(b.start)}`);
+      }
+    }
+    if (c === 4) { // VIP reschedule and the audit trail
+      if (i === 0) d.setBookings(list => list.map(b => (b.id === WA_ID ? { ...b, guest: 'Priya (VIP)' } : b)));
+      if (i === 1) {
+        for (const later of [120, 90, 60, 30]) { const done = editBooking(d, WA_ID, { later }, 'Front Desk', 'VIP guest asked for a later time'); if (done) { setCaption(done); break; } }
+      }
+      if (i === 2) { const done = editBooking(d, WA_ID, { other: true }, 'Front Desk', 'Guest prefers a different practitioner'); if (done) setCaption(done); }
+      if (i === 3) { setCaption('Every edit is recorded: who, when and why'); scroll('audit'); }
+    }
+    if (c === 5) { // vertical deep dive
       if (d.vertical === 'clinic') {
         if (i === 0) {
           const laser = menu.find(m => m.id === 'laser')!, o = laser.options[0];
           const slot = findSlot(d.bookings, br, count, now - 15, o.duration, 'laser');
           if (slot.ok) d.setBookings(list => [...list, { id: 'laser-now', branch: br.id, room: slot.room, therapist: slot.therapist, guest: 'Aarav (laser)', serviceId: 'laser', service: laser.name, start: now - 15, end: now - 15 + o.duration, price: o.price }]);
-          setCaption('Laser session in progress: machine locked');
+          setCaption('Laser session in progress: machine and doctor locked together');
         }
-        if (i === 1) { d.setOps({ consent: 1 }); d.log('Digital procedure consent signed by Aarav', now, 'Front Desk'); setCaption('Consent signed'); }
-        if (i === 2) { d.setOps({ laser: 3, justDone: 1 }); d.log('Completed laser session 3 of 6 for Aarav', now, 'Doctor'); setCaption('Session 3 of 6 complete'); }
+        if (i === 1) { d.setOps({ consent: 1 }); d.log('Digital procedure consent signed by Aarav', now, 'Front Desk'); setCaption('Consent signed; patch test on file'); }
+        if (i === 2) { d.setOps({ laser: 3, justDone: 1 }); d.log('Completed laser session 3 of 6 for Aarav', now, 'Doctor'); setCaption('Session 3 of 6 complete: next due in 28 days'); }
+        if (i === 3) setCaption('Next visit scheduled automatically at the 28-day interval');
+      }
+      if (d.vertical === 'salon') {
+        if (i === 0 && bookFirst(d, 0, 'haircut', 'Walk-in guest', 'walkin-t', now, 'Front Desk')) setCaption('Walk-in added to the chair queue');
+        if (i === 1) { addOn(d, 'walkin-t', 'Bond repair treatment', 1200, 'Stylist'); setCaption('Add-on applied: bill updated'); }
+        if (i === 2) setCaption('Retail sale credited to the stylist: commission updated');
+      }
+      if (d.vertical === 'spa') {
+        if (i === 0) { const b = bookFirst(d, 0, 'couple', 'Couple (suite)', 'couple-t', now, 'Front Desk', 0, true); if (b) setCaption(`Couple suite: ${unit} ${b.room} with ${d.staff(b.therapist)} and ${d.staff(b.extra ?? 0)}`); }
+        if (i === 1) { const b = bookFirst(d, 0, 'abhyanga', 'Abhyanga guest', 'prep-t', now, 'Front Desk', 15); if (b) setCaption(`Abhyanga ${timeText(b.start)}: 15 min oil-warming prep blocked`); }
+        if (i === 2) { d.setOps({ credits: 6 }); d.log('Membership credit used by Meera (6 left)', now, 'Front Desk'); setCaption('Membership credit deducted: 6 of 10 left'); }
       }
     }
-    if (s === 2) {
-      const late = latecomers(count);
-      if (late[i] !== undefined) punchIn(d, 0, late[i], i === 0 && late.length > 1 ? SECOND_SHIFT - 2 : undefined);
+    if (c === 6) { // stock and laundry
+      const done = d.bookings.filter(b => b.branch === br.id && b.end <= now).length;
+      if (i === 0) setCaption(`${done} sessions finished: kits and oils deducted automatically`);
+      if (i === 1) setCaption('Low-stock items are flagged for reorder');
+      if (i === 2) { d.setWash(br.id, { washing: done, clean: 0 }); setCaption(`${done} soiled sets sent to the wash as one batch`); }
+      if (i === 3) { d.setWash(br.id, { washing: 0, clean: done }); setCaption('Batch returned and marked clean'); }
     }
-    if (s === 3) setWa(i + 1);
-    if (s === 4) {
-      if (i === 0) {
-        const mine = d.bookings.filter(b => b.branch === br.id && b.id !== WA_ID);
-        if (mine[2]) editBooking(d, mine[2].id, { later: 30 }, 'Front Desk');
-        const gone = mine[4];
-        if (gone) { d.setBookings(list => list.filter(b => b.id !== gone.id)); d.log(`Cancelled ${gone.guest || 'guest'} at ${timeText(gone.start)} (₹${gone.price.toLocaleString('en-IN')})`, now, 'Front Desk'); }
-      }
-      if (i === 1) d.setRole('gm');
-      if (i === 2) { d.setRole('owner'); d.setView('pro'); }
+    if (c === 7) { // roles
+      if (i === 0) { d.setRole('desk'); setCaption('Front Desk: floor only, revenue hidden'); }
+      if (i === 1) { d.setRole('gm'); d.setView('pro'); setCaption('Branch GM: this centre and its staff'); }
+      if (i === 2) { d.setRole('owner'); setCaption('Owner: every centre in one view'); }
       if (i === 3) scroll('audit');
-      if (i === 4) scroll('payroll');
     }
+    if (c === 8) { // revenue intelligence
+      if (i === 0) { d.setRole('owner'); d.setView('pro'); }
+      if (i === 1) scroll('dashboard');
+      if (i === 2) scroll('retention');
+      if (i === 3) scroll('payroll');
+    }
+    if (c === 9) setBeat(i + 1);
   };
 
   /* one clock drives narration, actions and auto-advance, so Pause freezes all three together */
   useEffect(() => {
     if (phase !== 'tour') return;
-    const d = live.current.demo;
-    d.resetBookings(); d.setView('simple'); d.setRole('desk'); d.setBranchId(d.catalog.branches[0].id);
-    if (stage === 2) latecomers(d.profile.branches[0].therapists).forEach(i => d.setShift(`${d.catalog.branches[0].id}:${i}`, { in: null }));
-    if (stage === 3) d.setBookings(list => list.filter(b => b.id !== WA_ID));
-    setCaption('Live sample day'); setWa(0); setRing(0);
+    const d = live.current.demo, ch = chapters[stage];
+    setClock(ch.clock);
+    d.resetBookings(); d.setView(stage === 8 ? 'pro' : 'simple'); d.setRole(stage === 7 ? 'desk' : 'owner'); d.setBranchId(d.catalog.branches[0].id);
+    if (stage === 0) for (let k = 0; k < d.profile.branches[0].therapists; k++) d.setShift(`${d.catalog.branches[0].id}:${k}`, { in: null });
+    if (stage === 2 || stage === 4) d.setBookings(list => list.filter(b => b.id !== WA_ID || stage === 4));
+    setCaption('Live sample day'); setBeat(0); setRing(0);
     window.scrollTo(0, 0);
-    track('stage_viewed', { stage: stage + 1, title: stages[stage].title }, stage === stages.length - 1);
+    track('stage_viewed', { stage: stage + 1, title: ch.title }, stage === chapters.length - 1);
 
-    const s = stages[stage];
-    const clips = stage === 0 && intro.current ? [introLine(minutes), ...s.clips] : [...s.clips];
-    const readFor = readingMs(s) + (clips.length > 2 ? 9000 : 0);
-    let clip = 0, clipMs = 0, elapsed = 0, gap = 0, cue = 0, voiced = false;
+    const ids = stage === 0 && intro.current ? ['welcome', ...ch.clips.map(x => x.id)] : ch.clips.map(x => x.id);
+    const clips = ids.map(id => BY_ID[id].text);
+    const lead = ids.length - 2; // the opening announcement, when there is one
+    const readFor = readingMs(ch);
+    let clip = 0, clipMs = 0, elapsed = 0, gap = 0, cue = 0, breath = 0, voiced = false;
     let alive = true;
 
     const say = () => {
       const mine = clip;
       setLine(clips[mine]);
-      clipMs = 0;
+      clipMs = 0; breath = 0;
       voiced = !live.current.muted;
       if (!voiced) return;
-      speak(clips[mine], setSpeaking, () => { if (alive && mine === clip) next(); });
-      if (clips[mine + 1]) prefetch(clips[mine + 1]);
+      speak(clips[mine], setSpeaking, () => { if (alive && mine === clip) finished(); }, ids[mine]);
+      if (clips[mine + 1]) prefetch(clips[mine + 1], ids[mine + 1]);
     };
-    const next = () => { clip++; if (clip < clips.length) say(); };
+    const finished = () => { if (clip + 1 >= clips.length) clip++; else breath = clip < lead ? 600 : BREATH_MS; };
     say();
 
     let last = Date.now();
@@ -222,20 +263,23 @@ export function Walkthrough() {
       const now = Date.now(), dt = Math.min(1000, now - last);
       last = now;
       if (live.current.paused) return;
-      elapsed += dt; clipMs += dt;
-      while (cue < s.cues.length && elapsed >= s.cues[cue]) act(stage, cue++);
-      if (live.current.muted) {
+      clipMs += dt;
+      if (clip >= lead) elapsed += dt; // the cues wait for the opening announcement
+      while (clip >= lead && cue < ch.cues.length && elapsed >= ch.cues[cue]) act(stage, cue++);
+      if (breath > 0) { breath -= dt; if (breath <= 0) { breath = 0; clip++; say(); } }
+      else if (live.current.muted) {
         voiced = false;
-        if (clip < clips.length - 1 && elapsed > (readFor * (clip + 1)) / clips.length) { clip++; setLine(clips[clip]); }
-      } else if (clip < clips.length && !voiced) say();           // unmuted mid-stage
-      else if (clip < clips.length && clipMs > clipLimitMs(clips[clip])) next();
+        if (clip < lead && clipMs > 6000) { clip++; setLine(clips[clip]); }
+        else if (clip >= lead && clip < clips.length - 1 && elapsed > readFor / 2) { clip++; setLine(clips[clip]); }
+      } else if (clip < clips.length && !voiced) say();             // unmuted mid-chapter
+      else if (clip < clips.length && clipMs > clipLimitMs(clips[clip])) finished();
       const narrated = live.current.muted ? elapsed >= readFor : clip >= clips.length;
-      if (!narrated || cue < s.cues.length) { gap = 0; return; }
+      if (!narrated || cue < ch.cues.length) { gap = 0; return; }
       gap += dt;
       setRing(Math.min(1, gap / GAP_MS));
       if (gap >= GAP_MS) {
         clearInterval(timer);
-        if (stage + 1 >= stages.length) enterSandbox(); else { intro.current = false; setStage(stage + 1); }
+        if (stage + 1 >= chapters.length) enterSandbox(); else { intro.current = false; setStage(stage + 1); }
       }
     }, 100);
     return () => { alive = false; clearInterval(timer); };
@@ -251,7 +295,7 @@ export function Walkthrough() {
   const wake = () => {
     unlockSpeech(); // inside the click, so Safari and iOS allow speech
     setPhase('card');
-    if (!jarvis.muted) speak(WELCOME, setSpeaking);
+    if (!jarvis.muted) speak(WELCOME, setSpeaking, undefined, 'onboard');
   };
 
   const launch = (tailored: boolean) => {
@@ -270,7 +314,8 @@ export function Walkthrough() {
   const touring = phase === 'tour';
   const shown: Tab | null = touring ? current.tab : tab;
   const tabs = tabsFor(demo.vertical);
-  const sampleStage = { caption };
+  const left = remainingSeconds(chapters, stage);
+  const brand = demo.tenant.brand.name;
 
   return (
     <div className="os">
@@ -299,37 +344,55 @@ export function Walkthrough() {
         {touring && (
           <section className="stage enter" key={`${stage}-${run}`} aria-labelledby="stage-title">
             <header>
+              <p className="eyebrow">{brand} · Chapter {current.n} of {chapters.length} · {minutesText(left)} left</p>
               <h2 id="stage-title">{current.title}</h2>
               <span className="chip">{current.status}</span>
               <p aria-live="polite"><span className={'wave' + (speaking ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span> {line}</p>
             </header>
-            {shown === 'floor' && <><Scheduler compact caption={sampleStage.caption} />{stage === 0 && <AuditLog />}</>}
-            {shown === 'ops' && <>{demo.vertical === 'salon' ? <ChairQueue compact /> : <Packages compact />}<Scheduler compact caption={caption} /></>}
-            {shown === 'team' && <Team compact />}
-            {shown === 'concierge' && <div className="duo"><WhatsApp step={wa} /><Scheduler compact caption={wa >= 4 ? 'Confirmed on the grid by the concierge' : 'Live sample day'} /></div>}
-            {shown === 'owner' && <Dashboard />}
-            {shown === null && <div className="panel handoff"><h4>{demo.tenant.brand.name} is ready to explore</h4><p>The sandbox opens by itself in a moment.</p><button type="button" className="btn primary" onClick={enterSandbox}>Open my console now</button></div>}
+            {shown === 'team' && <><Team compact /><AuditLog /></>}
+            {shown === 'booking' && <div className="duo"><GuestBooking step={Math.max(1, beat)} frozen={paused} /><Scheduler compact caption={caption} /></div>}
+            {shown === 'concierge' && <div className="duo"><WhatsApp step={beat} /><Scheduler compact caption={beat >= 4 ? 'Confirmed on the grid by the concierge' : 'Live sample day'} /></div>}
+            {shown === 'floor' && <Scheduler compact caption={caption} />}
+            {shown === 'audit' && <><Scheduler compact caption={caption} /><AuditLog /></>}
+            {shown === 'ops' && <><OpsPanel v={demo.vertical} compact /><Scheduler compact caption={caption} /></>}
+            {shown === 'stock' && <Inventory compact />}
+            {shown === 'roles' && <Dashboard compact />}
+            {shown === 'intel' && <Dashboard />}
+            {shown === 'handover' && (
+              <div className="panel handoff">
+                <h4>{brand} is ready</h4>
+                <p className={beat >= 1 ? '' : 'muted-note'}>{beat >= 1 ? '✔' : '○'} <code>tenant.json</code> and <code>catalog.json</code> prepared: {demo.catalog.branches.length} {demo.vocab.centres}, {demo.catalog.menus[demo.catalog.branches[0].menu].length} treatments, prices in ₹.</p>
+                <ol>
+                  <li className={beat >= 2 ? '' : 'muted-note'}><b>Confirm</b> your centres, team and menu.</li>
+                  <li className={beat >= 3 ? '' : 'muted-note'}><b>Connect</b> your team, devices and WhatsApp number.</li>
+                  <li className={beat >= 4 ? '' : 'muted-note'}><b>Go live</b>, aiming for 48 hours from confirmation.</li>
+                </ol>
+                <button type="button" className="btn primary" onClick={() => enterSandbox(true)}>Book Your 15-Minute Site Visit &amp; Final Q&amp;A</button>
+                <button type="button" className="btn" onClick={() => enterSandbox()}>Open my console</button>
+              </div>
+            )}
           </section>
         )}
 
         {phase === 'sandbox' && (
           <section className="stage enter" aria-labelledby="sandbox-title" onClickCapture={() => { if (!used.current) { used.current = true; track('sandbox_used'); } }}>
             <div className="sandbox-bar">
-              <h2 id="sandbox-title">Interactive Sandbox Mode</h2>
+              <h2 id="sandbox-title">{brand}: Interactive Sandbox</h2>
               <span>Explore freely, or</span>
               <button type="button" onClick={startTour}>Replay Guided Tour</button>
-              <button type="button" className="btn primary" aria-expanded={calling} onClick={() => setCalling(!calling)}>Request Live Setup Call</button>
+              <button type="button" className="btn primary" aria-expanded={calling} onClick={() => setCalling(!calling)}>Book Your 15-Minute Site Visit &amp; Final Q&amp;A</button>
             </div>
             {calling && <Handover lead={lead} setLead={setLead} />}
             <div className="tabs console-tabs" role="group" aria-label="Console sections">
               {tabs.map(([id, label]) => <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
             </div>
             {tab === 'floor' && <><Scheduler /><AuditLog /></>}
-            {tab === 'ops' && <>{demo.vertical === 'salon' ? <ChairQueue /> : <Packages />}<Scheduler compact caption="Changes appear here" /></>}
+            {tab === 'booking' && <div className="duo"><GuestBooking /><Scheduler compact caption="Held and confirmed bookings appear here" /></div>}
+            {tab === 'ops' && <><OpsPanel v={demo.vertical} /><Scheduler compact caption="Changes appear here" /></>}
             {tab === 'team' && <Team />}
             {tab === 'concierge' && <div className="duo"><WhatsApp /><Scheduler compact caption="Concierge changes appear here" /></div>}
             {tab === 'stock' && <Inventory />}
-            {tab === 'owner' && <Dashboard />}
+            {tab === 'intel' && <Dashboard />}
           </section>
         )}
       </main>
@@ -341,9 +404,9 @@ export function Walkthrough() {
             {jarvis.hasVoice ? <button type="button" onClick={toggleMute}>{jarvis.muted ? 'Unmute' : 'Mute'}</button> : <span>Text only</span>}
           </div>
           {touring && <>
-            <div className="pips" role="group" aria-label={`Stage ${stage + 1} of ${stages.length}`}>
-              {stages.map((s, i) => <button type="button" key={s.title} aria-label={`Stage ${i + 1}: ${s.title}`} aria-current={i === stage ? 'step' : undefined} className={i < stage ? 'done' : ''} onClick={() => go(i)} />)}
-            </div>
+            <button type="button" className="chapters-btn" aria-haspopup="dialog" aria-expanded={drawer} onClick={() => setDrawer(true)}>
+              Chapter {current.n}/{chapters.length} · <span className="remaining">{minutesText(left)} left</span> ▾
+            </button>
             <div className="steps">
               <button type="button" onClick={() => { if (stage) go(stage - 1); else { quiet(); setPhase('card'); } }}>← Back</button>
               <button type="button" onClick={togglePause} aria-pressed={paused}>{paused ? '▶ Resume' : '⏸ Pause'}</button>
@@ -355,6 +418,23 @@ export function Walkthrough() {
           </>}
         </footer>
       )}
+
+      {touring && drawer && (
+        <div className="drawer" role="dialog" aria-modal="true" aria-label="Chapters" onClick={() => setDrawer(false)}>
+          <div onClick={e => e.stopPropagation()}>
+            <div className="row"><b>Jump to a chapter</b> <span className="remaining">about {minutesText(total).replace('about ', '')} in all</span></div>
+            <ol>
+              {chapters.map((ch, i) => (
+                <li key={ch.n}><button type="button" aria-current={i === stage ? 'step' : undefined} onClick={() => go(i)}>
+                  <b>{ch.n}</b><span>{ch.title}</span><small>{i < stage ? 'seen' : `${Math.max(1, Math.round(remainingSeconds(chapters, i) / 60))} min left`}</small>
+                </button></li>
+              ))}
+            </ol>
+            <button type="button" className="btn" onClick={() => setDrawer(false)}>Close</button>
+            <button type="button" className="btn primary" onClick={skip}>Skip Tour &amp; Try Console Now</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -364,7 +444,7 @@ function Onboard({ lead, setLead, speaking, launch, skip }: { lead: Lead; setLea
   const [trap, setTrap] = useState('');
   const set = (patch: Partial<Lead>) => setLead({ ...lead, ...patch });
   const v = VOCAB[lead.vertical];
-  const minutes = estimateSeconds(buildStages(lead.business || DEFAULT_PROFILE.name, buildCatalog(profileFor(lead)), lead.vertical));
+  const minutes = estimateSeconds(buildChapters(lead.vertical));
   return (
     <div className="onboard enter">
       <Core active={speaking} />
@@ -391,7 +471,7 @@ function Onboard({ lead, setLead, speaking, launch, skip }: { lead: Lead; setLea
         <label className="hp" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={trap} onChange={e => setTrap(e.target.value)} /></label>
         <label className="check"><input type="checkbox" required checked={lead.consent} onChange={e => set({ consent: e.target.checked })} /><span>I agree to Cognitive Systems saving these details and contacting me about this demo (<Link to="/privacy">privacy draft</Link>).</span></label>
         <button type="submit" className="btn primary">Launch My Custom Console</button>
-        <p className="fine">A guided tour of {spokenDuration(minutes)}, skippable at any point.</p>
+        <p className="fine">A guided presentation of {minutesText(minutes)}, skippable at any point.</p>
         <button type="button" className="subtle" onClick={() => launch(false)}>Preview with Sample {lead.vertical === 'clinic' ? 'Clinic' : lead.vertical === 'salon' ? 'Salon' : 'Spa'}</button>
         <button type="button" className="subtle" onClick={skip}>Skip Tour &amp; Try Console Now</button>
         {founder && <button type="button" className="subtle" onClick={() => exportConfig(profileFor(lead))}>Export tenant.json</button>}
@@ -405,17 +485,17 @@ function Handover({ lead, setLead }: { lead: Lead; setLead: (l: Lead) => void })
   const founder = useFounder();
   const [trap, setTrap] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'failed' | 'unconfigured'>('idle');
-  const body = payload(lead, profile, 'Live set-up call requested from the sandbox.');
+  const body = payload(lead, profile, 'Site visit and final Q&A requested from the sandbox.');
   const set = (patch: Partial<Lead>) => setLead({ ...lead, ...patch });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (trap) return;
     setState('sending');
-    const r = await requestCall(crmLead(lead, profile), body, 'Live set-up call requested from the sandbox.');
+    const r = await requestCall(crmLead(lead, profile), body, 'Site visit requested from the sandbox.');
     setState(r === 'sent' ? 'sent' : r);
   };
 
-  if (state === 'sent') return <div className="panel" role="status"><h4>Request received</h4><p>Your details and configuration were delivered. We will contact you to arrange the call.</p></div>;
+  if (state === 'sent') return <div className="panel" role="status"><h4>Request received</h4><p>Your details and configuration were delivered. We will contact you to arrange the site visit.</p></div>;
   return (
     <form className="panel call" onSubmit={submit}>
       <label>Your name<input required value={lead.name} onChange={e => set({ name: e.target.value })} maxLength={80} autoComplete="name" /></label>
@@ -424,7 +504,7 @@ function Handover({ lead, setLead }: { lead: Lead; setLead: (l: Lead) => void })
       </label>
       <label className="hp" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={trap} onChange={e => setTrap(e.target.value)} /></label>
       <label className="check"><input type="checkbox" required checked={lead.consent} onChange={e => set({ consent: e.target.checked })} /><span>I agree to be contacted about this request (<Link to="/privacy">privacy draft</Link>).</span></label>
-      <button type="submit" className="btn primary" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Confirm Live Handover Call'}</button>
+      <button type="submit" className="btn primary" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Confirm Site Visit'}</button>
       {founder && <button type="button" className="btn" onClick={() => exportConfig(profile)}>Export Tenant Config</button>}
       {(state === 'failed' || state === 'unconfigured') && (
         <div className="alert" role="alert">

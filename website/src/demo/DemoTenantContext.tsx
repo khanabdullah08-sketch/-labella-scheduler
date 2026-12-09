@@ -43,7 +43,7 @@ export function DemoTenantProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<Role>('owner');
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [punches, setPunches] = useState<Punch[]>([]);
-  const [ops, setOpsState] = useState<Record<string, number>>({ laser: 2, consent: 0 });
+  const [ops, setOpsState] = useState<Record<string, number>>({ laser: 2, consent: 0, patch: 1, credits: 7 });
   const roleRef = useRef(role);
   roleRef.current = role;
   const log = useCallback((text: string, at: number, who?: string) => setAudit(a => [{ at: timeText(at), who: who ?? ROLE_LABEL[roleRef.current], text }, ...a].slice(0, 30)), []);
@@ -69,7 +69,7 @@ export function DemoTenantProvider({ children }: { children: ReactNode }) {
   }, []);
   const reset = useCallback(() => {
     try { sessionStorage.removeItem(KEY); } catch { /* ignore */ }
-    setProfile(DEFAULT_PROFILE); setCustomised(false); setEdits(null); setShifts({}); setLaundry({}); setAudit([]); setPunches([]); setOpsState({ laser: 2, consent: 0 });
+    setProfile(DEFAULT_PROFILE); setCustomised(false); setEdits(null); setShifts({}); setLaundry({}); setAudit([]); setPunches([]); setOpsState({ laser: 2, consent: 0, patch: 1, credits: 7 });
   }, []);
 
   const tenant = useMemo(() => buildTenant(profile), [profile]);
@@ -78,7 +78,7 @@ export function DemoTenantProvider({ children }: { children: ReactNode }) {
   const bookings = edits && edits.base === base ? edits.list : base;
   const setBookings = useCallback((fn: (l: Booking[]) => Booking[]) =>
     setEdits(prev => ({ base, list: fn(prev && prev.base === base ? prev.list : base) })), [base]);
-  const resetBookings = useCallback(() => { setEdits(null); setHighlight(''); setShifts({}); setLaundry({}); setAudit([]); setPunches([]); setOpsState({ laser: 2, consent: 0 }); }, []);
+  const resetBookings = useCallback(() => { setEdits(null); setHighlight(''); setShifts({}); setLaundry({}); setAudit([]); setPunches([]); setOpsState({ laser: 2, consent: 0, patch: 1, credits: 7 }); }, []);
   const vertical = verticalOf(profile.category);
   const branchId = catalog.branches.some(b => b.id === branch) ? branch : catalog.branches[0].id;
 

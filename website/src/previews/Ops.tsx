@@ -26,6 +26,11 @@ export function ChairQueue({ compact = false }: { compact?: boolean }) {
           </li>
         ))}
       </ul>
+      <div className="panel">
+        <h4>Retail &amp; commission · today <span className="chip">Preview</span></h4>
+        <p className="muted-note">Add-ons and retail are credited to the stylist who made the sale.</p>
+        <ul className="alerts">{[0, 1, 2].map(i => <li key={i}><b>{staff(i)}</b> · services {inr(bookings.filter(b => b.branch === br.id && b.therapist === i).reduce((n, b) => n + b.price, 0))} · retail {inr(350 * (3 - i))} · commission {inr(bookings.filter(b => b.branch === br.id && b.therapist === i).reduce((n, b) => n + b.price, 0) * 0.1 + 350 * (3 - i) * 0.05)}</li>)}</ul>
+      </div>
       {!compact && <div className="row start">
         <button type="button" className="btn" onClick={() => bookFirst(d, bi, 'haircut', 'Walk-in guest', 'walkin-' + bookings.length, now)}>Add a walk-in</button>
         <label className="inline">Add-on<select value={pick} onChange={e => setPick(Number(e.target.value))}>{ADDONS.map(([n, c], i) => <option key={n} value={i}>{n} · {inr(c)}</option>)}</select></label>
@@ -53,13 +58,47 @@ export function Packages({ compact = false }: { compact?: boolean }) {
           {!compact && <button type="button" className="btn" disabled={!signed || !!ops.justDone || done >= COURSE} onClick={() => { setOps({ laser: done + 1, justDone: 1 }); log(`Completed laser session ${done + 1} of ${COURSE} for Aarav`, now); }}>Complete today’s session</button>}
         </div>
         <div className="panel">
-          <h4>Consent</h4>
-          <p><span className={'pill ' + (signed ? 'ok' : 'warn')}>{signed ? '✔ Digital consent signed' : 'Consent pending'}</span></p>
+          <h4>Consent &amp; patch test</h4>
+          <p><span className={'pill ' + (signed ? 'ok' : 'warn')}>{signed ? '✔ Digital consent signed' : 'Consent pending'}</span> <span className="pill ok">✔ Patch test recorded</span></p>
           {!compact && !signed && <button type="button" className="btn" onClick={() => { setOps({ consent: 1 }); log('Digital procedure consent signed by Aarav', now); }}>Capture consent</button>}
           <h4>Laser machine</h4>
           <p><span className={'pill ' + (laser ? 'warn' : 'ok')}>{laser ? `🔒 In use · ${staff(laser.therapist)} until ${timeText(laser.end)}` : 'Free'}</span></p>
           <p className="muted-note">One laser, one doctor: the machine and the doctor are booked together, in any suite.</p>
           {!compact && <button type="button" className="btn" onClick={() => bookFirst(d, bi, 'laser', 'Aarav (laser)', 'laser-' + bookings.length, now)}>Book next laser slot{next ? ` (after ${timeText(next.end)})` : ''}</button>}
+        </div>
+      </div>
+    </Frame>
+  );
+}
+
+/** Spa: a couple's suite reserves a suite and two therapists, Ayurveda carries a prep buffer, memberships count down. */
+export function SpaSuites({ compact = false }: { compact?: boolean }) {
+  const d = useDemo();
+  const { catalog, bookings, branchId, ops, setOps, staff, vocab, log } = d;
+  const bi = catalog.branches.findIndex(b => b.id === branchId), br = catalog.branches[bi], now = simNow(br);
+  const couple = bookings.find(b => b.id.startsWith('couple') && b.branch === br.id);
+  const prep = bookings.find(b => b.id.startsWith('prep') && b.branch === br.id);
+  const left = ops.credits ?? 7;
+  return (
+    <Frame id="suites" title="Suites, prep & memberships" badge="Suites & memberships preview" note={`${br.shortName}: couple suites, preparation buffers and membership credits.`}>
+      <div className="panels">
+        <div className="panel">
+          <h4>Couple suite pairing</h4>
+          <p><span className={'pill ' + (couple ? 'ok' : 'warn')}>{couple ? `✔ ${vocab.unit} ${couple.room} · ${staff(couple.therapist)} + ${staff(couple.extra ?? 0)} · ${timeText(couple.start)}` : 'Not booked yet'}</span></p>
+          <p className="muted-note">One suite and two therapists are reserved together for the same time.</p>
+          {!compact && <button type="button" className="btn" onClick={() => bookFirst(d, bi, 'couple', 'Couple (suite)', 'couple-' + bookings.length, now, 'Front Desk', 0, true)}>Book a couple’s suite</button>}
+        </div>
+        <div className="panel">
+          <h4>Ayurvedic prep buffer</h4>
+          <p><span className={'pill ' + (prep ? 'ok' : 'warn')}>{prep ? `✔ Abhyanga ${timeText(prep.start)}–${timeText(prep.end)} · includes 15 min oil warming` : 'Not booked yet'}</span></p>
+          <p className="muted-note">The warm-oil preparation is blocked inside the booking, before the guest arrives.</p>
+          {!compact && <button type="button" className="btn" onClick={() => bookFirst(d, bi, 'abhyanga', 'Abhyanga guest', 'prep-' + bookings.length, now, 'Front Desk', 15)}>Book Abhyanga with prep</button>}
+        </div>
+        <div className="panel">
+          <h4>Membership · Meera</h4>
+          <p className="big" aria-live="polite">{left} of 10 sessions left</p>
+          <div className="dots" aria-hidden="true">{Array.from({ length: 10 }, (_, i) => <i key={i} className={i >= 10 - left ? 'on' : ''} />)}</div>
+          {!compact && <button type="button" className="btn" disabled={left <= 0} onClick={() => { setOps({ credits: left - 1 }); log(`Membership credit used by Meera (${left - 1} left)`, now, 'Front Desk'); }}>Use one credit</button>}
         </div>
       </div>
     </Frame>

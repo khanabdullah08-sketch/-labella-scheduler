@@ -313,3 +313,32 @@ td .flag{margin-left:4px}
   .punches{font-size:.78rem}
   .os-top nav .wide-only{display:none}
 }
+
+/* guest booking link, hold timer, chapter drawer */
+.guest { display: grid; gap: .6rem; max-width: 640px; }
+.guest .url { font-size: .85rem; background: var(--soft, #f1f3f5); border-radius: 999px; padding: .35rem .8rem; justify-self: start; margin: 0; }
+.hold { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; border: 1px solid var(--brand, #0a7); border-radius: 12px; padding: .7rem .9rem; background: rgba(0, 160, 120, .07); }
+.hold b { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.hold b.low { color: #b3261e; }
+.hold span { flex: 1 1 220px; font-size: .92rem; }
+.drawer { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: flex-end; background: rgba(0, 0, 0, .45); }
+.drawer > div { background: #fff; color: #111; width: min(560px, 100%); max-height: 80vh; overflow: auto; border-radius: 18px 18px 0 0; padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom)); }
+.drawer ol { list-style: none; margin: .6rem 0; padding: 0; display: grid; gap: .3rem; }
+.drawer li button { width: 100%; display: flex; gap: .7rem; align-items: baseline; text-align: left; padding: .65rem .7rem; border-radius: 10px; border: 1px solid #d9dde2; background: #fff; color: inherit; min-height: 44px; }
+.drawer li button[aria-current='step'] { border-color: var(--brand, #0a7); background: rgba(0, 160, 120, .08); }
+.drawer li b { min-width: 1.6rem; }
+.drawer li small { margin-left: auto; color: #667; white-space: nowrap; }
+.remaining { font-size: .85rem; opacity: .85; white-space: nowrap; }
+.handoff ol { padding-left: 1.2rem; }
+.guest, .guest h4 { color: #111; }
+.guest .choices { display: flex; flex-wrap: wrap; gap: .4rem; }
+.guest .choices button { flex: 0 1 auto; max-width: 100%; min-height: 44px; padding: .45rem .75rem; border-radius: 10px; border: 1px solid #cfd4da; background: #fff; color: #111; text-align: left; font: inherit; font-size: .9rem; }
+.guest .choices button[aria-pressed='true'] { background: var(--brand, #0a7); border-color: var(--brand, #0a7); color: #fff; }
+.guest .choices button:disabled { opacity: 1; cursor: default; }
+.guest .slots { display: flex; flex-wrap: wrap; gap: .4rem; }
+.guest .slots button { min-height: 44px; min-width: 76px; }
+.eyebrow { margin: 0 0 .2rem; font-size: .82rem; opacity: .85; }
+.chapters-btn { min-height: 44px; }
+.handoff .btn { white-space: normal; max-width: 100%; text-align: center; min-height: 44px; }
+.handoff { display: grid; gap: .6rem; }
+.sandbox-bar .btn { white-space: normal; text-align: center; }

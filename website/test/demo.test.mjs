@@ -12,7 +12,8 @@ import jarvisSpeak from '../netlify/functions/jarvis-speak.js';
 import { importDemo } from '../scripts/import-demo.mjs';
 import crmLead from '../netlify/functions/crm-lead.js';
 import crmAdmin from '../netlify/functions/crm-admin.js';
-import { buildStages, estimateSeconds, introLine, readingMs, spokenDuration } from '../src/tour/script.ts';
+import { buildChapters, chapterSeconds, estimateSeconds, readingMs, remainingSeconds, minutesText } from '../src/tour/script.ts';
+import { NARRATION, BY_ID, MAX_CLIP_CHARS } from '../src/tour/narrationManifest.ts';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const apply = (text, p = DEFAULT_PROFILE) => sanitizeProfile({ ...p, ...parseCommand(text, p).patch });
@@ -135,21 +136,58 @@ test('an exported demo imports and passes the REAL scheduler build and seed gene
   assert.throws(() => importDemo(file, 'evil', tmp), /Unsafe/);
 });
 
-test('walkthrough narration stays within the voice limit and states a believable duration', () => {
-  for (const [name, centres, vertical] of [['A', 1, 'spa'], ['W'.repeat(40), 5, 'salon'], ['Aura Wellness', 2, 'clinic'], ['Aura Wellness', 3, 'spa']]) {
-    const p = sanitizeProfile({ ...DEFAULT_PROFILE, category: vertical, name, branches: Array(centres).fill(DEFAULT_PROFILE.branches[0]) });
-    const stages = buildStages(p.name, buildCatalog(p), vertical);
-    assert.equal(stages.length, 6);
-    const seconds = estimateSeconds(stages);
-    assert.ok(seconds >= 140 && seconds <= 185, `estimate ${seconds}`);
-    for (const clip of [introLine(seconds), ...stages.flatMap(s => s.clips)]) assert.ok(clip.length < 350, `${clip.length}: ${clip}`);
-    for (const s of stages) assert.ok(readingMs(s) >= 12000 && readingMs(s) <= 15000);
+test('narration manifest: fixed text under the limit, every chapter clip present, runs about eight minutes', () => {
+  assert.ok(NARRATION.length >= 26);
+  const ids = new Set(NARRATION.map(c => c.id));
+  assert.equal(ids.size, NARRATION.length, 'duplicate clip id');
+  for (const c of NARRATION) {
+    assert.ok(c.text.length <= MAX_CLIP_CHARS, `${c.id}: ${c.text.length} characters`);
+    assert.equal(c.audioPath, `/audio/${c.id}.mp3`);
+    assert.ok(c.estimatedSec >= 4 && c.estimatedSec <= 30, `${c.id} ${c.estimatedSec}s`);
+    assert.ok(!/\{|\$\{|undefined/.test(c.text), `${c.id} is not fixed text`);
   }
-  assert.equal(spokenDuration(128), 'just over two minutes');
-  assert.ok(buildStages('X', buildCatalog(DEFAULT_PROFILE), 'clinic').some(s => /twenty eight days/.test(s.clips.join(' '))));
-  assert.ok(buildStages('X', buildCatalog(DEFAULT_PROFILE), 'salon').some(s => /chair/.test(s.clips.join(' '))));
-  assert.equal(spokenDuration(148), 'just under two and a half minutes');
-  assert.equal(spokenDuration(120), 'about two minutes');
+  for (const id of ['welcome', 'onboard', ...Array.from({ length: 10 }, (_, i) => ['a', 'b'].map(x => `ch${String(i + 1).padStart(2, '0')}-${x}`)).flat().filter(x => !x.startsWith('ch06')), ...['spa', 'salon', 'clinic'].flatMap(v => [`ch06-${v}-a`, `ch06-${v}-b`])]) assert.ok(ids.has(id), `missing clip ${id}`);
+  for (const v of ['spa', 'salon', 'clinic']) {
+    const chapters = buildChapters(v);
+    assert.equal(chapters.length, 10);
+    const seconds = estimateSeconds(chapters);
+    assert.ok(seconds >= 450 && seconds <= 510, `${v}: ${seconds}s`);
+    assert.equal(minutesText(seconds), 'about 8 minutes');
+    assert.ok(remainingSeconds(chapters, 5) < remainingSeconds(chapters, 0));
+    for (const ch of chapters) { assert.ok(readingMs(ch) >= 16000 && readingMs(ch) <= 24000); assert.ok(chapterSeconds(ch) > 20); }
+  }
+  assert.ok(buildChapters('clinic')[5].clips[0].text.includes('session three of six'));
+  assert.match(BY_ID['ch06-salon-a'].text, /chair/);
+  assert.match(BY_ID['ch06-spa-a'].text, /couple/);
+  assert.match(BY_ID.welcome.text, /eight minutes/);
+});
+
+test('voice player: the recorded .mp3 comes first; a missing file falls back to the API, then the browser voice', async () => {
+  const saved = { fetch: globalThis.fetch, window: globalThis.window, Audio: globalThis.Audio, U: globalThis.SpeechSynthesisUtterance, url: URL.createObjectURL };
+  const calls = []; let recorded = true, api = true, spoken = 0;
+  globalThis.fetch = async u => {
+    calls.push(String(u));
+    if (String(u).startsWith('/audio/')) return recorded ? new Response('mp3', { headers: { 'content-type': 'audio/mpeg' } }) : new Response('<html>', { headers: { 'content-type': 'text/html' } }); // the SPA answers 200 with a page
+    return api ? new Response('mp3', { headers: { 'content-type': 'audio/mpeg' } }) : new Response('x', { status: 503 });
+  };
+  URL.createObjectURL = () => 'blob:x';
+  globalThis.Audio = class { pause() {} async play() {} };
+  globalThis.SpeechSynthesisUtterance = class {};
+  globalThis.window = { speechSynthesis: { cancel() {}, speak() { spoken++; }, getVoices: () => [{ name: 'Daniel', lang: 'en-GB' }], addEventListener() {} } };
+  try {
+    const { speak } = await import('../src/jarvis/voice.ts');
+    await speak('Line one.', () => {}, () => {}, 'idA');
+    assert.deepEqual(calls, ['/audio/idA.mp3']);
+    await speak('Line one.', () => {}, () => {}, 'idA'); // cached: no second request
+    assert.equal(calls.length, 1);
+    recorded = false;
+    await speak('Line two.', () => {}, () => {}, 'idB');
+    assert.deepEqual(calls.slice(1), ['/audio/idB.mp3', '/api/jarvis-speak']);
+    api = false;
+    await speak('Line three.', () => {}, () => {}, 'idC');
+    assert.equal(spoken, 1);
+    assert.deepEqual(calls.slice(3), ['/audio/idC.mp3', '/api/jarvis-speak']);
+  } finally { Object.assign(globalThis, { fetch: saved.fetch, window: saved.window, Audio: saved.Audio, SpeechSynthesisUtterance: saved.U }); URL.createObjectURL = saved.url; }
 });
 
 test('cleaning gap and off-shift therapists block a slot', () => {

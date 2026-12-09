@@ -105,7 +105,7 @@ export function Dashboard({ compact = false }: { compact?: boolean }) {
           <div className="panel wide">
             <h4 id="retention">Retention alerts (illustrative)</h4>
             <ul className="alerts">
-              <li><b>Regular guest overdue.</b> A monthly {catalog.menus.standard[0].name} guest has not visited in 52 days. Suggested: send a WhatsApp reminder.</li>
+              <li><b>Regular guest overdue.</b> A monthly {catalog.menus.standard[0].name} guest is 45 days overdue for the usual visit. Suggested: send a WhatsApp reminder.</li>
               <li><b>Package expiring.</b> 3 sessions unused, expiring in 9 days. Suggested: offer two open weekday slots.</li>
               <li><b>Quiet window.</b> {rows.reduce((a, r) => (r.utilisation < a.utilisation ? r : a)).b.shortName} has the most spare capacity today. Suggested: a same-day offer.</li>
             </ul>

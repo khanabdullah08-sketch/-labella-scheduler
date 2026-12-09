@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/demo.test.mjs",
-    "import-demo": "node scripts/import-demo.mjs"
+    "import-demo": "node scripts/import-demo.mjs",
+    "generate-audio": "node scripts/generate-audio.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
