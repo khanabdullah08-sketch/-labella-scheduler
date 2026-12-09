@@ -4,13 +4,14 @@ import { ContactActions, PageHead } from './shared.tsx';
 import { exportConfig } from '../previews/export.ts';
 import { Link } from '../router.tsx';
 import { saveRequest } from '../demo/deliver.ts';
-import { sourceCampaign, submitContact } from '../crm/track.ts';
+import { crmError, sourceCampaign, submitContact } from '../crm/track.ts';
 import { CONTACT_EMAIL } from '../site.ts';
 
 const CATEGORIES = ['Spa', 'Salon', 'Wellness studio', 'Clinic', 'Other appointment business'];
 
 export function Contact() {
   const { profile, tenant, catalog, customised } = useDemo();
+  const [failure, setFailure] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'failed' | 'unconnected'>('idle');
   const [payload, setPayload] = useState<object | null>(null);
   const [f, setF] = useState({ name: '', business: '', email: '', phone: '+91 ', locations: '1', category: 'Spa', notes: '' });
@@ -38,6 +39,7 @@ export function Contact() {
       generated_tenant_json: customised ? tenant : {}, generated_catalog_json: customised ? catalog : {},
     };
     const outcome = await submitContact(lead, body);
+    setFailure(outcome === 'failed' ? crmError() : '');
     setState(outcome === 'sent' ? 'sent' : outcome === 'unconfigured' ? 'unconnected' : 'failed');
   };
 
@@ -66,7 +68,7 @@ export function Contact() {
                 <span>I agree to be contacted about this request, as described in the <Link to="/privacy">privacy policy</Link>.</span></label>
               <button type="submit" className="btn primary full" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Request demo'}</button>
               {state === 'failed' && (
-                <div className="alert full" role="alert"><b>Your request was not sent.</b> Please try again, or save a copy and send it to us directly.
+                <div className="alert full" role="alert"><b>Your request was not sent.</b>{failure && <> {failure}</>} Please try again, or save a copy and send it to us directly.
                   <button type="button" className="link" onClick={saveCopy}>Save a copy</button></div>
               )}
               {state === 'unconnected' && (

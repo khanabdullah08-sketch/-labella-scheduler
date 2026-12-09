@@ -1,7 +1,7 @@
 /* Founder CRM. POST /api/crm-admin { pin, action: 'list' | 'get' | 'update', ... }
    The PIN lives only in the CRM_ADMIN_PIN environment variable on the server. Never put it in a VITE_ variable:
    that would publish it inside the website's JavaScript. */
-import { STAGES, alert, clip, configured, db, json, pinMatches, sameOrigin } from '../lib/crm.js';
+import { MIN_PIN, STAGES, adminPin, alert, clip, configured, db, json, pinMatches, sameOrigin } from '../lib/crm.js';
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const LIST = 'id,created_at,updated_at,full_name,business_name,vertical,branch_count,phone,email,city,stage,source_campaign,notes';
@@ -9,8 +9,7 @@ const LIST = 'id,created_at,updated_at,full_name,business_name,vertical,branch_c
 export default async function crmAdmin(request) {
   if (request.method !== 'POST') return json(405, { error: 'POST only' });
   if (!sameOrigin(request)) return json(403, { error: 'Wrong origin' });
-  const pin = process.env.CRM_ADMIN_PIN || '';
-  if (pin.length < 8 || !configured()) return json(503, { error: 'The CRM is not configured. Set CRM_ADMIN_PIN (8+ characters), SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.' });
+  if (adminPin().length < MIN_PIN || !configured()) return json(503, { error: `The CRM is not configured. Set CRM_ADMIN_PIN (${MIN_PIN}+ characters), SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.` });
   let body;
   try { body = await request.json(); } catch { return json(400, { error: 'Invalid JSON' }); }
   if (!pinMatches(body.pin)) { await new Promise(r => setTimeout(r, 400)); return json(401, { error: 'Wrong PIN' }); }

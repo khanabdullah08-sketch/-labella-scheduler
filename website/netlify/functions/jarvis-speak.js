@@ -1,5 +1,7 @@
 /* Jarvis's neural voice. The ElevenLabs key stays here, on the server.
    POST { "text": "..." } -> audio/mpeg. Any error makes the site fall back to the browser's own voice. */
+import { sameOrigin } from '../lib/crm.js';
+
 const GEORGE = 'JBFqnCBsd6RMkjVDRZzb';
 const MAX_CHARS = 400; // longest Jarvis line; every character costs credits
 
@@ -9,9 +11,7 @@ export default async function jarvisSpeak(request) {
   if (request.method !== 'POST') return fail(405, 'POST only');
 
   // browsers send Origin on every POST, so other websites cannot borrow this voice
-  let origin = '';
-  try { origin = new URL(request.headers.get('origin')).host; } catch { /* missing or invalid */ }
-  if (origin !== new URL(request.url).host) return fail(403, 'Wrong origin');
+  if (!sameOrigin(request)) return fail(403, 'Wrong origin');
 
   let text;
   try { text = (await request.json()).text; } catch { return fail(400, 'Invalid JSON'); }

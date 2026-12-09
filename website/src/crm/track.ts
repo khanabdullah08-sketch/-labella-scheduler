@@ -6,11 +6,18 @@ const KEY = 'cs-lead';
 interface Session { id: string; token: string }
 const session = (): Session | null => { try { return JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch { return null; } };
 
-async function post(body: object): Promise<{ status: number; data: { id?: string; token?: string } }> {
+let lastError = '';
+/** The server's own message for the most recent failed request, so a form can show it. */
+export const crmError = () => lastError;
+
+async function post(body: object): Promise<{ status: number; data: { id?: string; token?: string; error?: string } }> {
+  lastError = '';
   try {
     const res = await fetch('/api/crm-lead', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(10000) });
-    return { status: res.status, data: await res.json().catch(() => ({})) };
-  } catch { return { status: 0, data: {} }; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) lastError = data.error ? `${data.error} (${res.status})` : `The server answered ${res.status}.`;
+    return { status: res.status, data };
+  } catch (e) { lastError = e instanceof Error && e.name === 'TimeoutError' ? 'The request timed out.' : 'Could not reach the server. Check your connection.'; return { status: 0, data: {} }; }
 }
 
 export interface CrmLead {

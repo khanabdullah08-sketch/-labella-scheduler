@@ -19,7 +19,8 @@ export default async function crmLead(request) {
     if (body.action === 'launch') {
       const lead = cleanLead(body.lead);
       if (body.lead?.consent !== true) return json(400, { error: 'Consent is required' });
-      if (!lead.full_name || !lead.business_name || !(lead.phone || lead.email)) return json(400, { error: 'Name, business and a phone or email are required' });
+      if (!lead.full_name || !lead.business_name) return json(400, { error: 'Please enter your name and business name.' });
+      if (!(lead.phone || lead.email)) return json(400, { error: 'Please enter a valid phone number or email address.' });
       const [row] = await db('crm_leads?select=id,session_token', { method: 'POST', prefer: 'return=representation', body: { ...lead, consent: true, stage: 'demo_started' } });
       const acts = [{ lead_id: row.id, event_type: 'walkthrough_started', metadata: { vertical: lead.vertical, branches: lead.branch_count } }];
       if (body.handover) acts.push({ lead_id: row.id, event_type: 'handover_requested', metadata: { note: clip(body.note, 300) } });
@@ -32,7 +33,9 @@ export default async function crmLead(request) {
       // the /contact form: a visitor who asked for a demo call, so the lead starts at call_booked
       const lead = cleanLead(body.lead);
       if (body.lead?.consent !== true) return json(400, { error: 'Consent is required' });
-      if (!lead.full_name || !lead.business_name || !lead.phone || !lead.email) return json(400, { error: 'Name, business, phone and email are required' });
+      if (!lead.full_name || !lead.business_name) return json(400, { error: 'Please enter your name and business name.' });
+      if (!lead.phone) return json(400, { error: 'Please enter a valid phone number, for example +91 98765 43210 (other countries start with + and the country code).' });
+      if (!lead.email) return json(400, { error: 'Please enter a valid email address.' });
       const notes = clip(body.lead?.notes, 2000);
       const [row] = await db('crm_leads?select=id', { method: 'POST', prefer: 'return=representation', body: { ...lead, notes, consent: true, stage: 'call_booked' } });
       await db('crm_activities', { method: 'POST', prefer: 'return=minimal', body: { lead_id: row.id, event_type: 'handover_requested', metadata: { via: 'contact_form', category: clip(body.lead?.category, 60), note: notes.slice(0, 300) } } });

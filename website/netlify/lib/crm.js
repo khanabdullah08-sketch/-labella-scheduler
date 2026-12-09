@@ -9,13 +9,39 @@ const MAX_JSON = 90000; // the table rejects 100 kB
 export const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
 /** Browsers send Origin on every POST, so other websites cannot use these endpoints. */
+const hostOf = v => { const t = String(v ?? '').trim().replace(/\/+$/, ''); if (!t) return ''; try { return new URL(/^https?:/i.test(t) ? t : `https://${t}`).host.toLowerCase(); } catch { return ''; } };
+
+/** Hosts a visitor may legitimately call from: the live domain with and without www, the request's own host, and the site / deploy URLs Netlify and the build supply. */
+export function allowedHosts(request) {
+  const set = new Set(['cognitivesystemsplatform.com', 'www.cognitivesystemsplatform.com']);
+  for (const v of [request.url, process.env.VITE_SITE_URL, process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.DEPLOY_URL]) {
+    const h = hostOf(v);
+    if (h) { set.add(h); set.add(h.startsWith('www.') ? h.slice(4) : `www.${h}`); }
+  }
+  return set;
+}
+
 export function sameOrigin(request) {
-  try { return new URL(request.headers.get('origin')).host === new URL(request.url).host; } catch { return false; }
+  const origin = hostOf(request.headers.get('origin'));
+  return !!origin && allowedHosts(request).has(origin);
 }
 
 export const clip = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 export const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-export const isPhone = v => /^\+?[0-9 -]{8,20}$/.test(v);
+
+/** "+91 98999 68817", "09899968817", "91-9899968817" and "9899968817" all become +919899968817. Other countries need a leading + (or 00). Returns '' when it is not a phone number. */
+export function normalizePhone(v) {
+  let s = String(v ?? '').replace(/[\s().-]/g, '');
+  if (s.startsWith('00')) s = `+${s.slice(2)}`;
+  if (!/^\+?\d+$/.test(s)) return '';
+  const plus = s.startsWith('+');
+  let n = s.replace(/\D/g, '');
+  if (plus && !n.startsWith('91')) return n.length >= 8 && n.length <= 15 ? `+${n}` : '';
+  if (n.startsWith('91') && (plus || n.length === 12)) n = n.slice(2);
+  if (n.length === 11 && n.startsWith('0')) n = n.slice(1);
+  return /^\d{10}$/.test(n) ? `+91${n}` : '';
+}
+export const isPhone = v => normalizePhone(v) !== '';
 
 /** A JSON object small enough for the table, or null. */
 export function smallObject(v) {
@@ -30,7 +56,7 @@ export function cleanLead(input = {}) {
     business_name: clip(input.business_name, 160),
     vertical: VERTICALS.includes(input.vertical) ? input.vertical : 'spa',
     branch_count: Math.min(500, Math.max(1, Math.round(Number(input.branch_count)) || 1)),
-    phone: isPhone(phone) ? phone : '',
+    phone: normalizePhone(phone),
     email: isEmail(email) ? email : '',
     city: clip(input.city, 80),
     source_campaign: clip(input.source_campaign, 120),
@@ -62,8 +88,11 @@ export async function alert(text) {
   catch { /* alerts are best effort */ }
 }
 
+export const MIN_PIN = 6;
+export const adminPin = () => String(process.env.CRM_ADMIN_PIN ?? '').trim();
+
 export function pinMatches(given) {
-  const want = process.env.CRM_ADMIN_PIN || '';
-  const a = createHash('sha256').update(String(given ?? '')).digest(), b = createHash('sha256').update(want).digest();
+  const want = adminPin();
+  const a = createHash('sha256').update(String(given ?? '').trim()).digest(), b = createHash('sha256').update(want).digest();
   return timingSafeEqual(a, b);
 }
