@@ -66,7 +66,7 @@ export default async function crmLead(request) {
     return json(400, { error: 'Unknown action' });
   } catch (e) {
     console.error('crm-lead failed', e.message); // visible in Netlify function logs only
-    return json(502, { error: 'CRM unavailable' });
+    return json(502, { error: `Our request system is temporarily unavailable${e.status ? ` (database ${e.status})` : ''}. Please try again, or email us.` });
   }
 }
 

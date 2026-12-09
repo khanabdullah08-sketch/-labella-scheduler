@@ -76,7 +76,11 @@ export async function db(path, { method = 'GET', body, prefer } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) throw new Error(`Supabase ${res.status}`);
+  if (!res.ok) {
+    // PostgREST explains itself ({code, message, hint}); the explanation goes to the function log only, never to the visitor
+    let why = ''; try { const d = await res.json(); why = [d.code, d.message].filter(Boolean).join(' ').slice(0, 200); } catch { /* no body */ }
+    const e = new Error(`Supabase ${res.status}${why ? ` ${why}` : ''}`); e.status = res.status; throw e;
+  }
   return res.status === 204 ? null : res.json();
 }
 
