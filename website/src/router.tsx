@@ -17,7 +17,8 @@ export function Router({ initial, children }: { initial: string; children: React
   }, []);
   const navigate = (to: string) => {
     const [p, hash] = to.split('#');
-    if (norm(p) !== path) { history.pushState(null, '', to); setPath(norm(p)); if (!hash) scrollTo(0, 0); }
+    const route = norm(p.split('?')[0]); // the query string stays in the address bar, not in the route
+    if (route !== path || p.includes('?')) { history.pushState(null, '', to); setPath(route); if (!hash) scrollTo(0, 0); }
     if (hash) scrollToId(hash);
   };
   return <Ctx.Provider value={{ path, navigate }}>{children}</Ctx.Provider>;

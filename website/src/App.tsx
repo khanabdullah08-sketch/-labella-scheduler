@@ -9,15 +9,21 @@ import { Platform } from './pages/Platform.tsx';
 import { Solutions } from './pages/Solutions.tsx';
 import { About, NotFound, Privacy, Terms } from './pages/Static.tsx';
 import { Contact } from './pages/Contact.tsx';
+import { Clinics, Salons, Spas } from './pages/Vertical.tsx';
+import { Crm } from './pages/Crm.tsx';
 
-const PAGES: Record<string, () => React.JSX.Element> = { '/explore': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/privacy': Privacy, '/terms': Terms };
-const NAV: [string, string][] = [['/platform', 'Platform'], ['/solutions', 'Solutions'], ['/about', 'About']];
+const PAGES: Record<string, () => React.JSX.Element> = { '/explore': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/spas': Spas, '/salons': Salons, '/clinics': Clinics, '/crm': Crm, '/privacy': Privacy, '/terms': Terms };
+const NAV: [string, string][] = [['/platform', 'Platform'], ['/spas', 'Spas'], ['/salons', 'Salons'], ['/clinics', 'Clinics'], ['/solutions', 'Solutions'], ['/about', 'About']];
 
 function Shell() {
   const { path } = useRouter();
   const [menu, setMenu] = useState(false);
   const Page = PAGES[path] ?? NotFound;
   useEffect(() => { document.title = (META[path] ?? META['/404']).title; setMenu(false); }, [path]);
+  // where this visit came from, kept for the CRM: a campaign tag, else the page it began on
+  useEffect(() => {
+    try { if (!sessionStorage.getItem('cs-source')) sessionStorage.setItem('cs-source', (new URLSearchParams(location.search).get('utm_campaign') || `organic:${path}`).slice(0, 100)); } catch { /* storage blocked */ }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (path === '/') return <Walkthrough />; // full-viewport: no site header, footer or dock
   return (
     <>
@@ -44,7 +50,7 @@ function Shell() {
           </nav>
         </div>
       </footer>
-      <Dock />
+      {path !== '/crm' && <Dock />}
     </>
   );
 }

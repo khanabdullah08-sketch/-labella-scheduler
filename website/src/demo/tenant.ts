@@ -1,7 +1,8 @@
 /* Pure module (no React, no DOM): visitor profile -> real tenant.json + catalog.json.
    The shapes match tenants/<slug>/ and pass the validator in ../scripts/build.mjs. */
 
-export type Category = 'spa' | 'salon' | 'wellness';
+export type Category = 'spa' | 'salon' | 'wellness' | 'clinic';
+export type Vertical = 'spa' | 'salon' | 'clinic';
 export interface ProfileBranch { name: string; city: string; rooms: number; therapists: number; openMin: number; closeMin: number }
 export interface Profile {
   name: string;
@@ -18,7 +19,17 @@ export interface Branch {
 }
 export interface Catalog { menuNames: Record<string, string>; branches: Branch[]; menus: Record<string, Service[]> }
 
-export const CATEGORY_LABEL: Record<Category, string> = { spa: 'Spa', salon: 'Salon', wellness: 'Wellness studio' };
+export const CATEGORY_LABEL: Record<Category, string> = { spa: 'Spa', salon: 'Salon', wellness: 'Wellness studio', clinic: 'Aesthetic & skin clinic' };
+export const verticalOf = (c: Category): Vertical => (c === 'salon' ? 'salon' : c === 'clinic' ? 'clinic' : 'spa');
+export const categoryOf = (v: Vertical): Category => v;
+export const VERTICAL_LABEL: Record<Vertical, string> = { spa: 'Spa / Wellness centre', salon: 'Salon', clinic: 'Aesthetic / Skin clinic' };
+
+/** The words each business type uses on screen and in Jarvis's narration. */
+export const VOCAB: Record<Vertical, { centre: string; centres: string; unit: string; units: string; staff: string; staffs: string }> = {
+  spa: { centre: 'centre', centres: 'centres', unit: 'Room', units: 'rooms', staff: 'therapist', staffs: 'therapists' },
+  salon: { centre: 'branch', centres: 'branches', unit: 'Chair', units: 'chairs', staff: 'stylist', staffs: 'stylists' },
+  clinic: { centre: 'clinic', centres: 'clinics', unit: 'Suite', units: 'suites', staff: 'practitioner', staffs: 'practitioners' },
+};
 export const MAX_BRANCHES = 8;
 
 const s = (id: string, cat: string, name: string, desc: string, ...o: [number, number][]): Service =>
@@ -29,17 +40,25 @@ export const MENUS: Record<Category, Service[]> = {
     s('swedish', 'Massage', 'Swedish Massage', 'Long, flowing strokes for full-body relaxation.', [60, 2800], [90, 3900]),
     s('deep_tissue', 'Massage', 'Deep Tissue Massage', 'Firm pressure for stubborn muscle tension.', [60, 3400], [90, 4800]),
     s('aroma', 'Massage', 'Aromatherapy Massage', 'Essential-oil massage chosen to suit the guest.', [60, 3200], [90, 4500]),
+    s('abhyanga', 'Ayurveda', 'Abhyanga', 'Traditional warm-oil Ayurvedic massage.', [60, 3200]),
+    s('couple', 'Massage', 'Couple Suite Massage', 'Side-by-side massage for two in a private suite.', [90, 7200]),
     s('potli', 'Ayurveda', 'Herbal Potli Therapy', 'Warm herbal compress with medicated oil.', [75, 3900]),
     s('body_polish', 'Body', 'Body Polish', 'Exfoliation and hydration for smooth skin.', [45, 2400]),
     s('facial', 'Face', 'Classic Facial', 'Cleanse, exfoliate, massage and mask.', [60, 2500]),
   ],
   salon: [
-    s('haircut', 'Hair', 'Cut & Style', 'Consultation, wash, cut and finish.', [45, 900]),
-    s('colour', 'Hair', 'Global Hair Colour', 'Full-length colour with aftercare.', [120, 4200]),
+    s('haircut', 'Hair', 'Precision Haircut', 'Consultation, wash, cut and finish.', [45, 900]),
+    s('colour', 'Hair', 'Balayage & Global Colour', 'Hand-painted or full-length colour with aftercare.', [150, 6500]),
+    s('keratin', 'Hair', 'Keratin Ritual', 'Smoothing treatment for frizz-free, glossy hair.', [150, 5500]),
     s('hair_spa', 'Hair', 'Hair Spa', 'Deep conditioning with scalp massage.', [60, 1600]),
-    s('facial', 'Face', 'Classic Facial', 'Cleanse, exfoliate, massage and mask.', [60, 2200]),
+    s('bridal', 'Bridal', 'Bridal Package', 'Hair, make-up and skin preparation for the big day.', [240, 18000]),
     s('mani_pedi', 'Nails', 'Manicure & Pedicure', 'Shape, cuticle care, scrub and polish.', [75, 1500]),
-    s('swedish', 'Massage', 'Swedish Massage', 'Long, flowing strokes for full-body relaxation.', [60, 2400]),
+  ],
+  clinic: [
+    s('laser', 'Laser', 'Laser Hair Reduction (6-Session Course)', 'Priced per visit; a course is six visits about 28 days apart.', [30, 3000]),
+    s('hydrafacial', 'Face', 'HydraFacial MD', 'Cleanse, exfoliate, extract and hydrate.', [45, 6500]),
+    s('peel', 'Peel', 'Chemical Peel Protocol', 'Supervised peel with a written aftercare plan.', [30, 4500]),
+    s('prp', 'Procedure', 'PRP Hair Restoration', 'Platelet-rich plasma session for thinning hair.', [60, 9000]),
   ],
   wellness: [
     s('swedish', 'Massage', 'Swedish Massage', 'Long, flowing strokes for full-body relaxation.', [60, 2600], [90, 3600]),
@@ -129,7 +148,7 @@ export function buildTenant(p: Profile) {
   const file = p.name.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'Client';
   const cities = [...new Set(p.branches.map(b => b.city))].join(' & ');
   const c = p.color;
-  const location = p.category === 'salon' ? ['Salon', 'Salons', 'salon'] : p.category === 'spa' ? ['Spa', 'Spas', 'spa'] : ['Studio', 'Studios', 'studio'];
+  const location = p.category === 'salon' ? ['Salon', 'Salons', 'salon'] : p.category === 'spa' ? ['Spa', 'Spas', 'spa'] : p.category === 'clinic' ? ['Clinic', 'Clinics', 'clinic'] : ['Studio', 'Studios', 'studio'];
   return {
     slug, status: 'demo', backend: 'v2', lang: 'en', timezone: 'Asia/Kolkata', defaultMenu: 'standard',
     features: { addons: true, roomAssign: true, adjustSession: true, memberships: false },
@@ -150,7 +169,7 @@ export function buildTenant(p: Profile) {
     labels: {
       location: location[0], locationPlural: location[1], branchWord: location[2],
       selectLocationTitle: `Choose Your ${location[0]}`, selectLocationSub: `Select the ${location[2]} nearest to you.`,
-      serviceTitle: 'Choose Your Treatment', serviceSub: 'Select a treatment from our menu.', serviceSummary: 'Treatment',
+      serviceTitle: p.category === 'clinic' ? 'Choose Your Procedure' : 'Choose Your Treatment', serviceSub: p.category === 'clinic' ? 'Select a procedure from our menu.' : 'Select a treatment from our menu.', serviceSummary: p.category === 'clinic' ? 'Procedure' : 'Treatment',
     },
     locale: {
       currencySymbol: '₹', numberLocale: 'en-IN', countryCode: '91', dialCode: '+91', phonePattern: '[6-9]\\d{9}',

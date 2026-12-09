@@ -16,6 +16,14 @@ The walkthrough asks for contact details, sends the lead **on launch** (only if 
     npm run preview    # serve dist/
     npm test           # parser, slot rules, export -> real scheduler build
 
+## CRM and verticals
+
+- Business types: `/spas`, `/salons`, `/clinics` (landing pages) and `?vertical=spa|salon|clinic` choose the type for the walkthrough. Each has its own menu, words (room/chair/suite, therapist/stylist/practitioner) and narration (`src/tour/script.ts`, `src/verticals.ts`).
+- **Set up the CRM once:** run `supabase/cognitive_crm.sql` in Supabase; in the website's Netlify environment set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `CRM_ADMIN_PIN` (8+ characters), optionally `CRM_ALERT_WEBHOOK_URL`; redeploy. All four are server-only: never give them a `VITE_` prefix (the build refuses `VITE_CRM_ADMIN_PIN` and a service_role key).
+- `/api/crm-lead` creates the lead when a visitor launches the demo and records stages viewed, sandbox use and call requests. Without the Supabase variables it answers 503 and the site falls back to `VITE_DEMO_WEBHOOK_URL` or `VITE_SUPABASE_*`.
+- `/crm` is the founder pipeline (noindex, not in the sitemap). The PIN is checked by `/api/crm-admin` on the server. To read leads with Supabase Auth instead, add yourself to `crm_admins` (see the SQL).
+- Demo-only previews, not in the real console in `../src`: audit trail, role split, biometric punches (`BIOMETRIC_BADGE` in `src/tour/script.ts` is the label), chair queue and add-ons, course tracker, laser lock, consent, batch/expiry, laundry, payroll and the CA file.
+
 ## Jarvis voice
 
 The site asks `/api/jarvis-speak` for audio and caches each line for the session. Without it (plain `npm run dev`,

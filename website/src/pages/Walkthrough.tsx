@@ -1,25 +1,34 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
-import { checkSlot, inr, simNow, timeText } from '../demo/schedule.ts';
-import { CONNECTED, deliver, saveRequest } from '../demo/deliver.ts';
-import { CATEGORY_LABEL, DEFAULT_PROFILE, buildCatalog, buildTenant, sanitizeProfile, type Profile } from '../demo/tenant.ts';
+import { simNow, timeText, SECOND_SHIFT, WA_ID } from '../demo/schedule.ts';
+import { saveRequest } from '../demo/deliver.ts';
+import { CATEGORY_LABEL, DEFAULT_PROFILE, VERTICAL_LABEL, VOCAB, buildCatalog, buildTenant, sanitizeProfile, type Profile, type Vertical } from '../demo/tenant.ts';
+import { addOn, bookFirst, editBooking, punchIn } from '../demo/actions.ts';
+import { requestCall, sourceCampaign, startLead, track, type CrmLead } from '../crm/track.ts';
+import { ChairQueue, Packages } from '../previews/Ops.tsx';
+import { findSlot } from '../demo/schedule.ts';
 import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { makeBranches } from '../jarvis/parser.ts';
 import { pauseSpeaking, prefetch, resumeSpeaking, speak, stopSpeaking, unlockSpeech } from '../jarvis/voice.ts';
 import { Link } from '../router.tsx';
 import { Scheduler } from '../previews/Scheduler.tsx';
-import { Team } from '../previews/Team.tsx';
 import { WhatsApp } from '../previews/WhatsApp.tsx';
 import { Dashboard } from '../previews/Dashboard.tsx';
 import { Inventory } from '../previews/Inventory.tsx';
 import { exportConfig } from '../previews/export.ts';
+import { Team } from '../previews/Team.tsx';
+import { AuditLog } from '../previews/AuditLog.tsx';
 import { GAP_MS, buildStages, clipLimitMs, estimateSeconds, introLine, readingMs, spokenDuration, type Tab } from '../tour/script.ts';
 
 const WELCOME = 'Welcome to Cognitive Systems. Tell me a little about your business, and I shall build your console.';
-const TABS: [Tab, string][] = [['floor', 'Rooms'], ['team', 'Team'], ['concierge', 'WhatsApp'], ['stock', 'Stock & Laundry'], ['owner', 'Owner']];
+const OPS_LABEL: Partial<Record<Vertical, string>> = { salon: 'Chair Queue', clinic: 'Packages' };
+const tabsFor = (v: Vertical): [Tab, string][] => [['floor', VOCAB[v].units[0].toUpperCase() + VOCAB[v].units.slice(1)],
+  ...(OPS_LABEL[v] ? [['ops', OPS_LABEL[v]!] as [Tab, string]] : []), ['team', 'Attendance'], ['concierge', 'WhatsApp'], ['stock', 'Stock & Laundry'], ['owner', 'Owner']];
+const VERTICALS: Vertical[] = ['spa', 'salon', 'clinic'];
+const asVertical = (v: unknown): Vertical | null => (VERTICALS.includes(v as Vertical) ? (v as Vertical) : null);
 
-interface Lead { name: string; business: string; centres: number; contact: string; consent: boolean }
-const EMPTY: Lead = { name: '', business: '', centres: 2, contact: '', consent: false };
+interface Lead { name: string; business: string; centres: number; contact: string; consent: boolean; vertical: Vertical }
+const EMPTY: Lead = { name: '', business: '', centres: 2, contact: '', consent: false, vertical: 'spa' };
 
 export const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 /** an Indian mobile number, with or without +91 */
@@ -27,8 +36,17 @@ export const isPhone = (v: string) => /^(\+?91)?[6-9]\d{9}$/.test(v.replace(/[\s
 const contactError = (v: string) => (!v || isEmail(v) || isPhone(v) ? '' : 'Enter a work email or a 10-digit mobile number.');
 
 const profileFor = (lead: Lead): Profile => sanitizeProfile({
-  ...DEFAULT_PROFILE, name: lead.business, branches: makeBranches(lead.centres, ['Delhi'], DEFAULT_PROFILE.branches),
+  ...DEFAULT_PROFILE, category: lead.vertical, name: lead.business, branches: makeBranches(lead.centres, ['Delhi'], DEFAULT_PROFILE.branches),
 });
+
+function crmLead(lead: Lead, profile: Profile): CrmLead {
+  const value = lead.contact.trim();
+  return {
+    full_name: lead.name.trim(), business_name: profile.name, vertical: lead.vertical, branch_count: profile.branches.length,
+    phone: isPhone(value) ? value : '', email: isEmail(value) ? value : '', city: profile.branches[0].city,
+    source_campaign: sourceCampaign(), consent: lead.consent, generated_tenant_json: buildTenant(profile), generated_catalog_json: buildCatalog(profile),
+  };
+}
 
 /* same columns as the contact form (demo_requests.sql) */
 function payload(lead: Lead, profile: Profile, note: string) {
@@ -55,6 +73,8 @@ function Core({ active }: { active: boolean }) {
   );
 }
 
+const latecomers = (count: number) => (count >= 4 ? [count - 2, count - 1] : count >= 2 ? [count - 1] : []);
+
 export function Walkthrough() {
   const demo = useDemo();
   const jarvis = useJarvis();
@@ -71,60 +91,100 @@ export function Walkthrough() {
   const [tab, setTab] = useState<Tab>('floor');
   const [calling, setCalling] = useState(false);
   const intro = useRef(true); // the duration announcement plays once, before stage 1
+  const used = useRef(false);
   const live = useRef({ demo, muted: jarvis.muted, paused });
   live.current = { demo, muted: jarvis.muted, paused };
 
-  const stages = useMemo(() => buildStages(demo.tenant.brand.name, demo.catalog), [demo.tenant.brand.name, demo.catalog]);
+  const stages = useMemo(() => buildStages(demo.tenant.brand.name, demo.catalog, demo.vertical), [demo.tenant.brand.name, demo.catalog, demo.vertical]);
   const minutes = estimateSeconds(stages);
   const current = stages[stage];
 
+  // a landing page or ?vertical= picks the business type before the card appears
+  useEffect(() => {
+    const v = asVertical(new URLSearchParams(location.search).get('vertical')) ?? asVertical(sessionStorage.getItem('cs-vertical'));
+    if (v) setLead(l => ({ ...l, vertical: v }));
+  }, []);
   useEffect(() => () => { stopSpeaking(); live.current.demo.resetBookings(); }, []);
 
   const quiet = () => { stopSpeaking(); setSpeaking(false); setPaused(false); setRing(0); };
-  const enterSandbox = () => { quiet(); demo.resetBookings(); demo.setView('simple'); setTab('floor'); setCalling(false); setPhase('sandbox'); window.scrollTo(0, 0); };
+  const enterSandbox = () => { quiet(); setCalling(false); setTab('floor'); setPhase('sandbox'); window.scrollTo(0, 0); };
   const startTour = () => { quiet(); intro.current = true; setStage(0); setRun(r => r + 1); setPhase('tour'); };
   const go = (to: number) => { if (to >= stages.length) return enterSandbox(); quiet(); intro.current = false; setStage(Math.max(0, to)); setRun(r => r + 1); };
+  const skip = () => {
+    unlockSpeech();
+    if (phase !== 'tour') { demo.reset(); demo.update({ category: lead.vertical }); }
+    enterSandbox();
+  };
+
+  // the sandbox: a clean sample day, with one person not yet arrived so a punch can be tried
+  useEffect(() => {
+    if (phase !== 'sandbox') return;
+    const d = live.current.demo;
+    d.resetBookings(); d.setView('simple'); d.setRole('owner'); d.setBranchId(d.catalog.branches[0].id);
+    const count = d.profile.branches[0].therapists;
+    if (count >= 2) d.setShift(`${d.catalog.branches[0].id}:${count - 1}`, { in: null });
+  }, [phase, run]);
 
   /* the on-screen actions, in the order of each stage's cues */
   const act = (s: number, i: number) => {
     const d = live.current.demo;
-    const branch = d.catalog.branches[0];
-    const now = simNow(branch);
+    const br = d.catalog.branches[0], now = simNow(br), menu = d.catalog.menus[br.menu];
+    const plain = menu.filter(m => m.id !== 'laser');
+    const count = d.profile.branches[0].therapists;
     const scroll = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    if (s === 0 && i === 0) {
-      const service = d.catalog.menus[branch.menu][0], o = service.options[0];
-      for (let t = Math.ceil(now / 30) * 30; t + o.duration <= branch.closeMin; t += 30) {
-        const slot = checkSlot(d.bookings, branch, d.profile.branches[0].therapists, t, o.duration);
-        if (!slot.ok) continue;
-        d.setBookings(list => [...list, { id: 'auto', branch: branch.id, room: slot.room, therapist: slot.therapist, guest: 'New booking', serviceId: service.id, service: service.name, start: t, end: t + o.duration, price: o.price }]);
-        d.setHighlight('auto');
-        setCaption(`Booked: ${service.name} at ${timeText(t)}, Room ${slot.room}, ${inr(o.price)}`);
-        break;
-      }
+    const unit = d.vocab.unit;
+    if (s === 0) {
+      if (i === 0 && bookFirst(d, 0, plain[0].id, 'Rhea (website)', 'web', now + 30, 'Website')) setCaption('Website booking received');
+      if (i === 1 && bookFirst(d, 0, plain[1 % plain.length].id, 'Priya (WhatsApp)', 'wa-in', now + 60, 'WhatsApp concierge')) setCaption('WhatsApp booking received');
+      // the day is busy, so try a few sizes of the same edit until one fits
+      const tries = [null, null, [60, 30, 90, 120].map(later => ({ later })), [{ other: true }], [15, 30].map(extra => ({ extra }))][i];
+      for (const change of tries ?? []) { const done = editBooking(d, 'web', change, 'Front Desk'); if (done) { setCaption(done); break; } }
     }
-    if (s === 0 && i === 1 && d.catalog.branches[1]) { d.setBranchId(d.catalog.branches[1].id); setCaption(`Now showing ${d.catalog.branches[1].shortName}`); }
     if (s === 1) {
-      const last = d.profile.branches[0].therapists - 1;
-      if (i === 0) d.setShift(`${branch.id}:${last}`, { in: now, out: null });
-      else {
-        const free = Array.from({ length: last }, (_, t) => t).find(t => !d.bookings.some(b => b.branch === branch.id && b.therapist === t && b.end > now));
-        if (free !== undefined) d.setShift(`${branch.id}:${free}`, { out: now });
+      if (d.vertical === 'spa') {
+        if (i === 0) {
+          const run = d.bookings.find(b => b.branch === br.id && b.start <= now && b.end > now);
+          if (run) {
+            d.setBookings(list => list.map(b => (b.id === run.id ? { ...b, end: now } : b)));
+            d.log(`Session ended: ${unit} ${run.room}, cleaning gap started`, now, 'Front Desk');
+            setCaption(`${unit} ${run.room} is now in its 15-minute cleaning gap`);
+          }
+        } else {
+          const b = bookFirst(d, 0, plain[0].id, 'Next guest', 'next', now, 'Front Desk');
+          if (b) setCaption(`Next guest placed at ${timeText(b.start)} in ${unit} ${b.room}`);
+        }
+      }
+      if (d.vertical === 'salon') {
+        if (i === 0 && bookFirst(d, 0, 'haircut', 'Walk-in guest', 'walkin-t', now, 'Front Desk')) setCaption('Walk-in added to the queue');
+        if (i === 1) { addOn(d, 'walkin-t', 'Bond repair treatment', 1200, 'Stylist'); setCaption('Add-on applied: bill updated'); }
+      }
+      if (d.vertical === 'clinic') {
+        if (i === 0) {
+          const laser = menu.find(m => m.id === 'laser')!, o = laser.options[0];
+          const slot = findSlot(d.bookings, br, count, now - 15, o.duration, 'laser');
+          if (slot.ok) d.setBookings(list => [...list, { id: 'laser-now', branch: br.id, room: slot.room, therapist: slot.therapist, guest: 'Aarav (laser)', serviceId: 'laser', service: laser.name, start: now - 15, end: now - 15 + o.duration, price: o.price }]);
+          setCaption('Laser session in progress: machine locked');
+        }
+        if (i === 1) { d.setOps({ consent: 1 }); d.log('Digital procedure consent signed by Aarav', now, 'Front Desk'); setCaption('Consent signed'); }
+        if (i === 2) { d.setOps({ laser: 3, justDone: 1 }); d.log('Completed laser session 3 of 6 for Aarav', now, 'Doctor'); setCaption('Session 3 of 6 complete'); }
       }
     }
-    if (s === 2) setWa(i + 1);
-    if (s === 3) {
-      if (i === 0) {
-        const running = d.bookings.find(b => b.branch === branch.id && b.start <= now && b.end > now);
-        if (running) d.setBookings(list => list.map(b => (b.id === running.id ? { ...b, end: now } : b)));
-      } else {
-        const done = d.bookings.filter(b => b.branch === branch.id && b.end <= now).length;
-        d.setWash(branch.id, i === 1 ? { washing: done, clean: 0 } : { washing: 0, clean: done });
-      }
+    if (s === 2) {
+      const late = latecomers(count);
+      if (late[i] !== undefined) punchIn(d, 0, late[i], i === 0 && late.length > 1 ? SECOND_SHIFT - 2 : undefined);
     }
+    if (s === 3) setWa(i + 1);
     if (s === 4) {
-      if (i === 0) d.setView('pro');
-      if (i === 1) scroll('retention');
-      if (i === 2) scroll('payroll');
+      if (i === 0) {
+        const mine = d.bookings.filter(b => b.branch === br.id && b.id !== WA_ID);
+        if (mine[2]) editBooking(d, mine[2].id, { later: 30 }, 'Front Desk');
+        const gone = mine[4];
+        if (gone) { d.setBookings(list => list.filter(b => b.id !== gone.id)); d.log(`Cancelled ${gone.guest || 'guest'} at ${timeText(gone.start)} (₹${gone.price.toLocaleString('en-IN')})`, now, 'Front Desk'); }
+      }
+      if (i === 1) d.setRole('gm');
+      if (i === 2) { d.setRole('owner'); d.setView('pro'); }
+      if (i === 3) scroll('audit');
+      if (i === 4) scroll('payroll');
     }
   };
 
@@ -132,9 +192,12 @@ export function Walkthrough() {
   useEffect(() => {
     if (phase !== 'tour') return;
     const d = live.current.demo;
-    d.resetBookings(); d.setView('simple'); d.setBranchId(d.catalog.branches[0].id);
+    d.resetBookings(); d.setView('simple'); d.setRole('desk'); d.setBranchId(d.catalog.branches[0].id);
+    if (stage === 2) latecomers(d.profile.branches[0].therapists).forEach(i => d.setShift(`${d.catalog.branches[0].id}:${i}`, { in: null }));
+    if (stage === 3) d.setBookings(list => list.filter(b => b.id !== WA_ID));
     setCaption('Live sample day'); setWa(0); setRing(0);
     window.scrollTo(0, 0);
+    track('stage_viewed', { stage: stage + 1, title: stages[stage].title }, stage === stages.length - 1);
 
     const s = stages[stage];
     const clips = stage === 0 && intro.current ? [introLine(minutes), ...s.clips] : [...s.clips];
@@ -194,17 +257,20 @@ export function Walkthrough() {
   const launch = (tailored: boolean) => {
     unlockSpeech();
     demo.reset();
+    used.current = false;
     if (tailored) {
       const profile = profileFor(lead);
       demo.update(profile);
       // sent at once, so a visitor who leaves mid-tour is not lost; the screen never claims it arrived
-      if (CONNECTED) deliver(payload(lead, profile, 'Launched the console walkthrough.')).catch(() => {});
-    } else setLead(EMPTY);
+      void startLead(crmLead(lead, profile), payload(lead, profile, 'Launched the console walkthrough.'));
+    } else { demo.update({ category: lead.vertical }); setLead({ ...EMPTY, vertical: lead.vertical }); }
     startTour();
   };
 
   const touring = phase === 'tour';
   const shown: Tab | null = touring ? current.tab : tab;
+  const tabs = tabsFor(demo.vertical);
+  const sampleStage = { caption };
 
   return (
     <div className="os">
@@ -214,7 +280,8 @@ export function Walkthrough() {
           <Link to="/platform" className="wide-only">Platform</Link>
           <Link to="/solutions" className="wide-only">Solutions</Link>
           <Link to="/contact" className="wide-only">Contact</Link>
-          <Link to="/explore">View Full Site</Link>
+          {(phase === 'sleep' || phase === 'card') && <button type="button" className="skip-btn" onClick={skip}>Skip Tour &amp; Try Console Now</button>}
+          <Link to="/explore" className="wide-only">View Full Site</Link>
         </nav>
       </header>
 
@@ -222,12 +289,12 @@ export function Walkthrough() {
         {phase === 'sleep' && (
           <button type="button" className="wake" onClick={wake}>
             <Core active={false} />
-            <h1>One Platform. Every Centre. Complete Operational Intelligence.</h1>
+            <h1>One Platform. Every {VOCAB[lead.vertical].centre[0].toUpperCase() + VOCAB[lead.vertical].centre.slice(1)}. Complete Operational Intelligence.</h1>
             <span className="prompt">Click anywhere to initialise Cognitive Systems</span>
           </button>
         )}
 
-        {phase === 'card' && <Onboard lead={lead} setLead={setLead} speaking={speaking} launch={launch} />}
+        {phase === 'card' && <Onboard lead={lead} setLead={setLead} speaking={speaking} launch={launch} skip={skip} />}
 
         {touring && (
           <section className="stage enter" key={`${stage}-${run}`} aria-labelledby="stage-title">
@@ -236,17 +303,17 @@ export function Walkthrough() {
               <span className="chip">{current.status}</span>
               <p aria-live="polite"><span className={'wave' + (speaking ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span> {line}</p>
             </header>
-            {shown === 'floor' && <Scheduler compact caption={caption} />}
+            {shown === 'floor' && <><Scheduler compact caption={sampleStage.caption} />{stage === 0 && <AuditLog />}</>}
+            {shown === 'ops' && <>{demo.vertical === 'salon' ? <ChairQueue compact /> : <Packages compact />}<Scheduler compact caption={caption} /></>}
             {shown === 'team' && <Team compact />}
-            {shown === 'concierge' && <div className="duo"><WhatsApp step={wa} /><Scheduler compact caption={wa >= 3 ? 'Moved by the concierge: 4 PM to 6 PM' : 'Live sample day'} /></div>}
-            {shown === 'stock' && <Inventory compact />}
+            {shown === 'concierge' && <div className="duo"><WhatsApp step={wa} /><Scheduler compact caption={wa >= 4 ? 'Confirmed on the grid by the concierge' : 'Live sample day'} /></div>}
             {shown === 'owner' && <Dashboard />}
             {shown === null && <div className="panel handoff"><h4>{demo.tenant.brand.name} is ready to explore</h4><p>The sandbox opens by itself in a moment.</p><button type="button" className="btn primary" onClick={enterSandbox}>Open my console now</button></div>}
           </section>
         )}
 
         {phase === 'sandbox' && (
-          <section className="stage enter" aria-labelledby="sandbox-title">
+          <section className="stage enter" aria-labelledby="sandbox-title" onClickCapture={() => { if (!used.current) { used.current = true; track('sandbox_used'); } }}>
             <div className="sandbox-bar">
               <h2 id="sandbox-title">Interactive Sandbox Mode</h2>
               <span>Explore freely, or</span>
@@ -255,9 +322,10 @@ export function Walkthrough() {
             </div>
             {calling && <Handover lead={lead} setLead={setLead} />}
             <div className="tabs console-tabs" role="group" aria-label="Console sections">
-              {TABS.map(([id, label]) => <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
+              {tabs.map(([id, label]) => <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
             </div>
-            {tab === 'floor' && <Scheduler />}
+            {tab === 'floor' && <><Scheduler /><AuditLog /></>}
+            {tab === 'ops' && <>{demo.vertical === 'salon' ? <ChairQueue /> : <Packages />}<Scheduler compact caption="Changes appear here" /></>}
             {tab === 'team' && <Team />}
             {tab === 'concierge' && <div className="duo"><WhatsApp /><Scheduler compact caption="Concierge changes appear here" /></div>}
             {tab === 'stock' && <Inventory />}
@@ -283,7 +351,7 @@ export function Walkthrough() {
                 <span className="ring" style={{ ['--p' as string]: ring }} aria-hidden="true" />Forward →
               </button>
             </div>
-            <button type="button" className="subtle" onClick={enterSandbox}>Skip Tour &amp; Try Console Now</button>
+            <button type="button" className="subtle skip-main" onClick={skip}>Skip Tour &amp; Try Console Now</button>
           </>}
         </footer>
       )}
@@ -291,19 +359,26 @@ export function Walkthrough() {
   );
 }
 
-function Onboard({ lead, setLead, speaking, launch }: { lead: Lead; setLead: (l: Lead) => void; speaking: boolean; launch: (tailored: boolean) => void }) {
+function Onboard({ lead, setLead, speaking, launch, skip }: { lead: Lead; setLead: (l: Lead) => void; speaking: boolean; launch: (tailored: boolean) => void; skip: () => void }) {
   const founder = useFounder();
   const [trap, setTrap] = useState('');
   const set = (patch: Partial<Lead>) => setLead({ ...lead, ...patch });
-  const minutes = estimateSeconds(buildStages(lead.business || DEFAULT_PROFILE.name, buildCatalog(profileFor(lead))));
+  const v = VOCAB[lead.vertical];
+  const minutes = estimateSeconds(buildStages(lead.business || DEFAULT_PROFILE.name, buildCatalog(profileFor(lead)), lead.vertical));
   return (
     <div className="onboard enter">
       <Core active={speaking} />
       <p className="spoken" aria-live="polite">{WELCOME}</p>
       <form className="glass" onSubmit={e => { e.preventDefault(); if (!trap) launch(true); }}>
+        <fieldset>
+          <legend>Your business</legend>
+          <div className="choices three">
+            {VERTICALS.map(x => <button type="button" key={x} aria-pressed={lead.vertical === x} onClick={() => set({ vertical: x })}>{VERTICAL_LABEL[x]}</button>)}
+          </div>
+        </fieldset>
         <label>Business name<input required value={lead.business} onChange={e => set({ business: e.target.value })} placeholder="Aura Wellness" maxLength={40} pattern=".*\S.*" autoComplete="organization" /></label>
         <fieldset>
-          <legend>Number of centres</legend>
+          <legend>Number of {v.centres}</legend>
           <div className="choices">
             {[1, 2, 3, 5].map(n => <button type="button" key={n} aria-pressed={lead.centres === n} onClick={() => set({ centres: n })}>{n === 5 ? '5+' : n}</button>)}
           </div>
@@ -316,8 +391,9 @@ function Onboard({ lead, setLead, speaking, launch }: { lead: Lead; setLead: (l:
         <label className="hp" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={trap} onChange={e => setTrap(e.target.value)} /></label>
         <label className="check"><input type="checkbox" required checked={lead.consent} onChange={e => set({ consent: e.target.checked })} /><span>I agree to Cognitive Systems saving these details and contacting me about this demo (<Link to="/privacy">privacy draft</Link>).</span></label>
         <button type="submit" className="btn primary">Launch My Custom Console</button>
-        <p className="fine">A guided tour of {spokenDuration(minutes)}.{CONNECTED ? '' : ' Online delivery is not connected on this site yet, so nothing is sent.'}</p>
-        <button type="button" className="subtle" onClick={() => launch(false)}>Preview with Sample Spa</button>
+        <p className="fine">A guided tour of {spokenDuration(minutes)}, skippable at any point.</p>
+        <button type="button" className="subtle" onClick={() => launch(false)}>Preview with Sample {lead.vertical === 'clinic' ? 'Clinic' : lead.vertical === 'salon' ? 'Salon' : 'Spa'}</button>
+        <button type="button" className="subtle" onClick={skip}>Skip Tour &amp; Try Console Now</button>
         {founder && <button type="button" className="subtle" onClick={() => exportConfig(profileFor(lead))}>Export tenant.json</button>}
       </form>
     </div>
@@ -328,18 +404,18 @@ function Handover({ lead, setLead }: { lead: Lead; setLead: (l: Lead) => void })
   const { profile, tenant } = useDemo();
   const founder = useFounder();
   const [trap, setTrap] = useState('');
-  const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'failed' | 'unconnected'>('idle');
+  const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'failed' | 'unconfigured'>('idle');
   const body = payload(lead, profile, 'Live set-up call requested from the sandbox.');
   const set = (patch: Partial<Lead>) => setLead({ ...lead, ...patch });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (trap) return;
-    if (!CONNECTED) { setState('unconnected'); return; }
     setState('sending');
-    try { await deliver(body); setState('sent'); } catch { setState('failed'); }
+    const r = await requestCall(crmLead(lead, profile), body, 'Live set-up call requested from the sandbox.');
+    setState(r === 'sent' ? 'sent' : r);
   };
 
-  if (state === 'sent') return <div className="panel" role="status"><h4>Request received</h4><p>Your details and configuration were delivered.</p></div>;
+  if (state === 'sent') return <div className="panel" role="status"><h4>Request received</h4><p>Your details and configuration were delivered. We will contact you to arrange the call.</p></div>;
   return (
     <form className="panel call" onSubmit={submit}>
       <label>Your name<input required value={lead.name} onChange={e => set({ name: e.target.value })} maxLength={80} autoComplete="name" /></label>
@@ -348,9 +424,9 @@ function Handover({ lead, setLead }: { lead: Lead; setLead: (l: Lead) => void })
       </label>
       <label className="hp" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={trap} onChange={e => setTrap(e.target.value)} /></label>
       <label className="check"><input type="checkbox" required checked={lead.consent} onChange={e => set({ consent: e.target.checked })} /><span>I agree to be contacted about this request (<Link to="/privacy">privacy draft</Link>).</span></label>
-      <button type="submit" className="btn primary" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : `Request a call about ${tenant.brand.name}`}</button>
+      <button type="submit" className="btn primary" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Confirm Live Handover Call'}</button>
       {founder && <button type="button" className="btn" onClick={() => exportConfig(profile)}>Export Tenant Config</button>}
-      {(state === 'failed' || state === 'unconnected') && (
+      {(state === 'failed' || state === 'unconfigured') && (
         <div className="alert" role="alert">
           <b>{state === 'failed' ? 'Your request was not sent.' : 'Not sent: online delivery is not connected on this site yet.'}</b>
           <button type="button" className="link" onClick={() => saveRequest(body, tenant.slug)}>Save your request as a file</button>

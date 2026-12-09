@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
-import { inr, simNow, therapistName, timeText } from '../demo/schedule.ts';
+import { inr, simNow, timeText } from '../demo/schedule.ts';
 import { Frame } from './Frame.tsx';
 
 /* sample consumption per treatment, by menu category */
@@ -12,11 +12,15 @@ const USE: Record<string, Record<string, number>> = {
   Hair: { 'Hair product (ml)': 60, Towels: 2 },
   Nails: { 'Nail care kits': 1, Towels: 1 },
   Therapy: { 'Massage oil (ml)': 20, Towels: 1 },
+  Bridal: { 'Make-up kits': 1, Towels: 3 },
+  Laser: { 'Cooling gel (ml)': 15, 'Disposable tips': 1 },
+  Peel: { 'Peel solution (ml)': 8, 'Neutraliser (ml)': 8 },
+  Procedure: { 'PRP kits': 1, 'Disposable needles': 2 },
 };
-const PER_ROOM: Record<string, number> = { 'Massage oil (ml)': 600, 'Linen sets': 9, Towels: 20, 'Body scrub (g)': 400, 'Facial kits': 3, 'Hair product (ml)': 400, 'Nail care kits': 3 };
+const PER_ROOM: Record<string, number> = { 'Massage oil (ml)': 600, 'Linen sets': 9, Towels: 20, 'Body scrub (g)': 400, 'Facial kits': 3, 'Hair product (ml)': 400, 'Nail care kits': 3, 'Make-up kits': 4, 'Cooling gel (ml)': 400, 'Disposable tips': 40, 'Peel solution (ml)': 300, 'Neutraliser (ml)': 300, 'PRP kits': 10, 'Disposable needles': 30 };
 
 export function Inventory({ compact = false }: { compact?: boolean }) {
-  const { catalog, bookings, setBookings, branchId, laundry, setWash } = useDemo();
+  const { catalog, bookings, setBookings, branchId, laundry, setWash, staff, vertical } = useDemo();
   const [gst, setGst] = useState(5);
   const branch = catalog.branches.find(b => b.id === branchId)!;
   const menu = catalog.menus[branch.menu];
@@ -46,9 +50,21 @@ export function Inventory({ compact = false }: { compact?: boolean }) {
           {!compact && <div className="row start">
             <button type="button" className="btn" disabled={!soiled} onClick={() => setWash(branch.id, { ...wash, washing: wash.washing + soiled })}>Send {soiled} to wash</button>
             <button type="button" className="btn" disabled={!wash.washing} onClick={() => setWash(branch.id, { washing: 0, clean: wash.clean + wash.washing })}>Mark batch clean</button>
-            {running[0] && <button type="button" className="btn" onClick={() => setBookings(list => list.map(b => (b.id === running[0].id ? { ...b, end: now } : b)))}>End {therapistName(running[0].therapist)}’s session (due {timeText(running[0].end)})</button>}
+            {running[0] && <button type="button" className="btn" onClick={() => setBookings(list => list.map(b => (b.id === running[0].id ? { ...b, end: now } : b)))}>End {staff(running[0].therapist)}’s session (due {timeText(running[0].end)})</button>}
           </div>}
         </div>
+        {vertical === 'clinic' && !compact && <div className="panel wide">
+          <h4>Batch &amp; expiry <span className="chip">Roadmap preview</span></h4>
+          <div className="table-scroll"><table>
+            <thead><tr><th>Item</th><th>Batch</th><th>Expires</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td>Cooling gel</td><td>Sample batch A</td><td>Mar 2027</td><td>In date</td></tr>
+              <tr><td>PRP kits</td><td>Sample batch B</td><td>Jan 2027</td><td className="low">Use first</td></tr>
+              <tr><td>Peel solution</td><td>Sample batch C</td><td>Aug 2027</td><td>In date</td></tr>
+            </tbody>
+          </table></div>
+          <p className="muted-note">Sample batches. GST billing for each procedure is in the summary below.</p>
+        </div>}
         <div className="panel">
           <h4>Automatic consumable deduction</h4>
           <div className="table-scroll"><table>

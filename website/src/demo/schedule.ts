@@ -8,6 +8,19 @@ export interface Booking {
 }
 export const THERAPISTS = ['Anita', 'Ravi', 'Meena', 'Sunil', 'Pooja', 'Imran', 'Neha', 'Joseph', 'Kavita', 'Arjun'];
 export const therapistName = (i: number) => THERAPISTS[i % THERAPISTS.length] + (i >= THERAPISTS.length ? ` ${Math.floor(i / THERAPISTS.length) + 1}` : '');
+const DOCTORS = ['Dr Mehta', 'Dr Iyer', 'Dr Kapoor', 'Dr Nair', 'Dr Shah', 'Dr Rao', 'Dr Sethi', 'Dr Bose', 'Dr Menon', 'Dr Ghosh'];
+export const staffName = (i: number, vertical: 'spa' | 'salon' | 'clinic' = 'spa') =>
+  vertical === 'clinic' ? DOCTORS[i % DOCTORS.length] + (i >= DOCTORS.length ? ` ${Math.floor(i / DOCTORS.length) + 1}` : '') : therapistName(i);
+
+/** With four or more staff, the last two work a second shift that starts at 3 PM. */
+export const SECOND_SHIFT = 900;
+export const shiftStart = (i: number, staff: number, openMin: number) => (staff >= 4 && i >= staff - 2 ? Math.max(openMin, SECOND_SHIFT) : openMin);
+/** Usual arrival, a few minutes early; the fourth person is always a little late, to show the flag. */
+export const usualArrival = (i: number, staff: number, openMin: number) => (i === 3 && staff >= 5 ? shiftStart(i, staff, openMin) + 14 : shiftStart(i, staff, openMin) - 2 - (i % 3) * 3);
+export const LATE_AFTER = 10;
+/** The clinic has one laser: no two laser visits may overlap, whichever room or doctor. */
+export const machineFree = (list: Booking[], branchId: string, start: number, duration: number, ignoreId?: string) =>
+  !list.some(b => b.branch === branchId && b.serviceId === 'laser' && b.id !== ignoreId && start < b.end + CLEAN_GAP && start + duration + CLEAN_GAP > b.start);
 const GUESTS = ['Aarav', 'Diya', 'Kabir', 'Isha', 'Vivaan', 'Sana', 'Rohan', 'Tara', 'Dev', 'Mira', 'Nikhil', 'Zoya'];
 export const WA_ID = 'wa-guest';
 
@@ -36,6 +49,18 @@ export function checkSlot(list: Booking[], branch: { id: string; rooms: number; 
   return { ok: true as const, room, therapist };
 }
 
+/** Staff who are not on shift: not arrived yet (in === null) or already checked out. */
+export const offList = (shifts: Record<string, { in?: number | null; out?: number | null }>, branchId: string, count: number) =>
+  Array.from({ length: count }, (_, i) => i).filter(i => { const s = shifts[`${branchId}:${i}`]; return s?.in === null || s?.out != null; });
+
+/** checkSlot plus the clinic's single laser: one machine, whichever room or doctor. */
+export function findSlot(list: Booking[], branch: { id: string; rooms: number; openMin: number; closeMin: number }, staff: number,
+  start: number, duration: number, serviceId: string, ignoreId?: string, off: number[] = []) {
+  const slot = checkSlot(list, branch, staff, start, duration, ignoreId, off);
+  if (slot.ok && serviceId === 'laser' && !machineFree(list, branch.id, start, duration, ignoreId)) return { ok: false as const, reason: 'the laser machine is in use' };
+  return slot;
+}
+
 export function sampleDay(catalog: Catalog, profile: Profile): Booking[] {
   const out: Booking[] = [];
   let seed = 7;
@@ -45,8 +70,10 @@ export function sampleDay(catalog: Catalog, profile: Profile): Booking[] {
     const therapists = profile.branches[bi].therapists;
     const add = (sv: Service, start: number, guest: string, id: string) => {
       const o = sv.options[0];
-      const slot = checkSlot(out, br, therapists, start, o.duration);
-      if (!slot.ok) return;
+      // the second-shift staff are not in before 3 PM
+      const early = start < SECOND_SHIFT ? Array.from({ length: therapists }, (_, t) => t).filter(t => shiftStart(t, therapists, br.openMin) > start) : [];
+      const slot = checkSlot(out, br, therapists, start, o.duration, undefined, early);
+      if (!slot.ok || (sv.id === 'laser' && !machineFree(out, br.id, start, o.duration))) return;
       out.push({ id, branch: br.id, room: slot.room, therapist: slot.therapist, guest, serviceId: sv.id, service: sv.name, start, end: start + o.duration, price: o.price });
     };
     // the WhatsApp sandbox guest: a 4 PM booking at the first branch (or the middle of a day that has no 4 PM)
@@ -57,15 +84,17 @@ export function sampleDay(catalog: Catalog, profile: Profile): Booking[] {
       add(sw, at, 'Priya (you)', WA_ID);
       add(sw, 1080, '', 'hold'); // keeps 6 PM free for the sandbox reschedule; removed below
     }
+    // keeps one room and one person free from 3 PM to 5:30 PM, so the demo can seat a walk-in or a laser visit around "now"
+    if (br.openMin <= 900 && br.closeMin >= 1050) out.push({ id: 'hold2', branch: br.id, room: br.rooms, therapist: Math.max(0, therapists - 3), guest: '', serviceId: 'hold', service: '', start: 900, end: 1050, price: 0 });
     const hours = (br.closeMin - br.openMin) / 60;
     const target = Math.round(Math.min(br.rooms, therapists) * hours * (0.46 + (bi % 3) * 0.08));
-    for (let i = 0; i < target * 2 && out.filter(b => b.branch === br.id && b.id !== 'hold').length < target; i++) {
+    for (let i = 0; i < target * 2 && out.filter(b => b.branch === br.id && !b.id.startsWith('hold')).length < target; i++) {
       const slots = Math.max(1, Math.floor((br.closeMin - br.openMin) / 30) - 1);
       const evening = rand(3) === 0 ? Math.max(0, Math.floor((1020 - br.openMin) / 30) + rand(6)) : rand(slots);
       add(menu[rand(menu.length)], br.openMin + Math.min(evening, slots - 1) * 30, GUESTS[rand(GUESTS.length)], `${br.id}-${i}`);
     }
   });
-  return out.filter(b => b.id !== 'hold');
+  return out.filter(b => !b.id.startsWith('hold'));
 }
 
 export function metrics(list: Booking[], branch: { id: string; rooms: number; openMin: number; closeMin: number }) {

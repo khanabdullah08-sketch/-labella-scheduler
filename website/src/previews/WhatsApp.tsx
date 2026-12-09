@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
-import { checkSlot, therapistName, timeText, inr, WA_ID, type Booking } from '../demo/schedule.ts';
+import { findSlot, offList, timeText, inr, WA_ID, type Booking } from '../demo/schedule.ts';
 import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { Frame } from './Frame.tsx';
 
@@ -14,21 +14,26 @@ function times(text: string): number[] {
   }).filter(m => m < 1440);
 }
 
-/* step: set by the walkthrough (1 message arrives, 2 checking, 3 moved); the stage narrates, so Jarvis stays quiet */
-const ASK = 'Can we move my 4 PM to 6 PM today?';
+/* step: set by the walkthrough (1 guest asks for menu and location, 2 reply, 3 guest asks to book, 4 confirmation);
+   the stage narrates, so Jarvis stays quiet */
+const mapsLink = (q: string) => `https://maps.google.com/?q=${encodeURIComponent(q)}`;
+function Msg({ text }: { text: string }) {
+  const [before, url] = text.split(/(https:\/\/maps\.google\.com\/\S+)/);
+  return <>{before}{url && <a href={url} target="_blank" rel="noopener noreferrer">Open in Google Maps</a>}</>;
+}
 export function WhatsApp({ step }: { step?: number }) {
   const auto = step !== undefined;
-  const { profile, tenant, catalog, bookings, setBookings, setBranchId, setHighlight, shifts } = useDemo();
+  const { profile, tenant, catalog, bookings, setBookings, setBranchId, setHighlight, shifts, staff, vocab, log } = useDemo();
   const jarvis = useJarvis();
   const announce = (t: string) => { if (!auto) jarvis.announce(t); };
   const branch = catalog.branches[0];
   const therapists = profile.branches[0].therapists;
   const menu = catalog.menus[branch.menu];
   const mine = bookings.find(b => b.id === WA_ID);
-  const off = Array.from({ length: therapists }, (_, i) => i).filter(i => { const s = shifts[`${branch.id}:${i}`]; return s?.in === null || s?.out != null; });
+  const off = offList(shifts, branch.id, therapists);
   // fixed when the business changes, so the first message does not rewrite itself after a reschedule
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const greeting = useMemo(() => `Hi Priya, this is ${tenant.brand.name} ${branch.shortName}. ${mine ? `Your ${mine.service} is at ${timeText(mine.start)} today.` : 'How can I help?'}`, [catalog]);
+  const greeting = useMemo(() => `Hi${auto ? '' : ' Priya'}, this is ${tenant.brand.name} ${branch.shortName}. ${mine && !auto ? `Your ${mine.service} is at ${timeText(mine.start)} today.` : 'How can I help?'}`, [catalog]);
   const [chat, setChat] = useState<{ me: boolean; text: string }[]>([]);
   const [text, setText] = useState('');
   const end = useRef<HTMLDivElement>(null);
@@ -36,11 +41,11 @@ export function WhatsApp({ step }: { step?: number }) {
   useEffect(() => { if (end.current) end.current.scrollTop = end.current.scrollHeight; }, [chat]);
 
   const nearestFree = (want: number, duration: number) => {
-    for (let d = 0; d <= 720; d += 30) for (const t of [want + d, want - d]) if (checkSlot(bookings, branch, therapists, t, duration, WA_ID, off).ok) return t;
+    for (let d = 0; d <= 720; d += 30) for (const t of [want + d, want - d]) if (findSlot(bookings, branch, therapists, t, duration, mine?.serviceId ?? menu[0].id, WA_ID, off).ok) return t;
     return null;
   };
   const place = (b: Omit<Booking, 'room' | 'therapist'>): string => {
-    const slot = checkSlot(bookings, branch, therapists, b.start, b.end - b.start, WA_ID, off);
+    const slot = findSlot(bookings, branch, therapists, b.start, b.end - b.start, b.serviceId, WA_ID, off);
     if (!slot.ok) {
       const alt = nearestFree(b.start, b.end - b.start);
       return `Sorry, ${timeText(b.start)} is not possible (${slot.reason}).${alt !== null ? ` The nearest free time is ${timeText(alt)}. Reply "move to ${timeText(alt)}" to take it.` : ''}`;
@@ -51,13 +56,16 @@ export function WhatsApp({ step }: { step?: number }) {
     setHighlight(WA_ID);
     const short = (m: number) => timeText(m).replace(':00', '');
     announce(mine ? `Schedule updated. Your ${short(mine.start)} session has been moved to ${short(b.start)}.` : `Schedule updated. Your session is booked for ${short(b.start)}.`);
-    return `Done. ${b.service} is now at ${timeText(b.start)} in Room ${slot.room} with ${therapistName(slot.therapist)}.`;
+    log(`${mine ? 'WhatsApp concierge moved' : 'WhatsApp concierge booked'} ${b.service} to ${timeText(b.start)}`, b.start, 'WhatsApp concierge');
+    if (!mine) return `Confirmed ✅\n${branch.shortName} | Priya | ${b.service} | ${b.end - b.start} min | ${timeText(b.start)}\n${vocab.unit} ${slot.room} with ${staff(slot.therapist)}.`;
+    return `Done. ${b.service} is now at ${timeText(b.start)} in ${vocab.unit} ${slot.room} with ${staff(slot.therapist)}.`;
   };
 
   const answer = (raw: string): string => {
     const low = raw.toLowerCase();
-    const found = times(low);
     const named = menu.find(s => low.includes(s.name.toLowerCase()) || low.includes(s.id.split('_')[0]));
+    // a service name can hold digits ("6-Session Course"): only the rest of the message holds the time
+    const found = times(named ? low.replace(named.name.toLowerCase(), ' ') : low);
     if (/\bcancel/.test(low)) {
       if (!mine) return 'You have no booking today.';
       setBookings(list => list.filter(x => x.id !== WA_ID));
@@ -75,7 +83,9 @@ export function WhatsApp({ step }: { step?: number }) {
       if (!found.length) return `What time would you like for the ${s.name} (${o.duration} min, ${inr(o.price)})?`;
       return place({ id: WA_ID, branch: branch.id, guest: 'Priya (you)', serviceId: s.id, service: s.name, start: found[0], end: found[0] + o.duration, price: o.price });
     }
-    if (/price|cost|how much|menu/.test(low)) return menu.slice(0, 4).map(s => `${s.name}: ${inr(s.options[0].price)}`).join('\n');
+    if (/menu|location|map|address|where|direction/.test(low))
+      return `${menu.slice(0, 3).map(s => `${s.name}: ${inr(s.options[0].price)}`).join('\n')}\n📍 ${branch.shortName}, ${branch.city}\n${mapsLink(`${tenant.brand.name} ${branch.shortName} ${branch.city}`)}`;
+    if (/price|cost|how much/.test(low)) return menu.slice(0, 4).map(s => `${s.name}: ${inr(s.options[0].price)}`).join('\n');
     if (/free|available|slot/.test(low)) {
       const t = nearestFree(found[0] ?? 1080, mine ? mine.end - mine.start : 60);
       return t === null ? 'We are fully booked today.' : `The closest free time is ${timeText(t)}.`;
@@ -92,14 +102,17 @@ export function WhatsApp({ step }: { step?: number }) {
   const sendRef = useRef(send);
   sendRef.current = send;
   useEffect(() => {
-    if (step === 1) setChat([{ me: true, text: ASK }]);
-    if (step === 2) setChat([{ me: true, text: ASK }, { me: false, text: 'Checking rooms and therapists for 6 PM…' }]);
-    if (step === 3) sendRef.current('move to 6 PM');
-  }, [step]);
+    const ask = 'Hi! Could I see your menu and where you are located?';
+    const book = `Book ${menu[0].name} today at 5 PM`;
+    if (step === 1) setChat([{ me: true, text: ask }]);
+    if (step === 2) setChat([{ me: true, text: ask }, { me: false, text: answer(ask) }]);
+    if (step === 3) setChat(c => [...c, { me: true, text: book }]);
+    if (step === 4) sendRef.current(book);
+  }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
   const to = mine && mine.start >= 1080 ? mine.start - 60 : 1080;
   const suggestions = mine
-    ? [`Reschedule my ${timeText(mine.start).replace(':00', '')} ${mine.service} to ${timeText(to).replace(':00', '')}`, 'Cancel my booking']
-    : [`Book a ${menu[0].name} at 5 PM`, 'What are your prices?'];
+    ? [`Reschedule my ${timeText(mine.start).replace(':00', '')} ${mine.service} to ${timeText(to).replace(':00', '')}`, 'Cancel my booking', 'Show me the menu and location']
+    : [`Book a ${menu[0].name} at 5 PM`, 'Show me the menu and location'];
 
   return (
     <Frame id="whatsapp" title="AI WhatsApp Concierge" note="A sandbox: no real messages are sent. Changes appear on the schedule." badge="Live Interactive Preview">
@@ -107,7 +120,7 @@ export function WhatsApp({ step }: { step?: number }) {
         <div className="phone-bar"><strong>{tenant.brand.name}</strong><span>Concierge sandbox</span></div>
         <div className="phone-chat" ref={end} aria-live="polite">
           <p>{greeting}</p>
-          {chat.map((m, i) => <p key={i} className={m.me ? 'me' : ''}>{m.text}</p>)}
+          {chat.map((m, i) => <p key={i} className={m.me ? 'me' : ''}><Msg text={m.text} /></p>)}
         </div>
         {!auto && <>
         <div className="pills light">{suggestions.map(s => <button type="button" key={s} onClick={() => send(s)}>{s}</button>)}</div>

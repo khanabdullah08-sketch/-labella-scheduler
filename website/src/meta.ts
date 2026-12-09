@@ -1,5 +1,9 @@
 export const META: Record<string, { title: string; description: string }> = {
   '/': { title: 'Cognitive Systems | Operating system for wellness businesses', description: 'One platform for every centre: scheduling, business intelligence, inventory, customer retention and financial operations for spas, salons and wellness chains.' },
+  '/spas': { title: 'Spa & Wellness Centre Software | Cognitive Systems', description: 'Room and therapist scheduling, cleaning gaps, linen tracking and owner dashboards for spas and wellness chains.' },
+  '/salons': { title: 'Salon & Salon Chain Software | Cognitive Systems', description: 'Chair utilisation, walk-in and appointment queues, and stylist commissions for salons and salon chains.' },
+  '/clinics': { title: 'Aesthetic & Skin Clinic Software | Cognitive Systems', description: 'Multi-session course tracking, laser and doctor allocation, digital consent and GST billing for aesthetic clinics.' },
+  '/crm': { title: 'Founder CRM | Cognitive Systems', description: 'Private pipeline.' },
   '/explore': { title: 'Explore the Product | Cognitive Systems', description: 'Interactive previews of the scheduler, WhatsApp concierge, owner dashboard and inventory, set up for your business.' },
   '/platform': { title: 'Platform | Cognitive Systems', description: 'Six connected modules: scheduler, simple and pro dashboards, WhatsApp concierge, inventory and accounting sync.' },
   '/solutions': { title: 'Solutions | Cognitive Systems', description: 'Workflows for spa chains, salons and wellness studios, and multi-location operators.' },

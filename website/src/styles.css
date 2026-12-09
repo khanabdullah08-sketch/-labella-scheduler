@@ -274,3 +274,42 @@ fieldset{border:0} legend{font-size:.88rem;font-weight:600;margin-bottom:5px}
   .stage .rooms-now{grid-template-columns:repeat(3,1fr);gap:4px} .stage .rooms-now li{padding:3px 5px;font-size:.65rem}
   .duo .rooms-now{display:none}
 }
+
+/* verticals, crm, console v2 */
+.gap{margin-top:36px}
+.chip.dark{display:inline-block;margin-bottom:10px;color:var(--em-ink);border-color:rgba(4,120,87,.35)}
+.menu-list{list-style:none;padding:0;margin-top:20px;display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.menu-list li{display:grid;grid-template-columns:1fr auto auto;gap:4px 14px;border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.menu-list p{grid-column:1/-1;color:var(--mute);font-size:.9rem}
+.choices.three{display:grid;grid-template-columns:repeat(3,1fr)} .choices.three button{font-size:.8rem;padding:0 6px}
+.skip-btn{background:none;border:1px solid #39425a;color:#fff;border-radius:99px;padding:6px 14px;font-weight:600;font-size:.85rem;white-space:nowrap}
+.editor{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;padding:12px;margin-bottom:10px;border:1px solid var(--brand);border-radius:var(--r);background:var(--brand-soft)}
+.editor>b{width:100%} .editor label{display:flex;flex-direction:column;font-size:.8rem;gap:2px;min-width:140px} .editor small{color:var(--mute)}
+.room-row i.picked{outline:3px solid var(--ink)}
+.audit ol{list-style:none;padding:0;font-size:.85rem} .audit li{padding:5px 0;border-bottom:1px solid var(--line)} .audit time{color:var(--mute);margin-right:6px;font-variant-numeric:tabular-nums}
+.role-note{margin:8px 0}
+.punches{margin-bottom:10px;padding:12px;border-radius:var(--r);background:var(--ink);color:#c4cbdb;font-size:.85rem}
+.punches h4{margin:0 0 6px;color:#fff;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em} .punches ul{list-style:none;padding:0}
+.punches li{padding:3px 0;font-variant-numeric:tabular-nums} .punches li.live{color:#fff;animation:pop 1s 2} .punches time{color:var(--em);margin-right:4px}
+.flag,.ok{margin-left:8px;font-size:.72rem;font-weight:700;border-radius:99px;padding:1px 8px} .flag{background:#fde8c8;color:#8a5200} .ok{background:#d9f5e8;color:#047857}
+td .flag{margin-left:4px}
+.queue{list-style:none;padding:0} .queue li{padding:8px 0;border-bottom:1px solid var(--line);font-size:.9rem} .queue li.hl{background:#ecfdf5}
+.tag{display:inline-block;font-size:.7rem;font-weight:700;border-radius:99px;background:var(--soft);border:1px solid var(--line);padding:1px 8px;margin-right:6px}
+.big{font-size:1.15rem;font-weight:700;color:var(--ink)} .dots{display:flex;gap:6px;margin:10px 0} .dots i{width:22px;height:8px;border-radius:4px;background:var(--line)} .dots i.on{background:var(--em)}
+.pill{display:inline-block;border-radius:99px;padding:4px 12px;font-weight:600;font-size:.85rem} .pill.ok{background:#d9f5e8;color:#047857;margin:0} .pill.warn{background:#fde8c8;color:#8a5200}
+.crm-login{max-width:420px} .crm-login .card{display:flex;flex-direction:column;gap:12px;margin-top:16px}
+.crm h1 small{font-size:.9rem;color:var(--mute);font-weight:500}
+.board{display:grid;grid-template-columns:repeat(7,minmax(190px,1fr));gap:10px;margin-top:18px;overflow-x:auto;padding-bottom:8px}
+.col{background:var(--soft);border:1px solid var(--line);border-radius:var(--r);padding:10px;min-height:120px} .col h2{font-size:.85rem;margin-bottom:8px;display:flex;justify-content:space-between}
+.lead{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:.8rem} .lead.on{border-color:var(--em);box-shadow:0 0 0 2px rgba(16,185,129,.25)} .lead span{color:var(--mute)}
+.detail{margin-top:18px;border:1px solid var(--line);border-radius:var(--r);padding:18px} .detail .fields{margin:12px 0}
+.json{max-height:320px;overflow:auto;background:var(--ink);color:#d7deee;padding:12px;border-radius:10px;font-size:.78rem;margin-top:10px}
+.activity{list-style:none;padding:0;font-size:.85rem} .activity li{padding:5px 0;border-bottom:1px solid var(--line)} .activity time{color:var(--mute);margin-right:6px}
+@media (max-width:720px){
+  .menu-list{grid-template-columns:1fr}
+  .board{grid-template-columns:1fr;overflow:visible} .col{min-height:0}
+  .skip-btn{padding:6px 10px;font-size:.78rem}
+  .editor label{min-width:0;flex:1 1 120px}
+  .punches{font-size:.78rem}
+  .os-top nav .wide-only{display:none}
+}

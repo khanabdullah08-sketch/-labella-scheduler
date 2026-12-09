@@ -10,6 +10,7 @@ const env = fs.existsSync(path.join(root, '.env.local')) ? fs.readFileSync(path.
 const site = (process.env.VITE_SITE_URL || env.match(/^VITE_SITE_URL=(.+)$/m)?.[1] || process.env.URL || '').trim().replace(/\/$/, '') || 'http://localhost:4173';
 if (site.includes('localhost')) console.warn('NOTE: VITE_SITE_URL is not set, so canonical/OG/sitemap links point at localhost.');
 
+const NOINDEX = new Set(['/404', '/crm']);
 const shell = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
 const esc = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 for (const [route, m] of Object.entries(META)) {
@@ -17,7 +18,7 @@ for (const [route, m] of Object.entries(META)) {
   const head = [
     `<title>${esc(m.title)}</title>`,
     `<meta name="description" content="${esc(m.description)}" />`,
-    route === '/404' ? '<meta name="robots" content="noindex" />' : `<link rel="canonical" href="${url}" />`,
+    NOINDEX.has(route) ? '<meta name="robots" content="noindex" />' : `<link rel="canonical" href="${url}" />`,
     '<meta property="og:type" content="website" />',
     '<meta property="og:site_name" content="Cognitive Systems" />',
     `<meta property="og:title" content="${esc(m.title)}" />`,
@@ -31,8 +32,8 @@ for (const [route, m] of Object.entries(META)) {
   fs.mkdirSync(path.dirname(path.join(dist, file)), { recursive: true });
   fs.writeFileSync(path.join(dist, file), html);
 }
-const urls = Object.keys(META).filter(r => r !== '/404').map(r => `  <url><loc>${site}${r}</loc></url>`).join('\n');
+const urls = Object.keys(META).filter(r => !NOINDEX.has(r)).map(r => `  <url><loc>${site}${r}</loc></url>`).join('\n');
 fs.writeFileSync(path.join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
-fs.writeFileSync(path.join(dist, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${site}/sitemap.xml\n`);
+fs.writeFileSync(path.join(dist, 'robots.txt'), `User-agent: *\nAllow: /\nDisallow: /crm\nSitemap: ${site}/sitemap.xml\n`);
 fs.rmSync(path.join(root, 'dist-ssr'), { recursive: true, force: true });
 console.log(`Pre-rendered ${Object.keys(META).length} pages for ${site}`);

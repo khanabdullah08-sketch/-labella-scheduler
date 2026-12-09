@@ -82,7 +82,8 @@ export function parseBusiness(text: string, current: Profile): { patch: Partial<
   const rest = name ? text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' ') : text;
 
   let category: Category | undefined;
-  if (/\bsalons?\b|\bhair\b|\bbeauty parlou?r/i.test(rest)) category = 'salon';
+  if (/\bclinics?\b|dermat|aesthetic|\bskin\b|\blaser\b/i.test(rest)) category = 'clinic';
+  else if (/\bsalons?\b|\bhair\b|\bbeauty parlou?r/i.test(rest)) category = 'salon';
   else if (/\bwellness (?:studio|cent)|ayurved|\byoga\b|physio/i.test(rest)) category = 'wellness';
   else if (/\bspas?\b/i.test(rest)) category = 'spa';
   if (category && category !== current.category) { patch.category = category; patch.prices = {}; said.push(`${category} menu`); }
