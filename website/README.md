@@ -26,7 +26,7 @@ The walkthrough asks for contact details, sends the lead **on launch** (only if 
 
 ## Jarvis voice: record once, play free forever
 
-The 10-step presentation (about 8 minutes) is fixed text, listed in `src/tour/narrationManifest.ts` (26 clips, each under 350 characters; nothing a visitor types is ever read aloud: their business name is shown on screen only).
+The 10-step presentation (about 6 minutes, paced by the recorded length of each clip in `src/tour/durations.json`) is fixed text, listed in `src/tour/narrationManifest.ts` (26 clips, each under 350 characters; nothing a visitor types is ever read aloud: their business name is shown on screen only).
 
 1. Put `ELEVENLABS_API_KEY` (and optionally `ELEVENLABS_VOICE_ID`, default George) in your shell or in `website/.env`.
 2. Run `npm run generate-audio`. It records every clip that has no file yet into `public/audio/<id>.mp3` (model `eleven_turbo_v2_5`, stability 0.70, similarity 0.75, style 0.15), and prints the characters used. `npm run generate-audio -- --force` records everything again. If a clip fails, run it again: it records only what is missing.
@@ -50,7 +50,8 @@ A new Netlify site from this repo with **Base directory = website**.
 | Variable | Purpose |
 | --- | --- |
 | `VITE_SITE_URL` | canonical, Open Graph and sitemap address. Optional on Netlify, which supplies its primary domain as `URL`; with neither, those tags and `sitemap.xml` are left out rather than pointing at localhost |
-| `VITE_CONTACT_EMAIL` | public contact address (default `hello@cognitivesystems.in`). Vite only exposes `VITE_` variables, so `NEXT_PUBLIC_CONTACT_EMAIL` has no effect here |
+| `VITE_CONTACT_EMAIL` | public contact address (default `hello@cognitivesystemsplatform.com`). Vite only exposes `VITE_` variables, so `NEXT_PUBLIC_CONTACT_EMAIL` has no effect here |
+| `VITE_CONTACT_PHONE` | public phone and WhatsApp number (default `+91 880 078 8828`); the call and `wa.me` links follow it |
 | `VITE_DEMO_WEBHOOK_URL` | demo requests are POSTed here as JSON |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | alternative: insert into `demo_requests` (run `demo_requests.sql`) |
 | `VITE_JARVIS_ENDPOINT` | your own server for a live model (contract in `src/jarvis/llm.ts`) |

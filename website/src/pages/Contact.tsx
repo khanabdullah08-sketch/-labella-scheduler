@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useDemo } from '../demo/DemoTenantContext.tsx';
-import { PageHead } from './shared.tsx';
+import { ContactActions, PageHead } from './shared.tsx';
 import { exportConfig } from '../previews/export.ts';
 import { Link } from '../router.tsx';
 import { saveRequest } from '../demo/deliver.ts';
@@ -89,6 +89,8 @@ export function Contact() {
               </>
             ) : <p>Nothing yet. <Link to="/explore#customise">Set up your business in the live demo</Link> and its configuration will be included.</p>}
             <p className="muted-note">Prefer email? <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a></p>
+            <p className="muted-note">Or talk to us now:</p>
+            <ContactActions message="Hello Cognitive Systems, I would like to book a demo." />
             {founder && <button type="button" className="btn" onClick={() => exportConfig(profile)}>Export Tenant Config</button>}
           </aside>
         </div>

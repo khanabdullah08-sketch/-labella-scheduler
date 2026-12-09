@@ -2,14 +2,16 @@
    (npm run generate-audio) and served for free. Nothing here may include visitor-typed text: the visitor's business
    name appears on screen only. Keep each line under 350 characters (ElevenLabs request limit with margin). */
 
+import durations from './durations.json' with { type: 'json' };
+
 export interface Clip { id: string; audioPath: string; text: string; estimatedSec: number }
 
 const WORDS_PER_SECOND = 2.5; // pace of the "George" voice at stability 0.7
-const clip = (id: string, text: string): Clip => ({ id, audioPath: `/audio/${id}.mp3`, text, estimatedSec: Math.round(text.split(/\s+/).length / WORDS_PER_SECOND) });
+const clip = (id: string, text: string): Clip => ({ id, audioPath: `/audio/${id}.mp3`, text, estimatedSec: (durations as Record<string, number>)[id] ?? Math.round(text.split(/\s+/).length / WORDS_PER_SECOND) }); // the recorded length once the file exists
 
 export const NARRATION: Clip[] = [
   clip('onboard', 'Welcome to Cognitive Systems. Tell me a little about your business, and I shall build your operations console.'),
-  clip('welcome', 'Welcome to Cognitive Systems. Let me walk you through the features of your operations platform. This guided presentation takes approximately eight minutes and covers your entire daily operation, from opening to closing. Sit back, or skip straight to the interactive console at any time.'),
+  clip('welcome', 'Welcome to Cognitive Systems. Let me walk you through the features of your operations platform. This guided presentation takes about six minutes and covers your entire daily operation, from opening to closing. Sit back, or skip straight to the interactive console at any time.'),
 
   clip('ch01-a', 'The morning opening. It is a quarter to ten, and your team is arriving. Each person touches the fingerprint terminal by the door, and their name turns green on the floor roster, with the exact time. This is a hardware-ready preview of a ZKTeco Wi-Fi terminal integration.'),
   clip('ch01-b', 'As each person is verified, their column on the scheduler unlocks, so nobody can be booked before they have arrived. One arrival is late, and the branch general manager is alerted at once, with the minutes recorded. There is no paper register to chase at the end of the day.'),

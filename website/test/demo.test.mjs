@@ -94,7 +94,7 @@ test('copy: no "Chapter" anywhere in the narration or step titles, the greeting 
   assert.ok(BY_ID.welcome.text.startsWith('Welcome to Cognitive Systems. Let me walk you through the features of your operations platform'));
   assert.match(BY_ID['ch10-a'].text, /forty eight to ninety six hours, depending on the features and customisations/);
   assert.equal(buildChapters('spa')[9].title, '48–96 Hour Tailored Onboarding & Handover');
-  assert.ok(GAP_MS === 600 && BREATH_MS === 600);
+  assert.ok(GAP_MS === 500 && BREATH_MS <= 300);
   const text = BY_ID['ch01-a'].text;
   assert.ok(captionChunks(text).every(c => c.length <= 125) && captionChunks(text).join(' ') === text);
   assert.equal(captionAt(text, 0), captionChunks(text)[0]);
@@ -149,7 +149,7 @@ test('an exported demo imports and passes the REAL scheduler build and seed gene
   assert.throws(() => importDemo(file, 'evil', tmp), /Unsafe/);
 });
 
-test('narration manifest: fixed text under the limit, every chapter clip present, runs about eight minutes', () => {
+test('narration manifest: fixed text under the limit, every chapter clip present, runs about six minutes, voice-paced', () => {
   assert.ok(NARRATION.length >= 26);
   const ids = new Set(NARRATION.map(c => c.id));
   assert.equal(ids.size, NARRATION.length, 'duplicate clip id');
@@ -164,15 +164,19 @@ test('narration manifest: fixed text under the limit, every chapter clip present
     const chapters = buildChapters(v);
     assert.equal(chapters.length, 10);
     const seconds = estimateSeconds(chapters);
-    assert.ok(seconds >= 450 && seconds <= 510, `${v}: ${seconds}s`);
-    assert.equal(minutesText(seconds), 'about 8 minutes');
+    assert.ok(seconds >= 300 && seconds <= 390, `${v}: ${seconds}s`);
+    assert.equal(minutesText(seconds), 'about 6 minutes');
     assert.ok(remainingSeconds(chapters, 5) < remainingSeconds(chapters, 0));
-    for (const ch of chapters) { assert.ok(readingMs(ch) >= 16000 && readingMs(ch) <= 24000); assert.ok(chapterSeconds(ch) > 20); }
+    for (const ch of chapters) { assert.ok(readingMs(ch) >= 20000 && readingMs(ch) <= 45000); assert.ok(chapterSeconds(ch) > 20);
+      // strictly voice-driven: every action fires while Jarvis is still speaking (inside 8%-72% of the recording), nothing waits after it
+      const speech = ch.clips.reduce((n, x) => n + x.estimatedSec, 0) * 1000;
+      assert.ok(Math.max(...ch.cues) <= speech * 0.75 && Math.min(...ch.cues) >= speech * 0.05, `step ${ch.n} cues ${ch.cues}`);
+      assert.ok(chapterSeconds(ch) * 1000 <= speech + 1000, `step ${ch.n} has dead air`); }
   }
   assert.ok(buildChapters('clinic')[5].clips[0].text.includes('session three of six'));
   assert.match(BY_ID['ch06-salon-a'].text, /chair/);
   assert.match(BY_ID['ch06-spa-a'].text, /couple/);
-  assert.match(BY_ID.welcome.text, /eight minutes/);
+  assert.match(BY_ID.welcome.text, /about six minutes/);
 });
 
 test('voice player: the recorded .mp3 comes first; a missing file falls back to the API, then the browser voice', async () => {

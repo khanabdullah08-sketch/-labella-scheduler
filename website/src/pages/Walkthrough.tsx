@@ -11,6 +11,8 @@ import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { makeBranches } from '../jarvis/parser.ts';
 import { pauseSpeaking, prefetch, resumeSpeaking, speak, stopSpeaking, unlockSpeech } from '../jarvis/voice.ts';
 import { Overview } from './Overview.tsx';
+import { ContactActions } from './shared.tsx';
+import { CONTACT_EMAIL } from '../site.ts';
 import { BY_ID } from '../tour/narrationManifest.ts';
 import { Link } from '../router.tsx';
 import { Scheduler } from '../previews/Scheduler.tsx';
@@ -246,6 +248,7 @@ export function Walkthrough() {
     const clips = ids.map(id => BY_ID[id].text);
     const lead = ids.length - 2; // the opening announcement, when there is one
     const readFor = readingMs(ch);
+    const span = (chapterSeconds(ch) + (lead > 0 ? BY_ID.welcome.estimatedSec : 0)) * 1000; // the whole step, opening line included
     let total_ms = 0, clip = 0, clipMs = 0, elapsed = 0, gap = 0, cue = 0, breath = 0, voiced = false;
     let alive = true;
 
@@ -268,7 +271,7 @@ export function Walkthrough() {
       last = now;
       if (live.current.paused) return;
       clipMs += dt; total_ms += dt;
-      setProg(Math.min(1, Math.round(total_ms / (chapterSeconds(ch) * 10)) / 100));
+      setProg(Math.min(1, Math.round(total_ms / span * 200) / 200));
       if (clip < clips.length) { const span = live.current.muted ? Math.max(4000, readFor / 2) : Math.max(4000, BY_ID[ids[clip]].estimatedSec * 1000); setCap(captionAt(clips[clip], clipMs / span)); }
       if (clip >= lead) elapsed += dt; // the cues wait for the opening announcement
       while (clip >= lead && cue < ch.cues.length && elapsed >= ch.cues[cue]) act(stage, cue++);
@@ -278,7 +281,7 @@ export function Walkthrough() {
         if (clip < lead && clipMs > 6000) { clip++; setLine(clips[clip]); setCap(captionAt(clips[clip], 0)); clipMs = 0; }
         else if (clip >= lead && clip < clips.length - 1 && elapsed > readFor / 2) { clip++; setLine(clips[clip]); setCap(captionAt(clips[clip], 0)); clipMs = 0; }
       } else if (clip < clips.length && !voiced) say();             // unmuted mid-chapter
-      else if (clip < clips.length && clipMs > clipLimitMs(clips[clip])) finished();
+      else if (clip < clips.length && clipMs > clipLimitMs(BY_ID[ids[clip]])) finished();
       const narrated = live.current.muted ? elapsed >= readFor : clip >= clips.length;
       if (!narrated || cue < ch.cues.length) { gap = 0; return; }
       gap += dt;
@@ -352,7 +355,7 @@ export function Walkthrough() {
         {touring && (
           <section className={'stage enter' + (ring >= 0.5 ? ' leaving' : '')} key={`${stage}-${run}`} aria-labelledby="stage-title">
             <header>
-              <p className="eyebrow">{brand} • {pad(current.n)} / {chapters.length} • {minutesText(left)} left</p>
+              <p className="eyebrow"><i className={'live' + (paused ? ' off' : '')} aria-hidden="true" />{brand} • {pad(current.n)} / {chapters.length} • {minutesText(left)} left</p>
               <h2 id="stage-title">{current.title}</h2>
               <span className="chip">{current.status}</span>
               <div className="voice-line" aria-live="polite" aria-label={line}>
@@ -380,6 +383,8 @@ export function Walkthrough() {
                 </ol>
                 <button type="button" className="btn primary" onClick={() => enterSandbox(true)}>Book Your 15-Minute Site Visit &amp; Final Q&amp;A</button>
                 <button type="button" className="btn" onClick={() => enterSandbox()}>Open my console</button>
+                <p className="muted-note">Prefer to talk now? <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a></p>
+                <ContactActions message={`Hello Cognitive Systems, I have just seen the walkthrough for ${brand} and would like to book a site visit.`} />
               </div>
             )}
           </section>
@@ -420,10 +425,17 @@ export function Walkthrough() {
               {pad(current.n)} / {chapters.length}<span className="pill-title"> • {current.title}</span> • <span className="remaining">{minutesText(left)} left</span> ▾
             </button>
             <div className="steps">
-              <button type="button" onClick={() => { if (stage) go(stage - 1); else { quiet(); setPhase('card'); } }}>← Back</button>
-              <button type="button" onClick={togglePause} aria-pressed={paused}>{paused ? '▶ Resume' : '⏸ Pause'}</button>
-              <button type="button" onClick={() => go(stage + 1)}>
-                <span className="ring" style={{ ['--p' as string]: ring }} aria-hidden="true" />Forward →
+              <button type="button" className="icon" aria-label="Previous step" title="Previous step" onClick={() => { if (stage) go(stage - 1); else { quiet(); setPhase('card'); } }}>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+              <button type="button" className="icon" onClick={togglePause} aria-pressed={paused} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}>
+                {paused
+                  ? <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+                  : <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5h3v14H8zM13 5h3v14h-3z" fill="currentColor" /></svg>}
+              </button>
+              <button type="button" className="icon" aria-label="Next step" title="Next step" onClick={() => go(stage + 1)}>
+                <span className="ring" style={{ ['--p' as string]: ring }} aria-hidden="true" />
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </button>
             </div>
             <button type="button" className="subtle skip-main" onClick={skip}>Skip Tour &amp; Try Console Now</button>

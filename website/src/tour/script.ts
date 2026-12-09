@@ -26,33 +26,35 @@ const CH6: Record<Vertical, { title: string; status: string }> = {
 
 const MIN = 60;
 export function buildChapters(vertical: Vertical = 'spa'): Chapter[] {
-  const c = (n: number, title: string, status: string, tab: Tab, clock: number, key: string, cues: number[]): Chapter =>
-    ({ n, title, status, tab, clock, clips: pair(key), cues });
+  // every action fires while Jarvis is still speaking: between 8% and 72% of the step's recording
+  const at = (clips: [Clip, Clip], count: number) => { const d = (clips[0].estimatedSec + clips[1].estimatedSec + BREATH_MS / 1000) * 1000; return Array.from({ length: count }, (_, k) => Math.round(d * (0.08 + 0.64 * (count > 1 ? k / (count - 1) : 0)))); };
+  const c = (n: number, title: string, status: string, tab: Tab, clock: number, key: string, count: number): Chapter =>
+    ({ n, title, status, tab, clock, clips: pair(key), cues: at(pair(key), count) });
   return [
-    c(1, 'Morning Opening & Biometric Roster', BIOMETRIC_BADGE, 'team', 9 * MIN + 45, 'ch01', [4000, 9000, 14000, 19000, 28000, 40500]),
-    c(2, 'Customer Self-Booking & 7-Minute Slot Lock', 'Live', 'booking', 11 * MIN, 'ch02', [3000, 10000, 18000, 27000, 36000, 46500]),
-    c(3, '24/7 AI WhatsApp Concierge', 'Active Rollout', 'concierge', 12 * MIN + 30, 'ch03', [3000, 9000, 18000, 28000, 46500]),
-    c(4, 'Live Floor, Timers & 15-Minute Buffers', 'Live floor · buffer set per centre', 'floor', 15 * MIN + 30, 'ch04', [4000, 12000, 21000, 31000, 46500]),
-    c(5, 'Mid-Day Rescheduling & Audit Trail', 'Audit trail: preview', 'audit', 15 * MIN + 20, 'ch05', [4000, 13000, 24000, 34000, 46500]),
-    { n: 6, ...CH6[vertical], tab: 'ops', clock: 15 * MIN + 20, clips: pair(`ch06-${vertical}`), cues: [4000, 12000, 22000, 32000, 46500] },
-    c(7, 'Consumables, Stock & Laundry', 'Roadmap preview', 'stock', 19 * MIN, 'ch07', [4000, 13000, 22000, 32000, 46500]),
-    c(8, 'Role-Based Control', 'Role split: preview', 'roles', 15 * MIN + 20, 'ch08', [4000, 12000, 22000, 32000, 46500]),
-    c(9, 'Revenue Intelligence, Payroll & CA Sync', 'Dashboards live · payroll & CA sync on roadmap', 'intel', 20 * MIN + 30, 'ch09', [3000, 11000, 20000, 30000, 46500]),
-    c(10, '48–96 Hour Tailored Onboarding & Handover', 'Your set-up', 'handover', 20 * MIN + 30, 'ch10', [5000, 13000, 21000, 32500]),
+    c(1, 'Morning Opening & Biometric Roster', BIOMETRIC_BADGE, 'team', 9 * MIN + 45, 'ch01', 6),
+    c(2, 'Customer Self-Booking & 7-Minute Slot Lock', 'Live', 'booking', 11 * MIN, 'ch02', 6),
+    c(3, '24/7 AI WhatsApp Concierge', 'Active Rollout', 'concierge', 12 * MIN + 30, 'ch03', 5),
+    c(4, 'Live Floor, Timers & 15-Minute Buffers', 'Live floor · buffer set per centre', 'floor', 15 * MIN + 30, 'ch04', 5),
+    c(5, 'Mid-Day Rescheduling & Audit Trail', 'Audit trail: preview', 'audit', 15 * MIN + 20, 'ch05', 5),
+    { n: 6, ...CH6[vertical], tab: 'ops', clock: 15 * MIN + 20, clips: pair(`ch06-${vertical}`), cues: at(pair(`ch06-${vertical}`), 5) },
+    c(7, 'Consumables, Stock & Laundry', 'Roadmap preview', 'stock', 19 * MIN, 'ch07', 5),
+    c(8, 'Role-Based Control', 'Role split: preview', 'roles', 15 * MIN + 20, 'ch08', 5),
+    c(9, 'Revenue Intelligence, Payroll & CA Sync', 'Dashboards live · payroll & CA sync on roadmap', 'intel', 20 * MIN + 30, 'ch09', 5),
+    c(10, '48–96 Hour Tailored Onboarding & Handover', 'Your set-up', 'handover', 20 * MIN + 30, 'ch10', 4),
   ];
 }
 
-const words = (s: string) => s.split(/\s+/).length;
-export const GAP_MS = 600;      // pause before the next step
-export const BREATH_MS = 600;   // pause between a step's two clips
-/** reading time when the voice is muted */
-export const readingMs = (ch: Chapter) => Math.min(24000, Math.max(16000, Math.round(words(ch.clips.map(x => x.text).join(' ')) / 3) * 1000));
-/** safety net if a browser never reports that a clip ended */
-export const clipLimitMs = (text: string) => words(text) * 600 + 8000;
+export const GAP_MS = 500;      // after a step's last clip ends, then the 250 ms crossfade into the next step
+export const BREATH_MS = 250;   // pause between a step's two clips
+/** Seconds of speech in a step: both clips and the pause between them. Muted visitors get the same timeline. */
+export const audioSeconds = (ch: Chapter) => ch.clips.reduce((n, x) => n + x.estimatedSec, 0) + BREATH_MS / 1000;
+/** reading time when the voice is muted: the same length as the recording */
+export const readingMs = (ch: Chapter) => Math.round(audioSeconds(ch) * 1000);
+/** safety net if a browser never reports that a clip ended: 1.5x its recorded length plus time to load */
+export const clipLimitMs = (clip: Clip) => Math.round(clip.estimatedSec * 1500) + 6000;
 
-/** Seconds one chapter takes: its speech or its last on-screen action, whichever is longer, plus the pause. */
-export const chapterSeconds = (ch: Chapter) =>
-  Math.max(ch.clips.reduce((n, x) => n + x.estimatedSec, 0) + BREATH_MS / 1000, Math.max(0, ...ch.cues) / 1000) + GAP_MS / 1000;
+/** Seconds one step takes: strictly its speech plus the half-second pause. Every on-screen action happens inside it. */
+export const chapterSeconds = (ch: Chapter) => audioSeconds(ch) + GAP_MS / 1000;
 
 /** Whole presentation, opening announcement included. */
 export const estimateSeconds = (chapters: Chapter[]) => Math.round(need('welcome').estimatedSec + 1 + chapters.reduce((n, ch) => n + chapterSeconds(ch), 0));

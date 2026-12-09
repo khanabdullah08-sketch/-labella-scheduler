@@ -390,3 +390,23 @@ details{border-bottom:1px solid var(--line);padding:14px 0} details summary{curs
   .mobile-cta{display:inline-flex;min-height:38px;padding:0 12px;font-size:.85rem;white-space:nowrap}
 }
 @media (max-width:400px){ .mobile-cta{padding:0 10px;font-size:.82rem} }
+
+/* icon-only transport, live indicator, 250 ms crossfade */
+.controls .steps button.icon{width:46px;min-width:46px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;gap:0;flex:none}
+.controls .steps button.icon .ring{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:0;transform:translate(-50%,-50%);opacity:.9;-webkit-mask:radial-gradient(circle,transparent 14px,#000 15px);mask:radial-gradient(circle,transparent 14px,#000 15px)}
+.controls .steps button.icon{position:relative}
+.controls .steps button.icon svg{position:relative}
+@media (max-width:640px){ .os-main.touring~.controls .steps button.icon{flex:1} .controls .steps button.icon{width:auto} }
+.eyebrow .live{display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--em);animation:livepulse 1.2s ease-in-out infinite}
+.eyebrow .live.off{animation:none;opacity:.35}
+@keyframes livepulse{50%{opacity:.35;transform:scale(.8)}}
+.enter{animation-duration:.25s;transition-duration:.25s}
+@media (prefers-reduced-motion:reduce){.eyebrow .live{animation:none}}
+
+/* phone, call and WhatsApp */
+.contact-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.contact-actions .phone{font-weight:700;font-variant-numeric:tabular-nums;margin-right:4px}
+.contact-actions .btn{min-height:40px;padding:0 14px}
+.contact-actions .btn.wa{background:#25D366;border-color:#25D366;color:#04231a}
+.contact-actions.on-dark .phone{color:#fff} .contact-actions.on-dark .btn:not(.wa){background:transparent;color:#fff;border-color:#39425a}
+.handoff .contact-actions{margin-top:0}
