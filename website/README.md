@@ -26,7 +26,7 @@ The walkthrough asks for contact details, sends the lead **on launch** (only if 
 
 ## Jarvis voice: record once, play free forever
 
-The 10-chapter presentation (about 8 minutes) is fixed text, listed in `src/tour/narrationManifest.ts` (26 clips, each under 350 characters; nothing a visitor types is ever read aloud: their business name is shown on screen only).
+The 10-step presentation (about 8 minutes) is fixed text, listed in `src/tour/narrationManifest.ts` (26 clips, each under 350 characters; nothing a visitor types is ever read aloud: their business name is shown on screen only).
 
 1. Put `ELEVENLABS_API_KEY` (and optionally `ELEVENLABS_VOICE_ID`, default George) in your shell or in `website/.env`.
 2. Run `npm run generate-audio`. It records every clip that has no file yet into `public/audio/<id>.mp3` (model `eleven_turbo_v2_5`, stability 0.70, similarity 0.75, style 0.15), and prints the characters used. `npm run generate-audio -- --force` records everything again. If a clip fails, run it again: it records only what is missing.

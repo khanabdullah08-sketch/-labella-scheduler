@@ -19,7 +19,7 @@ import { Inventory } from '../previews/Inventory.tsx';
 import { exportConfig } from '../previews/export.ts';
 import { Team } from '../previews/Team.tsx';
 import { AuditLog } from '../previews/AuditLog.tsx';
-import { BREATH_MS, GAP_MS, buildChapters, clipLimitMs, estimateSeconds, minutesText, readingMs, remainingSeconds, type Tab } from '../tour/script.ts';
+import { BREATH_MS, GAP_MS, buildChapters, captionAt, chapterSeconds, clipLimitMs, estimateSeconds, minutesText, readingMs, remainingSeconds, type Tab } from '../tour/script.ts';
 
 const WELCOME = BY_ID.onboard.text;
 const OPS_LABEL: Record<Vertical, string> = { spa: 'Suites & Memberships', salon: 'Chair Queue', clinic: 'Packages' };
@@ -88,7 +88,9 @@ export function Walkthrough() {
   const [caption, setCaption] = useState('');
   const [line, setLine] = useState('');
   const [beat, setBeat] = useState(0); // what a chapter has shown so far (guest steps, chat messages, hand-over steps)
-  const [ring, setRing] = useState(0); // 0..1 of the pause before the next chapter
+  const [ring, setRing] = useState(0); // 0..1 of the pause before the next step
+  const [prog, setProg] = useState(0); // 0..1 of the current step
+  const [cap, setCap] = useState(''); // the piece of the line being spoken now
   const [tab, setTab] = useState<Tab>('floor');
   const [calling, setCalling] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -235,7 +237,7 @@ export function Walkthrough() {
     d.resetBookings(); d.setView(stage === 8 ? 'pro' : 'simple'); d.setRole(stage === 7 ? 'desk' : 'owner'); d.setBranchId(d.catalog.branches[0].id);
     if (stage === 0) for (let k = 0; k < d.profile.branches[0].therapists; k++) d.setShift(`${d.catalog.branches[0].id}:${k}`, { in: null });
     if (stage === 2 || stage === 4) d.setBookings(list => list.filter(b => b.id !== WA_ID || stage === 4));
-    setCaption('Live sample day'); setBeat(0); setRing(0);
+    setCaption('Live sample day'); setBeat(0); setRing(0); setProg(0); setCap('');
     window.scrollTo(0, 0);
     track('stage_viewed', { stage: stage + 1, title: ch.title }, stage === chapters.length - 1);
 
@@ -243,17 +245,18 @@ export function Walkthrough() {
     const clips = ids.map(id => BY_ID[id].text);
     const lead = ids.length - 2; // the opening announcement, when there is one
     const readFor = readingMs(ch);
-    let clip = 0, clipMs = 0, elapsed = 0, gap = 0, cue = 0, breath = 0, voiced = false;
+    let total_ms = 0, clip = 0, clipMs = 0, elapsed = 0, gap = 0, cue = 0, breath = 0, voiced = false;
     let alive = true;
 
     const say = () => {
       const mine = clip;
-      setLine(clips[mine]);
+      setLine(clips[mine]); setCap(captionAt(clips[mine], 0));
       clipMs = 0; breath = 0;
       voiced = !live.current.muted;
       if (!voiced) return;
       speak(clips[mine], setSpeaking, () => { if (alive && mine === clip) finished(); }, ids[mine]);
       if (clips[mine + 1]) prefetch(clips[mine + 1], ids[mine + 1]);
+      else if (chapters[stage + 1]) prefetch(chapters[stage + 1].clips[0].text, chapters[stage + 1].clips[0].id); // the next step's opening line
     };
     const finished = () => { if (clip + 1 >= clips.length) clip++; else breath = clip < lead ? 600 : BREATH_MS; };
     say();
@@ -263,14 +266,16 @@ export function Walkthrough() {
       const now = Date.now(), dt = Math.min(1000, now - last);
       last = now;
       if (live.current.paused) return;
-      clipMs += dt;
+      clipMs += dt; total_ms += dt;
+      setProg(Math.min(1, Math.round(total_ms / (chapterSeconds(ch) * 10)) / 100));
+      if (clip < clips.length) { const span = live.current.muted ? Math.max(4000, readFor / 2) : Math.max(4000, BY_ID[ids[clip]].estimatedSec * 1000); setCap(captionAt(clips[clip], clipMs / span)); }
       if (clip >= lead) elapsed += dt; // the cues wait for the opening announcement
       while (clip >= lead && cue < ch.cues.length && elapsed >= ch.cues[cue]) act(stage, cue++);
       if (breath > 0) { breath -= dt; if (breath <= 0) { breath = 0; clip++; say(); } }
       else if (live.current.muted) {
         voiced = false;
-        if (clip < lead && clipMs > 6000) { clip++; setLine(clips[clip]); }
-        else if (clip >= lead && clip < clips.length - 1 && elapsed > readFor / 2) { clip++; setLine(clips[clip]); }
+        if (clip < lead && clipMs > 6000) { clip++; setLine(clips[clip]); setCap(captionAt(clips[clip], 0)); clipMs = 0; }
+        else if (clip >= lead && clip < clips.length - 1 && elapsed > readFor / 2) { clip++; setLine(clips[clip]); setCap(captionAt(clips[clip], 0)); clipMs = 0; }
       } else if (clip < clips.length && !voiced) say();             // unmuted mid-chapter
       else if (clip < clips.length && clipMs > clipLimitMs(clips[clip])) finished();
       const narrated = live.current.muted ? elapsed >= readFor : clip >= clips.length;
@@ -311,6 +316,7 @@ export function Walkthrough() {
     startTour();
   };
 
+  const pad = (n: number) => String(n).padStart(2, '0');
   const touring = phase === 'tour';
   const shown: Tab | null = touring ? current.tab : tab;
   const tabs = tabsFor(demo.vertical);
@@ -342,12 +348,15 @@ export function Walkthrough() {
         {phase === 'card' && <Onboard lead={lead} setLead={setLead} speaking={speaking} launch={launch} skip={skip} />}
 
         {touring && (
-          <section className="stage enter" key={`${stage}-${run}`} aria-labelledby="stage-title">
+          <section className={'stage enter' + (ring >= 0.5 ? ' leaving' : '')} key={`${stage}-${run}`} aria-labelledby="stage-title">
             <header>
-              <p className="eyebrow">{brand} · Chapter {current.n} of {chapters.length} · {minutesText(left)} left</p>
+              <p className="eyebrow">{brand} • {pad(current.n)} / {chapters.length} • {minutesText(left)} left</p>
               <h2 id="stage-title">{current.title}</h2>
               <span className="chip">{current.status}</span>
-              <p aria-live="polite"><span className={'wave' + (speaking ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span> {line}</p>
+              <div className="voice-line" aria-live="polite" aria-label={line}>
+                <span className={'wave' + (speaking ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span>
+                <p>{cap || line}</p>
+              </div>
             </header>
             {shown === 'team' && <><Team compact /><AuditLog /></>}
             {shown === 'booking' && <div className="duo"><GuestBooking step={Math.max(1, beat)} frozen={paused} /><Scheduler compact caption={caption} /></div>}
@@ -365,7 +374,7 @@ export function Walkthrough() {
                 <ol>
                   <li className={beat >= 2 ? '' : 'muted-note'}><b>Confirm</b> your centres, team and menu.</li>
                   <li className={beat >= 3 ? '' : 'muted-note'}><b>Connect</b> your team, devices and WhatsApp number.</li>
-                  <li className={beat >= 4 ? '' : 'muted-note'}><b>Go live</b>, aiming for 48 hours from confirmation.</li>
+                  <li className={beat >= 4 ? '' : 'muted-note'}><b>Go live</b>: deployment takes 48 to 96 hours, depending on the features and customisations requested.</li>
                 </ol>
                 <button type="button" className="btn primary" onClick={() => enterSandbox(true)}>Book Your 15-Minute Site Visit &amp; Final Q&amp;A</button>
                 <button type="button" className="btn" onClick={() => enterSandbox()}>Open my console</button>
@@ -399,13 +408,14 @@ export function Walkthrough() {
 
       {phase !== 'sleep' && (
         <footer className="controls">
+          {touring && <div className="progress" aria-hidden="true"><i style={{ transform: `scaleX(${(stage + prog) / chapters.length})` }} /></div>}
           <div className="voice">
             <span className={'wave' + (speaking ? ' on' : '')} aria-hidden="true"><i /><i /><i /><i /><i /></span>
             {jarvis.hasVoice ? <button type="button" onClick={toggleMute}>{jarvis.muted ? 'Unmute' : 'Mute'}</button> : <span>Text only</span>}
           </div>
           {touring && <>
             <button type="button" className="chapters-btn" aria-haspopup="dialog" aria-expanded={drawer} onClick={() => setDrawer(true)}>
-              Chapter {current.n}/{chapters.length} · <span className="remaining">{minutesText(left)} left</span> ▾
+              {pad(current.n)} / {chapters.length}<span className="pill-title"> • {current.title}</span> • <span className="remaining">{minutesText(left)} left</span> ▾
             </button>
             <div className="steps">
               <button type="button" onClick={() => { if (stage) go(stage - 1); else { quiet(); setPhase('card'); } }}>← Back</button>
@@ -420,13 +430,13 @@ export function Walkthrough() {
       )}
 
       {touring && drawer && (
-        <div className="drawer" role="dialog" aria-modal="true" aria-label="Chapters" onClick={() => setDrawer(false)}>
+        <div className="drawer" role="dialog" aria-modal="true" aria-label="Tour steps" onClick={() => setDrawer(false)}>
           <div onClick={e => e.stopPropagation()}>
-            <div className="row"><b>Jump to a chapter</b> <span className="remaining">about {minutesText(total).replace('about ', '')} in all</span></div>
+            <div className="row"><b>Jump to a step</b> <span className="remaining">about {minutesText(total).replace('about ', '')} in all</span></div>
             <ol>
               {chapters.map((ch, i) => (
                 <li key={ch.n}><button type="button" aria-current={i === stage ? 'step' : undefined} onClick={() => go(i)}>
-                  <b>{ch.n}</b><span>{ch.title}</span><small>{i < stage ? 'seen' : `${Math.max(1, Math.round(remainingSeconds(chapters, i) / 60))} min left`}</small>
+                  <b>{pad(ch.n)}</b><span>{ch.title}</span><small>{i < stage ? 'seen' : `${Math.max(1, Math.round(remainingSeconds(chapters, i) / 60))} min left`}</small>
                 </button></li>
               ))}
             </ol>

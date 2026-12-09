@@ -12,7 +12,7 @@ import jarvisSpeak from '../netlify/functions/jarvis-speak.js';
 import { importDemo } from '../scripts/import-demo.mjs';
 import crmLead from '../netlify/functions/crm-lead.js';
 import crmAdmin from '../netlify/functions/crm-admin.js';
-import { buildChapters, chapterSeconds, estimateSeconds, readingMs, remainingSeconds, minutesText } from '../src/tour/script.ts';
+import { BREATH_MS, GAP_MS, captionAt, captionChunks, buildChapters, chapterSeconds, estimateSeconds, readingMs, remainingSeconds, minutesText } from '../src/tour/script.ts';
 import { NARRATION, BY_ID, MAX_CLIP_CHARS } from '../src/tour/narrationManifest.ts';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -86,6 +86,19 @@ test('voice function: guards its credits and sends the requested settings', asyn
     assert.deepEqual(JSON.parse(calls[0][1].body), { text: 'Hello', model_id: 'eleven_turbo_v2_5',
       voice_settings: { stability: 0.7, similarity_boost: 0.75, style: 0.15, use_speaker_boost: true } });
   } finally { globalThis.fetch = real; delete process.env.ELEVENLABS_API_KEY; }
+});
+
+test('copy: no "Chapter" anywhere in the narration or step titles, the greeting and the 48-96 hour promise', () => {
+  assert.ok(!NARRATION.some(c => /chapter/i.test(c.text)));
+  for (const v of ['spa', 'salon', 'clinic']) for (const ch of buildChapters(v)) assert.ok(!/chapter/i.test(ch.title + ch.status));
+  assert.ok(BY_ID.welcome.text.startsWith('Welcome to Cognitive Systems. Let me walk you through the features of your operations platform'));
+  assert.match(BY_ID['ch10-a'].text, /forty eight to ninety six hours, depending on the features and customisations/);
+  assert.equal(buildChapters('spa')[9].title, '48–96 Hour Tailored Onboarding & Handover');
+  assert.ok(GAP_MS === 600 && BREATH_MS === 600);
+  const text = BY_ID['ch01-a'].text;
+  assert.ok(captionChunks(text).every(c => c.length <= 125) && captionChunks(text).join(' ') === text);
+  assert.equal(captionAt(text, 0), captionChunks(text)[0]);
+  assert.equal(captionAt(text, 1), captionChunks(text).at(-1));
 });
 
 test('voice player: one request per line, browser voice when the endpoint fails', async () => {
