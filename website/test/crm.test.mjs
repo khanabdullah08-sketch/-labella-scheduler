@@ -48,3 +48,15 @@ test('db() accepts an empty 201 body (Prefer: return=minimal)', async () => {
   globalThis.fetch = async () => new Response('[{"id":"a"}]', { status: 201 });
   try { assert.deepEqual(await db('crm_leads', { method: 'POST', body: {} }), [{ id: 'a' }]); } finally { globalThis.fetch = real; }
 });
+
+test('PIN guessing locks an address out after 5 misses; a right PIN clears it', async () => {
+  const { lockedOut, recordFail, clearFails, MIN_PIN } = await import('../netlify/lib/crm.js');
+  assert.ok(MIN_PIN >= 12);
+  for (let i = 0; i < 4; i++) recordFail('1.2.3.4');
+  assert.equal(lockedOut('1.2.3.4'), false);
+  recordFail('1.2.3.4');
+  assert.equal(lockedOut('1.2.3.4'), true);
+  assert.equal(lockedOut('5.6.7.8'), false);
+  clearFails('1.2.3.4');
+  assert.equal(lockedOut('1.2.3.4'), false);
+});

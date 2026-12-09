@@ -1,7 +1,7 @@
 /* Founder CRM. POST /api/crm-admin { pin, action: 'list' | 'get' | 'update', ... }
    The PIN lives only in the CRM_ADMIN_PIN environment variable on the server. Never put it in a VITE_ variable:
    that would publish it inside the website's JavaScript. */
-import { MIN_PIN, STAGES, adminPin, alert, clip, configured, db, json, pinMatches, sameOrigin } from '../lib/crm.js';
+import { MIN_PIN, STAGES, adminPin, alert, clearFails, clientIp, clip, configured, db, json, lockedOut, pinMatches, recordFail, sameOrigin } from '../lib/crm.js';
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const LIST = 'id,created_at,updated_at,full_name,business_name,vertical,branch_count,phone,email,city,stage,source_campaign,notes';
@@ -12,7 +12,10 @@ export default async function crmAdmin(request) {
   if (adminPin().length < MIN_PIN || !configured()) return json(503, { error: `The CRM is not configured. Set CRM_ADMIN_PIN (${MIN_PIN}+ characters), SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.` });
   let body;
   try { body = await request.json(); } catch { return json(400, { error: 'Invalid JSON' }); }
-  if (!pinMatches(body.pin)) { await new Promise(r => setTimeout(r, 400)); return json(401, { error: 'Wrong PIN' }); }
+  const ip = clientIp(request);
+  if (lockedOut(ip)) return json(429, { error: 'Too many wrong PINs. Try again in 15 minutes.' });
+  if (!pinMatches(body.pin)) { recordFail(ip); await new Promise(r => setTimeout(r, 400)); return json(401, { error: 'Wrong PIN' }); }
+  clearFails(ip);
 
   try {
     if (body.action === 'list') {
@@ -54,5 +57,5 @@ export default async function crmAdmin(request) {
 
 export const config = {
   path: '/api/crm-admin',
-  rateLimit: { windowLimit: 30, windowSize: 60, aggregateBy: ['ip', 'domain'] },
+  rateLimit: { windowLimit: 12, windowSize: 60, aggregateBy: ['ip', 'domain'] },
 };

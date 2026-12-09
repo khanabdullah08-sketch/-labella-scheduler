@@ -36,6 +36,10 @@ export default async function crmLead(request) {
       if (!lead.full_name || !lead.business_name) return json(400, { error: 'Please enter your name and business name.' });
       if (!lead.phone) return json(400, { error: 'Please enter a valid phone number, for example +91 98765 43210 (other countries start with + and the country code).' });
       if (!lead.email) return json(400, { error: 'Please enter a valid email address.' });
+      // a double click, a retry or a bot repeating itself: the same email within ten minutes is already ours
+      const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const [dup] = await db(`crm_leads?select=id&stage=eq.call_booked&email=eq.${encodeURIComponent(lead.email)}&created_at=gte.${encodeURIComponent(since)}&limit=1`);
+      if (dup) return json(200, { ok: true });
       const notes = clip(body.lead?.notes, 2000);
       const [row] = await db('crm_leads?select=id', { method: 'POST', prefer: 'return=representation', body: { ...lead, notes, consent: true, stage: 'call_booked' } });
       await db('crm_activities', { method: 'POST', prefer: 'return=minimal', body: { lead_id: row.id, event_type: 'handover_requested', metadata: { via: 'contact_form', category: clip(body.lead?.category, 60), note: notes.slice(0, 300) } } });
@@ -72,5 +76,5 @@ export default async function crmLead(request) {
 
 export const config = {
   path: '/api/crm-lead',
-  rateLimit: { windowLimit: 40, windowSize: 60, aggregateBy: ['ip', 'domain'] },
+  rateLimit: { windowLimit: 30, windowSize: 60, aggregateBy: ['ip', 'domain'] },
 };

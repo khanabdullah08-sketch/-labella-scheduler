@@ -244,9 +244,17 @@ test('crm-lead: only consented, same-origin visitors create a lead, and only the
     assert.equal((await call({ action: 'contact', lead: { ...contact, email: '' } })).status, 400);
     assert.equal((await call({ action: 'contact', lead: contact }, 'https://evil.test')).status, 403);
     assert.equal(calls.length, 0);
+    const first = reply; let seen = false;
+    reply = url => String(url).includes('created_at=gte') ? new Response(seen ? '[{"id":"x"}]' : '[]', { status: 200 }) : first(url);
     assert.equal((await call({ action: 'contact', lead: contact })).status, 200);
-    assert.deepEqual([JSON.parse(calls[0][1].body).stage, JSON.parse(calls[0][1].body).notes], ['call_booked', 'Evenings']);
-    assert.deepEqual([JSON.parse(calls[1][1].body).event_type, JSON.parse(calls[1][1].body).metadata.via], ['handover_requested', 'contact_form']);
+    seen = true;
+    assert.match(calls[0][0], /email=eq\.a%40lotus\.in/); // the duplicate check comes first
+    assert.deepEqual([JSON.parse(calls[1][1].body).stage, JSON.parse(calls[1][1].body).notes], ['call_booked', 'Evenings']);
+    assert.deepEqual([JSON.parse(calls[2][1].body).event_type, JSON.parse(calls[2][1].body).metadata.via], ['handover_requested', 'contact_form']);
+    // the same email again within ten minutes: answered ok, nothing new stored
+    const before = calls.length;
+    assert.equal((await call({ action: 'contact', lead: contact })).status, 200);
+    assert.equal(calls.length, before + 1);
     // events need the right token
     reply = () => new Response('[]', { status: 200 });
     const id = '11111111-1111-1111-1111-111111111111', token = '33333333-3333-3333-3333-333333333333';

@@ -93,7 +93,7 @@ export async function alert(text) {
   catch { /* alerts are best effort */ }
 }
 
-export const MIN_PIN = 6;
+export const MIN_PIN = 12;
 export const adminPin = () => String(process.env.CRM_ADMIN_PIN ?? '').trim();
 
 export function pinMatches(given) {
@@ -101,3 +101,17 @@ export function pinMatches(given) {
   const a = createHash('sha256').update(String(given ?? '').trim()).digest(), b = createHash('sha256').update(want).digest();
   return timingSafeEqual(a, b);
 }
+
+/* Best-effort brake on PIN guessing: 5 wrong PINs from one address lock that address out for 15 minutes.
+   Memory is per server instance, so Netlify's rate limit and the PIN's length are the real defence; this stops the cheap attacks. */
+const fails = new Map();
+const WINDOW = 15 * 60 * 1000;
+export const clientIp = request => request.headers.get('x-nf-client-connection-ip') || String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+export const lockedOut = ip => { const f = fails.get(ip); return !!f && f.until > Date.now(); };
+export function recordFail(ip) {
+  const now = Date.now(), f = fails.get(ip), fresh = f && now - f.first < WINDOW;
+  const n = (fresh ? f.n : 0) + 1;
+  fails.set(ip, { n, first: fresh ? f.first : now, until: n >= 5 ? now + WINDOW : 0 });
+  if (fails.size > 2000) fails.clear();
+}
+export const clearFails = ip => { fails.delete(ip); };
