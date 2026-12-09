@@ -1,6 +1,7 @@
 import { MODULES, statusClass } from '../modules.ts';
 import { Link } from '../router.tsx';
 import { Cta, PageHead } from './shared.tsx';
+import { Compare, Faq, Pricing } from './PlatformExtras.tsx';
 
 const PREVIEW: Record<string, string> = { scheduler: 'scheduler', 'dashboard-simple': 'dashboard', 'dashboard-pro': 'dashboard', concierge: 'whatsapp', inventory: 'inventory', finance: 'inventory' };
 
@@ -27,6 +28,9 @@ export function Platform() {
           ))}
         </div>
       </section>
+      <Compare />
+      <Pricing />
+      <Faq />
       <Cta />
     </>
   );

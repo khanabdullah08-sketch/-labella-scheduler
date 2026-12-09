@@ -1,5 +1,6 @@
 /* Visitor-facing lead capture. POST /api/crm-lead
    { action: 'launch', lead: {...}, handover?: true }                       -> { id, token }
+   { action: 'contact', lead: {...} }                                      -> { ok: true }  (the /contact form: stage call_booked + handover_requested)
    { action: 'event', id, token, event_type, metadata?, completed?, contact? } -> { ok: true }
    Visitors can only create their own lead and add events to it with the token they were given;
    they cannot read anything back. Without Supabase variables it answers 503 and the site falls back to its webhook. */
@@ -25,6 +26,18 @@ export default async function crmLead(request) {
       await db('crm_activities', { method: 'POST', body: acts, prefer: 'return=minimal' });
       await alert(`${body.handover ? 'Call requested' : 'New demo lead'}: ${lead.business_name} (${lead.vertical}, ${lead.branch_count} ${lead.branch_count === 1 ? 'branch' : 'branches'}) · ${lead.full_name} · ${lead.phone || lead.email}`);
       return json(200, { id: row.id, token: row.session_token });
+    }
+
+    if (body.action === 'contact') {
+      // the /contact form: a visitor who asked for a demo call, so the lead starts at call_booked
+      const lead = cleanLead(body.lead);
+      if (body.lead?.consent !== true) return json(400, { error: 'Consent is required' });
+      if (!lead.full_name || !lead.business_name || !lead.phone || !lead.email) return json(400, { error: 'Name, business, phone and email are required' });
+      const notes = clip(body.lead?.notes, 2000);
+      const [row] = await db('crm_leads?select=id', { method: 'POST', prefer: 'return=representation', body: { ...lead, notes, consent: true, stage: 'call_booked' } });
+      await db('crm_activities', { method: 'POST', prefer: 'return=minimal', body: { lead_id: row.id, event_type: 'handover_requested', metadata: { via: 'contact_form', category: clip(body.lead?.category, 60), note: notes.slice(0, 300) } } });
+      await alert(`Demo requested (contact form): ${lead.business_name} (${lead.vertical}, ${lead.branch_count} ${lead.branch_count === 1 ? 'branch' : 'branches'}) · ${lead.full_name} · ${lead.phone} · ${lead.email}`);
+      return json(200, { ok: true });
     }
 
     if (body.action === 'event') {

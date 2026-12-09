@@ -359,3 +359,34 @@ td .flag{margin-left:4px}
 @media (prefers-reduced-motion:reduce){.enter,.enter.leaving{transition:none;animation:none}.controls .progress i{transition:none}}
 /* header skip button: wrap instead of running off a narrow screen */
 @media (max-width:720px){ .os-top nav{max-width:none;min-width:0} .os-top .skip-btn{white-space:normal;text-align:center;line-height:1.15;max-width:150px;padding:6px 12px} }
+
+/* ---------- trust, pricing, overview ---------- */
+.os.sleeping{position:relative}
+.overview{background:#fff;color:var(--text)}
+.overview .section h2,.section>.wrap>h2{margin-bottom:14px}
+.lede{max-width:760px;color:var(--mute);font-size:1.05rem;margin:0 0 24px}
+.cards.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.cards.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.sec ul,.ticks{padding-left:1.2rem;display:grid;gap:8px} .sec h2{font-size:1.2rem;margin:10px 0}
+.sec-foot{margin-top:36px}
+.tier h3{font-size:1.15rem;margin-bottom:6px}
+.ticks{margin:26px 0 22px;max-width:760px}
+table.compare{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;min-width:640px}
+table.compare th,table.compare td{text-align:left;vertical-align:top;padding:14px 16px;border-bottom:1px solid var(--line);font-size:.95rem}
+table.compare thead th{background:var(--ink);color:#fff;font-size:.82rem;letter-spacing:.04em;text-transform:uppercase}
+table.compare tbody th{width:20%;font-weight:700} table.compare td:last-child{background:rgba(16,185,129,.06)}
+details{border-bottom:1px solid var(--line);padding:14px 0} details summary{cursor:pointer;font-weight:600;min-height:28px} details p{margin:10px 0 0;color:var(--mute)}
+.row-links{display:flex;flex-wrap:wrap;gap:10px}
+.mobile-cta{display:none}
+@media (max-width:640px){ .cards.two,.cards.three{grid-template-columns:minmax(0,1fr)} }
+/* eight links plus the button no longer fit below ~1040px: use the menu, keep Book a Demo visible */
+@media (max-width:1040px){
+  .burger{display:block;padding:8px 10px;font-size:.85rem}
+  .top .wrap{flex-wrap:nowrap;gap:8px;position:relative}
+  .top nav{display:none;position:absolute;left:0;right:0;top:100%;width:auto;flex-direction:column;align-items:stretch;gap:14px;background:var(--ink);padding:12px 16px 18px;border-bottom:1px solid #1c2336}
+  .top nav.open{display:flex}
+  .top nav .btn{display:none}
+  .top .logo{margin-right:auto;white-space:nowrap;font-size:.9rem;gap:7px;min-width:0}
+  .mobile-cta{display:inline-flex;min-height:38px;padding:0 12px;font-size:.85rem;white-space:nowrap}
+}
+@media (max-width:400px){ .mobile-cta{padding:0 10px;font-size:.82rem} }

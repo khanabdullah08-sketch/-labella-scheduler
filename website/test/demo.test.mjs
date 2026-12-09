@@ -233,6 +233,16 @@ test('crm-lead: only consented, same-origin visitors create a lead, and only the
     assert.equal(calls[0][1].headers.authorization, 'Bearer svc-key');
     assert.deepEqual([insert.vertical, insert.branch_count, insert.stage, insert.consent], ['spa', 500, 'demo_started', true]);
     assert.equal(JSON.parse(calls[1][1].body)[0].event_type, 'walkthrough_started');
+    // the /contact form: a call-booked lead plus a handover_requested activity
+    calls.length = 0;
+    const contact = { full_name: 'Asha', business_name: 'Lotus', vertical: 'salon', branch_count: 3, phone: '+91 98765 43210', email: 'a@lotus.in', consent: true, notes: 'Evenings', category: 'Salon' };
+    assert.equal((await call({ action: 'contact', lead: { ...contact, consent: false } })).status, 400);
+    assert.equal((await call({ action: 'contact', lead: { ...contact, email: '' } })).status, 400);
+    assert.equal((await call({ action: 'contact', lead: contact }, 'https://evil.test')).status, 403);
+    assert.equal(calls.length, 0);
+    assert.equal((await call({ action: 'contact', lead: contact })).status, 200);
+    assert.deepEqual([JSON.parse(calls[0][1].body).stage, JSON.parse(calls[0][1].body).notes], ['call_booked', 'Evenings']);
+    assert.deepEqual([JSON.parse(calls[1][1].body).event_type, JSON.parse(calls[1][1].body).metadata.via], ['handover_requested', 'contact_form']);
     // events need the right token
     reply = () => new Response('[]', { status: 200 });
     const id = '11111111-1111-1111-1111-111111111111', token = '33333333-3333-3333-3333-333333333333';
@@ -273,4 +283,16 @@ test('shifts: second-shift staff are late after ten minutes, and a laser cannot 
   const list = [{ id: 'l1', branch: 'b', room: 1, therapist: 0, serviceId: 'laser', start: 700, end: 730 }];
   assert.equal(findSlot(list, branch, 3, 700, 30, 'laser').ok, false);
   assert.equal(findSlot(list, branch, 3, 700, 30, 'hydrafacial').ok, true);
+});
+
+test('site copy: no draft banners or bracket placeholders, pricing promises no commission, nothing invented on price', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const f of ['src/pages/Static.tsx', 'src/pages/Security.tsx', 'src/pages/PlatformExtras.tsx', 'src/pages/Overview.tsx', 'src/meta.ts']) {
+    const t = readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+    assert.ok(!/DRAFT|\(draft\)|\(Draft\)|\[Registered|\[Retention|\[Contact route|\[Limitation/.test(t), f);
+    assert.ok(!/lorem/i.test(t), f);
+  }
+  const pricing = readFileSync(new URL('../src/pages/PlatformExtras.tsx', import.meta.url), 'utf8');
+  assert.match(pricing, /No commission on bookings/); assert.match(pricing, /48 to 96 hours/);
+  assert.ok(!/₹\s?\d|\$\s?\d/.test(pricing), 'no price figures are invented');
 });

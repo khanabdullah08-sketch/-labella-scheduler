@@ -10,6 +10,7 @@ import { GuestBooking, HOLD_ID } from '../previews/GuestBooking.tsx';
 import { useJarvis } from '../jarvis/Jarvis.tsx';
 import { makeBranches } from '../jarvis/parser.ts';
 import { pauseSpeaking, prefetch, resumeSpeaking, speak, stopSpeaking, unlockSpeech } from '../jarvis/voice.ts';
+import { Overview } from './Overview.tsx';
 import { BY_ID } from '../tour/narrationManifest.ts';
 import { Link } from '../router.tsx';
 import { Scheduler } from '../previews/Scheduler.tsx';
@@ -324,7 +325,8 @@ export function Walkthrough() {
   const brand = demo.tenant.brand.name;
 
   return (
-    <div className="os">
+    <>
+    <div className={'os' + (phase === 'sleep' ? ' sleeping' : '')}>
       <header className="os-top">
         <Link to="/" className="logo"><span className="dot" /> Cognitive Systems</Link>
         <nav>
@@ -446,6 +448,8 @@ export function Walkthrough() {
         </div>
       )}
     </div>
+    {phase === 'sleep' && <Overview />}
+    </>
   );
 }
 

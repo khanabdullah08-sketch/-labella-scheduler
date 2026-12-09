@@ -50,3 +50,11 @@ export async function requestCall(lead: CrmLead, legacy: object, note: string): 
   return startLead(lead, legacy, true, note);
 }
 async function deliverLegacy(body: object): Promise<Outcome> { try { await deliver(body); return 'sent'; } catch { return 'failed'; } }
+
+/** The /contact form: creates a lead at "call_booked". Falls back to the older webhook/Supabase path when the CRM is not set up. */
+export async function submitContact(lead: CrmLead & { notes: string; category: string }, legacy: object): Promise<Outcome> {
+  const r = await post({ action: 'contact', lead });
+  if (r.status === 200) return 'sent';
+  if (r.status === 503 || r.status === 404 || r.status === 0) return CONNECTED ? deliverLegacy(legacy) : 'unconfigured';
+  return 'failed';
+}

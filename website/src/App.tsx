@@ -11,9 +11,10 @@ import { About, NotFound, Privacy, Terms } from './pages/Static.tsx';
 import { Contact } from './pages/Contact.tsx';
 import { Clinics, Salons, Spas } from './pages/Vertical.tsx';
 import { Crm } from './pages/Crm.tsx';
+import { Security } from './pages/Security.tsx';
+import { NAV, SiteFooter } from './pages/shared.tsx';
 
-const PAGES: Record<string, () => React.JSX.Element> = { '/explore': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/spas': Spas, '/salons': Salons, '/clinics': Clinics, '/crm': Crm, '/privacy': Privacy, '/terms': Terms };
-const NAV: [string, string][] = [['/platform', 'Platform'], ['/spas', 'Spas'], ['/salons', 'Salons'], ['/clinics', 'Clinics'], ['/solutions', 'Solutions'], ['/about', 'About']];
+const PAGES: Record<string, () => React.JSX.Element> = { '/explore': Home, '/platform': Platform, '/solutions': Solutions, '/about': About, '/contact': Contact, '/spas': Spas, '/salons': Salons, '/clinics': Clinics, '/crm': Crm, '/security': Security, '/privacy': Privacy, '/terms': Terms };
 
 function Shell() {
   const { path } = useRouter();
@@ -31,6 +32,7 @@ function Shell() {
       <header className="top">
         <div className="wrap">
           <Link to="/" className="logo"><span className="dot" /> Cognitive Systems</Link>
+          <Link to="/contact" className="btn primary mobile-cta">Book a Demo</Link>
           <button type="button" className="burger" aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu</button>
           <nav className={menu ? 'open' : ''}>
             {NAV.map(([to, label]) => <Link key={to} to={to} onClick={() => setMenu(false)}>{label}</Link>)}
@@ -39,17 +41,7 @@ function Shell() {
         </div>
       </header>
       <main id="main"><Page /></main>
-      <footer className="foot">
-        <div className="wrap">
-          <div><strong>Cognitive Systems</strong><p>The intelligence layer powering modern wellness businesses.</p></div>
-          <nav>
-            {NAV.map(([to, label]) => <Link key={to} to={to}>{label}</Link>)}
-            <Link to="/contact">Book a demo</Link>
-            <Link to="/privacy">Privacy (draft)</Link>
-            <Link to="/terms">Terms (draft)</Link>
-          </nav>
-        </div>
-      </footer>
+      <SiteFooter />
       {path !== '/crm' && <Dock />}
     </>
   );

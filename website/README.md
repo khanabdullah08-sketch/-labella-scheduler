@@ -49,7 +49,8 @@ A new Netlify site from this repo with **Base directory = website**.
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_SITE_URL` | canonical, Open Graph and sitemap address |
+| `VITE_SITE_URL` | canonical, Open Graph and sitemap address. Optional on Netlify, which supplies its primary domain as `URL`; with neither, those tags and `sitemap.xml` are left out rather than pointing at localhost |
+| `VITE_CONTACT_EMAIL` | public contact address (default `hello@cognitivesystems.in`). Vite only exposes `VITE_` variables, so `NEXT_PUBLIC_CONTACT_EMAIL` has no effect here |
 | `VITE_DEMO_WEBHOOK_URL` | demo requests are POSTed here as JSON |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | alternative: insert into `demo_requests` (run `demo_requests.sql`) |
 | `VITE_JARVIS_ENDPOINT` | your own server for a live model (contract in `src/jarvis/llm.ts`) |
