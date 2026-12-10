@@ -2257,7 +2257,7 @@ async function area19(t) {
   const mem = new Map();
   const store = { get: async k => mem.has(k) ? JSON.parse(mem.get(k)) : null, setJSON: async (k, v) => { mem.set(k, JSON.stringify(v)); },
     list: async ({ prefix }) => ({ blobs: [...mem.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })) }) };
-  const SN = 'GED7262401464', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32) };
+  const SN = 'GED7262401464', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32), DEMO_SUPABASE_ANON_KEY: 'test-anon-key', fetch: async () => new Response('"checked_in"') };   // never the network
   const T0 = Date.parse('2026-12-10T07:00:00Z');                       // 12:30 IST
   const call = async (fn, p, o = {}, ip = '106.192.198.1', now = T0) => { const r = await core[fn](new Request('https://rx.example' + p, o), { ip }, store, ENV, now); return [r.status, await r.text()]; };
   const ic = (p, o, ip, now) => call('handleIclock', '/iclock/' + p, o, ip, now);
@@ -2360,6 +2360,9 @@ async function area19(t) {
     const sql = fs.readFileSync(path.join(ROOT, 'supabase/demo/biometric_checkin.sql'), 'utf8');
     assert.ok(!fs.readdirSync(path.join(ROOT, 'supabase/migrations')).some(f => /biometric/.test(f)), 'biometric SQL must not be a migration');
     assert.ok(/grant execute on function public\.biometric_checkin[^;]+to anon;/.test(sql) && /revoke all on public\.biometric_settings/.test(sql), 'grants');
+    const seed = fs.readFileSync(path.join(ROOT, 'biometric-receiver/devices.seed.mjs'), 'utf8');
+    assert.ok(!/fkfedcxoircwrmjuxrsv|fkklmjntbvrvbxhhficy/.test(seed), 'receiver points at a production database');
+    assert.ok(/forward: \{ url: 'https:\/\/qryobcwajikgjwlwuyvp\.supabase\.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' \}/.test(seed), 'pilot must forward to the isolated demo only');
   });
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {
     const dir = path.join(ROOT, 'biometric-receiver');
