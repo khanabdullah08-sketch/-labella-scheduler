@@ -200,7 +200,8 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
 function tokenOk(req, url, env) {
   const want = String(env.RECEIVER_ADMIN_TOKEN || '');
   if (want.length < 24) return false;
-  const got = String((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token') || '');
+  // header only: a token in the query string would be written to Netlify's request log
+  const got = String((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, ''));
   const a = Buffer.from(sha(got)), b = Buffer.from(sha(want));
   return timingSafeEqual(a, b);
 }
@@ -233,16 +234,17 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
       '  Heartbeats:    ' + (c.heartbeat || 0) + '   handshakes: ' + (c.handshake || 0),
       '  Test punches:  new ' + (c.events_new || 0) + ', duplicate ' + (c.events_duplicate || 0) + ', too old ' + (c.events_too_old || 0) +
         ', future ' + (c.events_future || 0) + ', malformed ' + (c.events_malformed || 0) + ', not a test user ' + (c.events_pin_not_allowed || 0),
-      '  Test users:    ' + (Object.entries(d.allowedPins || {}).map(([p, l]) => p + ' ' + l).join(', ') || 'none (no punches stored)'),
-      '  Stored test punches (newest first, device time):',
-      ...(await recentEvents(store, d).then(ev => ev.length ? ev : ['    none yet'])),
       '  Refused:       ' + (Object.entries(st.refused || {}).map(([k, v]) => k + '=' + v).join(', ') || 'none'),
-      ...(detail ? ['  Pinned IP:     ' + (d.allowedIps.join(', ') || st.learnedIp || '-') + ' (' + d.ipPolicy + ')',
+      ...(detail ? [
+                    '  Test users:    ' + (Object.entries(d.allowedPins || {}).map(([p, l]) => p + ' ' + l).join(', ') || 'none (no punches stored)'),
+                    '  Stored test punches (newest first, device time):',
+                    ...(await recentEvents(store, d).then(ev => ev.length ? ev : ['    none yet'])),'  Pinned IP:     ' + (d.allowedIps.join(', ') || st.learnedIp || '-') + ' (' + d.ipPolicy + ')',
                     '  Capabilities:  ' + JSON.stringify(st.caps || {}),
                     '  Dropped:       ' + (Object.entries(c).filter(([k]) => k.startsWith('dropped_')).map(([k, v]) => k.slice(8) + '=' + v).join(', ') || 'none')] : [])
     ].join('\n'));
   }
-  return text('Cognitive Systems biometric receiver\nChecked ' + iso(nowMs) + '\n\n' + (out.join('\n\n') || 'No devices registered.') + '\n');
+  return text('Cognitive Systems biometric receiver\nChecked ' + iso(nowMs) + '\n\n' + (out.join('\n\n') || 'No devices registered.') + '\n' +
+    (detail ? '' : '\nConnectivity only. Individual attendance records need the admin token (Authorization header).\n'));
 }
 
 /* ------------------------------------------------------------------ /admin/devices  (off until RECEIVER_ADMIN_TOKEN is set) */

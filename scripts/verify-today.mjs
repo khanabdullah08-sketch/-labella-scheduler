@@ -2281,7 +2281,11 @@ async function area19(t) {
     const c = JSON.parse(mem.get('state/' + SN)).counts;
     assert.deepEqual([c.events_new, c.events_duplicate, c.events_too_old, c.events_future, c.events_malformed, c.events_pin_not_allowed], [2, 1, 1, 1, 1, 1]);
     const [, pub] = await call('handleStatus', '/status');
-    assert.ok(pub.includes('2026-12-10 12:26:00   ID 9002 Abd   check-in, fingerprint') && pub.includes('ID 9001 ABTest') && !pub.includes('ID 1 '), pub);
+    assert.ok(pub.includes('new 2') && !pub.includes('9001') && !pub.includes('ABTest') && !pub.includes('12:26:00'), 'public page shows records: ' + pub);
+    const [, det] = await call('handleStatus', '/status', { headers: { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN } });
+    assert.ok(det.includes('2026-12-10 12:26:00   ID 9002 Abd   check-in, fingerprint') && det.includes('ID 9001 ABTest') && !det.includes('ID 1 '), det);
+    const [, viaQuery] = await call('handleStatus', '/status?token=' + ENV.RECEIVER_ADMIN_TOKEN);
+    assert.ok(!viaQuery.includes('9001'), 'token accepted in the URL (would be logged)');
   });
   await check('fingerprint templates, user records and photos are dropped unread', async () => {
     const body = 'FP PIN=1\tFID=6\tTMP=SECRETTEMPLATE\nUSER PIN=1\tName=Asha';
