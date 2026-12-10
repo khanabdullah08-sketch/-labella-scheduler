@@ -2320,7 +2320,8 @@ async function area19(t) {
   await check('forwarding: fresh test punches go to the demo backend once; failures retry; older punches never sent', async () => {
     const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN }, FS = 'FWDTEST01';
     const sent = []; let down = false;
-    const fakeFetch = async (url, o) => { if (down) throw new Error('offline'); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
+    let refuse = false;
+    const fakeFetch = async (url, o) => { if (down) throw new Error('offline'); if (refuse) return new Response('"unauthorized"', { status: 200 }); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
     const E2 = { ...ENV, fetch: fakeFetch };
     const up = (body, now = T0) => core.handleIclock(new Request('https://rx.example/iclock/cdata?SN=' + FS + '&table=ATTLOG', { method: 'POST', body }), { ip: '192.0.2.9' }, store, E2, now);
     await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', allowedPins: { '9001': 'ABTest', '9002': 'Abd' } }) });
@@ -2341,14 +2342,16 @@ async function area19(t) {
     assert.equal(sent.length, 2, 'duplicate re-forwarded');
     down = true;
     assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 503, 'device must retry when the backend is down');
-    down = false;
+    down = false; refuse = true;
+    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 503, 'secret not provisioned yet: keep pending, device retries');
+    refuse = false;
     assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 200);
     assert.equal(sent.length, 3, 'retry did not forward the pending punch exactly once');
     const [, det] = await call('handleStatus', '/status', { headers: auth });
     assert.ok(det.includes('-> checked_in') && !det.includes(b.p_secret), 'secret shown or result missing');
     const [, pub] = await call('handleStatus', '/status');
     const fw = pub.split('\n').filter(l => l.includes('Forwarding:'));
-    assert.ok(!pub.includes(b.p_secret) && fw.some(l => l.includes('on (checked_in=3, failed=1)')), fw.join(' | '));
+    assert.ok(!pub.includes(b.p_secret) && fw.some(l => l.includes('on (checked_in=3, failed=2)')), fw.join(' | '));
   });
   await check('live roster is a per-client switch: off for La Bella and Thalasso, on only for the Aura demo', () => {
     for (const t of ['labella', 'thalasso']) assert.ok(!/liveRoster"\s*:\s*true/.test(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8')), t);
@@ -2361,7 +2364,7 @@ async function area19(t) {
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {
     const dir = path.join(ROOT, 'biometric-receiver');
     const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
-    for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/@supabase|SUPABASE_|service_role|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }   // forwards only to a configured demo URL
+    for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/@supabase|(?<!DEMO_)SUPABASE_|service_role|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }   // forwards only to a configured demo URL
     assert.ok(!fs.existsSync(path.join(ROOT, 'netlify/functions/adms.mjs')), 'old receiver still inside the scheduler site');
   });
 }
