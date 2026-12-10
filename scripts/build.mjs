@@ -60,7 +60,7 @@ function readJson(file) {
 }
 
 /* staff-console switches a client may turn on in tenant.json -> "features" (all default to off) */
-const FEATURE_KEYS = ['addons', 'roomAssign', 'adjustSession', 'memberships'];
+const FEATURE_KEYS = ['addons', 'roomAssign', 'adjustSession', 'memberships', 'liveRoster'];
 
 /* ---------- validation: fail the build loudly instead of shipping a broken site ---------- */
 function validate(t, catalog) {

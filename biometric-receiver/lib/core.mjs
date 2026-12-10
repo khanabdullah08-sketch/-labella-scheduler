@@ -5,6 +5,7 @@
  * Store keys (Netlify Blobs site store, strong consistency):
  *   devices/<SN>          device registry record (written by the admin API; devices.seed.mjs is the fallback)
  *   state/<SN>            last contact, firmware, learned IP, counters, rate-limit window
+ *   secrets/<SN>          per-device secret the receiver generated to sign forwards (never displayed)
  *   events/<SN>/<hash>    one test attendance punch (device user ID, time, status, verify mode); hash = dedupe key
  *                         only for device user IDs listed in the device's allowedPins; other punches are counted, not stored
  *
@@ -28,7 +29,8 @@ export const DEVICE_DEFAULTS = {
   allowedPins: {},           // device user ID -> label; punches from any other ID are not stored (empty = none stored)
   tzOffsetMin: 330,          // device clock offset from UTC (India = +5:30)
   maxEventAgeHours: 72,      // replay window: older punches are acknowledged but not stored
-  maxFutureMin: 10
+  maxFutureMin: 10,
+  forward: null              // { url, anonKey } of a DEMO backend with biometric_checkin(); null = punches stay here
 };
 const EDITABLE = Object.keys(DEVICE_DEFAULTS);
 
@@ -119,6 +121,32 @@ export function parseAttlog(body, dev, nowMs) {
 }
 export const eventKey = (sn, e) => sha([sn, e.pin, e.time, e.status, e.verify].join('|')).slice(0, 40);
 
+/* Forward one fresh punch to the backend's biometric_checkin(). Returns its result code, or null on failure
+   (the device is then told to retry, and the retry re-forwards because the stored event is still pending). */
+async function deviceSecret(store, sn) {
+  const cur = await getJSON(store, 'secrets/' + sn);
+  if (cur && cur.secret) return cur.secret;
+  const secret = randomBytes(32).toString('hex');
+  await store.setJSON('secrets/' + sn, { secret, createdAt: new Date().toISOString() });
+  return secret;
+}
+export async function forwardPunch(store, dev, key, e, fetchImpl) {
+  const f = dev.forward;
+  try {
+    const res = await fetchImpl(f.url.replace(/\/+$/, '') + '/rest/v1/rpc/biometric_checkin', {
+      method: 'POST',
+      headers: { apikey: f.anonKey, Authorization: 'Bearer ' + f.anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_sn: dev.sn, p_secret: await deviceSecret(store, dev.sn), p_event_key: key, p_pin: e.pin, p_punched_at: e.utc }),
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!res.ok) { console.log('[forward] HTTP ' + res.status); return null; }
+    const out = await res.json();
+    return typeof out === 'string' ? out.slice(0, 30) : null;
+  } catch (err) { console.log('[forward] failed ' + (err && err.name)); return null; }
+}
+const validForward = f => f === null || (f && typeof f === 'object' && /^https:\/\/[a-z0-9]{10,40}\.supabase\.co\/?$/.test(f.url || '') &&
+  typeof f.anonKey === 'string' && f.anonKey.length > 20 && f.anonKey.length < 1000);
+
 /* ------------------------------------------------------------------ /iclock/* */
 export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()) {
   const url = new URL(req.url);
@@ -177,18 +205,30 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
     const table = (url.searchParams.get('table') || route).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
     if (route === 'cdata' && table === 'ATTLOG') {
       const r = parseAttlog(body, dev, nowMs);
-      let fresh = 0, dup = 0, other = 0;
+      let fresh = 0, dup = 0, other = 0, fwdFailed = 0;
+      const fetchImpl = env.fetch || globalThis.fetch;
       for (const e of r.events) {
         if (!Object.prototype.hasOwnProperty.call(dev.allowedPins || {}, e.pin)) { other++; continue; }
-        const key = 'events/' + sn + '/' + eventKey(sn, e);
-        if (await getJSON(store, key)) { dup++; continue; }
-        await store.setJSON(key, { ...e, sn, tenant: dev.tenant, branch: dev.branch, mode: dev.mode, receivedAt: iso(nowMs) });
-        fresh++;
+        const hash = eventKey(sn, e), key = 'events/' + sn + '/' + hash;
+        let rec = await getJSON(store, key);
+        if (rec) dup++;
+        else {
+          rec = { ...e, sn, tenant: dev.tenant, branch: dev.branch, mode: dev.mode, receivedAt: iso(nowMs), fwd: dev.forward ? 'pending' : null };
+          await store.setJSON(key, rec); fresh++;
+        }
+        // only punches stored while forwarding is on are ever sent (older test punches have fwd = null)
+        if (dev.forward && rec.fwd === 'pending') {
+          const out = await forwardPunch(store, dev, hash, e, fetchImpl);
+          if (out) { rec.fwd = out; rec.fwdAt = iso(nowMs); await store.setJSON(key, rec); bump('fwd_' + out.replace(/[^a-z_]/g, '')); }
+          else { fwdFailed++; bump('fwd_failed'); }
+        }
       }
       bump('events_new', fresh); bump('events_duplicate', dup); bump('events_too_old', r.old);
       bump('events_future', r.future); bump('events_malformed', r.bad + r.over); bump('events_pin_not_allowed', other);
       st.lastEventAt = fresh ? iso(nowMs) : st.lastEventAt;
-      await save(); return text('OK: ' + (fresh + dup + other + r.old + r.future + r.bad));
+      await save();
+      if (fwdFailed) return text('Backend unavailable, retry', 503);    // the device resends; stored events stay pending
+      return text('OK: ' + (fresh + dup + other + r.old + r.future + r.bad));
     }
     bump('dropped_' + table.toLowerCase()); await save();   // content discarded unread
     return text('OK');
@@ -210,7 +250,7 @@ async function recentEvents(store, d, max = 20) {
   try { keys = (await store.list({ prefix: 'events/' + d.sn + '/' })).blobs.map(b => b.key).slice(0, 300); } catch { return ['    (could not list)']; }
   const ev = (await Promise.all(keys.map(k => getJSON(store, k)))).filter(Boolean).sort((a, b) => (b.utc || '').localeCompare(a.utc || '')).slice(0, max);
   return ev.map(e => '    ' + e.time + '   ID ' + e.pin + ' ' + ((d.allowedPins || {})[e.pin] || '(not a test user)') + '   ' +
-    (STATUS[e.status] || 'status ' + e.status) + ', ' + (VERIFY[e.verify] || 'verify ' + e.verify));
+    (STATUS[e.status] || 'status ' + e.status) + ', ' + (VERIFY[e.verify] || 'verify ' + e.verify) + (e.fwd ? '   -> ' + e.fwd : ''));
 }
 const mask = sn => '…' + String(sn).slice(-6);
 
@@ -234,6 +274,7 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
       '  Heartbeats:    ' + (c.heartbeat || 0) + '   handshakes: ' + (c.handshake || 0),
       '  Test punches:  new ' + (c.events_new || 0) + ', duplicate ' + (c.events_duplicate || 0) + ', too old ' + (c.events_too_old || 0) +
         ', future ' + (c.events_future || 0) + ', malformed ' + (c.events_malformed || 0) + ', not a test user ' + (c.events_pin_not_allowed || 0),
+      '  Forwarding:    ' + (d.forward ? 'on (' + (Object.entries(c).filter(([k]) => k.startsWith('fwd_')).map(([k, v]) => k.slice(4) + '=' + v).join(', ') || 'nothing sent yet') + ')' : 'off'),
       '  Refused:       ' + (Object.entries(st.refused || {}).map(([k, v]) => k + '=' + v).join(', ') || 'none'),
       ...(detail ? [
                     '  Test users:    ' + (Object.entries(d.allowedPins || {}).map(([p, l]) => p + ' ' + l).join(', ') || 'none (no punches stored)'),
@@ -267,7 +308,8 @@ export async function handleAdmin(req, ctx, store, env = {}, nowMs = Date.now())
     if (typeof rec.enabled !== 'boolean' || !['test', 'live'].includes(rec.mode) || !['learn', 'pin', 'off'].includes(rec.ipPolicy) ||
         !Array.isArray(rec.allowedIps) || rec.allowedIps.some(x => typeof x !== 'string' || x.length > 45) ||
         !rec.allowedPins || typeof rec.allowedPins !== 'object' || Array.isArray(rec.allowedPins) ||
-        Object.entries(rec.allowedPins).some(([p, l]) => !/^[A-Za-z0-9]{1,24}$/.test(p) || typeof l !== 'string' || l.length > 40)) return json({ error: 'invalid field' }, 400);
+        Object.entries(rec.allowedPins).some(([p, l]) => !/^[A-Za-z0-9]{1,24}$/.test(p) || typeof l !== 'string' || l.length > 40) ||
+        !validForward(rec.forward)) return json({ error: 'invalid field' }, 400);
     rec.updatedAt = iso(nowMs);
     await store.setJSON('devices/' + sn, rec); return json(rec);
   }
