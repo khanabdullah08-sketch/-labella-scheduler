@@ -1,0 +1,66 @@
+{
+  "slug": "demo",
+  "status": "demo",
+  "backend": "v2",
+  "lang": "en",
+  "timezone": "Asia/Kolkata",
+  "defaultMenu": "standard",
+
+  "features": { "addons": true, "roomAssign": true, "adjustSession": true, "memberships": true, "liveRoster": true },
+
+  "brand": {
+    "name": "Aura Wellness & Spa",
+    "tagline": "Luxury Rituals for Body & Soul",
+    "themeColor": "#4a3728",
+    "refPrefix": "AW-",
+    "calendarProdId": "Aura Wellness & Spa",
+    "calendarUidDomain": "aurawellness",
+    "icsFilePrefix": "Aura_Booking_",
+    "csvFilePrefix": "aura_"
+  },
+
+  "colors": {
+    "brand": { "50": "#fdf8f4", "100": "#f5e9df", "200": "#e8cfc0", "500": "#9c6b4e", "600": "#7d5038", "800": "#4a3728", "900": "#2e2018" },
+    "sand":  { "50": "#faf8f5", "100": "#f3ece4", "200": "#e4d4c5", "800": "#5c4a3a" }
+  },
+
+  "seo": {
+    "title": "Book an Appointment | Aura Wellness & Spa, Delhi & Gurgaon",
+    "description": "Indulge in world-class spa therapies at Aura Wellness & Spa — South Extension, New Delhi and CyberHub, Gurgaon. Open 10:00 AM to 10:00 PM daily.",
+    "ogTitle": "Aura Wellness & Spa — Book Online",
+    "ogDescription": "Two luxury sanctuaries. Signature therapies, rejuvenating facials, Ayurvedic rituals and exclusive couple experiences."
+  },
+
+  "labels": {
+    "location": "Studio",
+    "locationPlural": "Studios",
+    "branchWord": "studio",
+    "selectLocationTitle": "Choose Your Studio",
+    "selectLocationSub": "Select the Aura studio nearest to you to begin your wellness journey.",
+    "serviceTitle": "Choose Your Treatment",
+    "serviceSub": "Explore our curated menu of therapies and rituals.",
+    "serviceSummary": "Treatment"
+  },
+
+  "locale": {
+    "currencySymbol": "₹",
+    "numberLocale": "en-IN",
+    "countryCode": "91",
+    "dialCode": "+91",
+    "phonePattern": "[6-9]\\d{9}",
+    "phoneError": "Please enter a valid 10-digit mobile number starting with 6, 7, 8 or 9.",
+    "phoneErrorStaff": "Enter a valid 10-digit mobile number."
+  },
+
+  "rules": {
+    "openMin": 600,
+    "closeMin": 1320,
+    "slotStep": 30,
+    "bufferMins": 0,
+    "leadMins": 30,
+    "holdMinutes": 7,
+    "bookingDays": 14,
+    "therapistMax": 20,
+    "digitalGstPercent": 0
+  }
+}

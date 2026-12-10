@@ -1,0 +1,281 @@
+{
+  "menuNames": {
+    "standard": "South Extension & CyberHub Menu"
+  },
+  "branches": [
+    {
+      "id": "south_ext",
+      "name": "Aura South Extension",
+      "shortName": "South Extension",
+      "city": "New Delhi",
+      "phone": "911140001001",
+      "address": "3rd Floor, Plaza One, South Extension Part II, New Delhi 110049",
+      "rooms": 8,
+      "menu": "standard"
+    },
+    {
+      "id": "cyberhub",
+      "name": "Aura CyberHub Gurgaon",
+      "shortName": "Gurgaon CyberHub",
+      "city": "Gurgaon",
+      "phone": "911240001002",
+      "address": "Level 2, CyberHub, DLF Cyber City, Sector 24, Gurugram 122002",
+      "rooms": 10,
+      "menu": "standard"
+    }
+  ],
+  "addons": [
+    { "id": "addon_aroma_upgrade", "name": "Aromatherapy Oil Upgrade",  "desc": "Upgrade your treatment with premium essential-oil blends.", "price": 500,  "durationAdd": 0  },
+    { "id": "addon_hot_towel",     "name": "Hot Towel Compress",        "desc": "Warm herb-infused towel wrap pre-treatment.",             "price": 300,  "durationAdd": 5  },
+    { "id": "addon_scalp_massage", "name": "Scalp Nourishment Ritual",  "desc": "Revitalising scalp massage with Bhringraj oil.",          "price": 700,  "durationAdd": 15 },
+    { "id": "addon_foot_scrub",    "name": "Mint Foot Scrub",           "desc": "Cooling peppermint scrub and foot soak.",                 "price": 500,  "durationAdd": 10 },
+    { "id": "addon_eye_mask",      "name": "Cooling Eye Gel Mask",      "desc": "De-puffing gel eye mask during your treatment.",          "price": 200,  "durationAdd": 0  }
+  ],
+  "memberships": [
+    {
+      "id": "mem_silver",
+      "name": "Aura Silver Pass",
+      "desc": "5 sessions of your choice — valid for 3 months.",
+      "sessions": 5,
+      "validityDays": 90,
+      "price": 12000
+    },
+    {
+      "id": "mem_gold",
+      "name": "Aura Gold Pass",
+      "desc": "10 sessions with complimentary scalp ritual — valid for 6 months.",
+      "sessions": 10,
+      "validityDays": 180,
+      "price": 22000
+    },
+    {
+      "id": "mem_platinum",
+      "name": "Aura Platinum Pass",
+      "desc": "Unlimited monthly visits (up to 4 per week) — valid for 1 year.",
+      "sessions": 48,
+      "validityDays": 365,
+      "price": 60000
+    }
+  ],
+  "menus": {
+    "standard": [
+      {
+        "id": "sig_four_hands",
+        "cat": "Signature",
+        "name": "Harmony in Four Hands",
+        "desc": "Two therapists working in seamless unison — the ultimate indulgence.",
+        "options": [
+          { "duration": 60,  "price": 7500  },
+          { "duration": 90,  "price": 11000 }
+        ]
+      },
+      {
+        "id": "sig_gold_ritual",
+        "cat": "Signature",
+        "name": "24K Gold Luminance Ritual",
+        "desc": "Gold-leaf-infused massage oil for radiant skin and deep relaxation.",
+        "options": [
+          { "duration": 75,  "price": 9500  },
+          { "duration": 105, "price": 13000 }
+        ]
+      },
+      {
+        "id": "sig_aqua_body",
+        "cat": "Signature",
+        "name": "Aqua Vitality Body Wrap",
+        "desc": "Marine algae wrap, hydrotherapy rinse and full-body massage.",
+        "options": [
+          { "duration": 90,  "price": 10000 }
+        ]
+      },
+      {
+        "id": "ther_deep_tissue",
+        "cat": "Therapeutic",
+        "name": "Deep Release (Deep Tissue)",
+        "desc": "Firm pressure targets stubborn knots and chronic muscle tension.",
+        "options": [
+          { "duration": 60,  "price": 3800  },
+          { "duration": 90,  "price": 5500  }
+        ]
+      },
+      {
+        "id": "ther_hot_stone",
+        "cat": "Therapeutic",
+        "name": "Volcanic Stone Therapy",
+        "desc": "Heated basalt stones melt tension and boost circulation.",
+        "options": [
+          { "duration": 60,  "price": 4200  },
+          { "duration": 90,  "price": 6000  }
+        ]
+      },
+      {
+        "id": "ther_thai_stretch",
+        "cat": "Therapeutic",
+        "name": "Thai Stretch & Balance",
+        "desc": "Traditional Thai stretching with acupressure for full-body relief.",
+        "options": [
+          { "duration": 60,  "price": 3800  },
+          { "duration": 90,  "price": 5200  }
+        ]
+      },
+      {
+        "id": "ther_sports",
+        "cat": "Therapeutic",
+        "name": "Athletic Recovery Massage",
+        "desc": "Percussive therapy, assisted stretching and deep-tissue for active lifestyles.",
+        "options": [
+          { "duration": 60,  "price": 4500  },
+          { "duration": 90,  "price": 6500  }
+        ]
+      },
+      {
+        "id": "relax_swedish",
+        "cat": "Relaxation",
+        "name": "Classic Swedish Retreat",
+        "desc": "Gentle flowing strokes calm the nervous system and aid restful sleep.",
+        "options": [
+          { "duration": 60,  "price": 3200  },
+          { "duration": 90,  "price": 4800  }
+        ]
+      },
+      {
+        "id": "relax_aroma",
+        "cat": "Relaxation",
+        "name": "Aura Aromatherapy Journey",
+        "desc": "Personalised essential-oil blend restores emotional balance and calm.",
+        "options": [
+          { "duration": 60,  "price": 3500  },
+          { "duration": 90,  "price": 5000  }
+        ]
+      },
+      {
+        "id": "relax_balinese",
+        "cat": "Relaxation",
+        "name": "Bali Bliss (Balinese)",
+        "desc": "Rhythmic kneading and acupressure inspired by Balinese temple rituals.",
+        "options": [
+          { "duration": 60,  "price": 3500  },
+          { "duration": 90,  "price": 5000  }
+        ]
+      },
+      {
+        "id": "ayur_abhyanga",
+        "cat": "Ayurvedic",
+        "name": "Abhyanga Restoration",
+        "desc": "Warm Ayurvedic herbal oil poured in long flowing strokes to release deep fatigue.",
+        "options": [
+          { "duration": 60,  "price": 3800  },
+          { "duration": 90,  "price": 5500  }
+        ]
+      },
+      {
+        "id": "ayur_potli",
+        "cat": "Ayurvedic",
+        "name": "Potli Herb Compress",
+        "desc": "Heated muslin pouches packed with Ayurvedic herbs and rice ease joint pain.",
+        "options": [
+          { "duration": 60,  "price": 4200  },
+          { "duration": 90,  "price": 6000  }
+        ]
+      },
+      {
+        "id": "ayur_shirodhara",
+        "cat": "Ayurvedic",
+        "name": "Shirodhara Mind Melt",
+        "desc": "Continuous warm oil stream on the third eye for profound mental stillness.",
+        "options": [
+          { "duration": 45,  "price": 4500  },
+          { "duration": 60,  "price": 5500  }
+        ]
+      },
+      {
+        "id": "facial_glow",
+        "cat": "Facials",
+        "name": "Luminous Glow Facial",
+        "desc": "Vitamin-C brightening treatment with ultrasonic cleansing and LED therapy.",
+        "options": [
+          { "duration": 60,  "price": 4000  },
+          { "duration": 90,  "price": 5500  }
+        ]
+      },
+      {
+        "id": "facial_hydra",
+        "cat": "Facials",
+        "name": "HydraBoost Deep Moisture Facial",
+        "desc": "Hyaluronic acid infusion and oxygen mist for instantly plump, dewy skin.",
+        "options": [
+          { "duration": 60,  "price": 4500  },
+          { "duration": 90,  "price": 6000  }
+        ]
+      },
+      {
+        "id": "facial_anti_age",
+        "cat": "Facials",
+        "name": "Age Reversal Luxury Facial",
+        "desc": "Collagen peptide mask, jade roller and microcurrent lift for a sculpted visage.",
+        "options": [
+          { "duration": 90,  "price": 7500  }
+        ]
+      },
+      {
+        "id": "facial_mens",
+        "cat": "Facials",
+        "name": "Gentleman's Grooming Facial",
+        "desc": "Charcoal purification, shave-line soothing and matte finish for men.",
+        "options": [
+          { "duration": 45,  "price": 3000  },
+          { "duration": 60,  "price": 3800  }
+        ]
+      },
+      {
+        "id": "tgt_reflexology",
+        "cat": "Targeted",
+        "name": "Sole to Soul (Reflexology)",
+        "desc": "Targeted pressure on reflex zones of the feet for whole-body healing.",
+        "options": [
+          { "duration": 45,  "price": 2500  },
+          { "duration": 60,  "price": 3200  }
+        ]
+      },
+      {
+        "id": "tgt_head_neck",
+        "cat": "Targeted",
+        "name": "Head & Neck De-stress",
+        "desc": "Focused therapy for digital fatigue, tension headaches and stiff neck.",
+        "options": [
+          { "duration": 30,  "price": 1500  },
+          { "duration": 45,  "price": 2200  }
+        ]
+      },
+      {
+        "id": "couple_hot_stone",
+        "cat": "Couples",
+        "name": "Stone & Serenity (For Two)",
+        "desc": "Side-by-side hot stone experience with champagne welcome.",
+        "options": [
+          { "duration": 60,  "price": 9500  },
+          { "duration": 90,  "price": 13000 }
+        ]
+      },
+      {
+        "id": "couple_signature",
+        "cat": "Couples",
+        "name": "Aura Signature Couple Ritual",
+        "desc": "Full-body exfoliation, synchronised aromatherapy massage and herbal bath soak.",
+        "options": [
+          { "duration": 90,  "price": 15000 },
+          { "duration": 120, "price": 20000 }
+        ]
+      },
+      {
+        "id": "couple_twilight",
+        "cat": "Couples",
+        "name": "Twilight Escape for Two",
+        "desc": "Private suite: rose petal foot bath, couples massage and chilled mocktails.",
+        "options": [
+          { "duration": 90,  "price": 14000 }
+        ]
+      }
+    ]
+  }
+}
