@@ -2,60 +2,60 @@
  * Platform-neutral: every handler takes (Request, { ip }, store, env, nowMs) and returns a Response, so the
  * Netlify functions are thin wrappers and the tests run with an in-memory store.
  *
- * Store keys (Netlify Blobs site store, strong consistency):
- *   devices/<SN>             device registry record (admin API; devices.seed.mjs is the fallback)
- *   state/<SN>               last contact, firmware, network history, counters, rate-limit window (private)
+ * Store keys (Netlify Blobs site store, strong consistency). All private; nothing here is served publicly except
+ * the connectivity summary on /status.
+ *   devices/<SN>             device registry record (admin API; devices.seed.mjs holds synthetic examples only)
+ *   state/<SN>               last contact, firmware, network history, counters, per-day reliability records
  *   secrets/<SN>             per-device secret used to sign forwards (never displayed)
  *   events/<SN>/<hash>       one attendance punch (device user ID, time, status, verify mode); hash = dedupe key
  *   pending/<SN>/<hash>      marker: punch stored but not yet accepted by the database (retried by the monitor)
- *   health/<SN>              monitor result: state, since, 5-minute slot history, alert state
- *   cmd/<SN>/<id>            remote command (queued -> sent -> done / failed / expired)
- *   audit/<SN>/<ts>-<n>      admin actions and command results
- *   monitor/last-run         monitor self-health
+ *   health/<SN>              monitor result: state, history, per-day slots, alert state, summaries sent
+ *   cmd/<SN>/<id>            remote command (queued -> sent -> done / failed / expired), with observed effect
+ *   ipconf/<sha256(token)>   one-time branch network confirmation (token itself never stored)
+ *   audit/<SN|_system>/<ts>  admin actions, network changes, command results
+ *   monitor/last-run, monitor/days, monitor/watchdog   monitor self-health
+ *   config/telegram          linked Telegram chat (the bot token stays in the environment)
  *
- * Durability: a punch is acknowledged to the machine only after it is stored here (durable, strongly consistent).
- * Delivery to the database is then attempted at once and retried by the scheduled monitor until the database has
- * accepted it; the database decides what each punch may do (idempotent by event key).
- *
- * Never stored: fingerprint templates, face / photo data, user names, operation-log content. Those tables are
- * never requested from the device (TransFlag = AttLog only) and are dropped unread if one arrives anyway. */
+ * Durability: a punch is acknowledged to the machine only after it is stored. Delivery to the database is attempted
+ * at once and retried by the monitor until the database has accepted it (idempotent by event key).
+ * Never stored: fingerprint templates, face / photo data, user names, operation-log content. */
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { SEED_DEVICES } from '../devices.seed.mjs';
 
-export const MAX_BODY = 256 * 1024;      // one upload batch; fingerprint / photo payloads are far larger and refused
-export const RATE_PER_MIN = 120;         // per device, on top of Netlify's per-IP rate-limit rule
+export const MAX_BODY = 256 * 1024;
+export const RATE_PER_MIN = 120;
 export const HEARTBEAT_SECS = 60;        // requested interval; measured on the K40 Pro: 60-70 s
-export const ONLINE_MAX_S = 150;         // ~2 missed heartbeats
-export const OFFLINE_AFTER_S = 300;      // 5 minutes without any contact
+export const ONLINE_MAX_S = 150;         // a gap longer than this is a disconnection
+export const OFFLINE_AFTER_S = 300;
 export const MAX_EVENTS_PER_UPLOAD = 500;
 export const MONITOR_EVERY_MIN = 5;
-export const SLOT_DAYS = 8;              // health history kept: 8 days of 5-minute slots
-const ALERT_BAD = ['offline', 'rejected', 'forwarding_failed'];
-const COMMANDS = ['INFO', 'CHECK', 'REBOOT', 'ATTLOG_RESYNC'];   // verified-safe set; no firmware, reset, delete or template commands
+export const SLOT_DAYS = 8;
+const DAYS_KEPT = 14;
+const CRITICAL = ['rejected', 'forwarding_failed'];        // alerted 24 h a day
+const NON_CRITICAL = ['offline', 'delayed'];               // alerted inside branch hours only (always recorded)
+const PENDING_ALERT_S = 1800;
+const COMMANDS = ['INFO', 'CHECK', 'REBOOT', 'ATTLOG_RESYNC'];   // never: firmware, reset, delete, user / template transfer
 
 export const DEVICE_DEFAULTS = {
-  enabled: false,            // a device answers only after it is explicitly enabled
+  enabled: false,
   mode: 'test',              // test = only allowedPins are stored; live = every staff ID is stored and forwarded
   tenant: null, branch: null, label: '',
   requireHttps: true,
-  ipPolicy: 'learn',         // learn = pin the first public IP seen | pin = only allowedIps | off
+  ipPolicy: 'pin',           // only allowedIps; a new address is approved through a branch confirmation (never learned)
   allowedIps: [],            // exact IPs or IPv4 CIDR blocks
-  allowedPins: {},           // test mode: device user ID -> label; other IDs are counted, not stored
-  tzOffsetMin: 330,          // device clock offset from UTC (India = +5:30)
-  maxFutureMin: 10,          // punches further ahead are still stored, but counted as clock drift
-  opHours: null,             // { open: 600, close: 1320 } local minutes: uptime is measured and alerts raised only inside;
-                             // remote restart is refused inside these hours
-  allowCommands: [],         // remote commands this machine may receive; add one only after it was verified on the demo machine
-  forward: null              // { url: 'https://<ref>.supabase.co', anonKeyEnv: '<NAME>_ANON_KEY' } of the branch's database
+  allowedPins: {},
+  tzOffsetMin: 330,
+  maxFutureMin: 10,
+  opHours: null,             // { open: 660, close: 1470 } local minutes, close may pass midnight (<= open + 1440)
+  allowCommands: [],         // remote commands this machine may receive (each verified on the demo machine first)
+  forward: null              // { url: 'https://<ref>.supabase.co', anonKeyEnv: '<NAME>_ANON_KEY' }
 };
 const EDITABLE = Object.keys(DEVICE_DEFAULTS);
 
-const text = (body, status = 200) => new Response(body, {
-  status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' }
-});
-const json = (body, status = 200) => new Response(JSON.stringify(body, null, 2), {
-  status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' }
-});
+const HDR = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' };
+const text = (body, status = 200) => new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...HDR } });
+const json = (body, status = 200) => new Response(JSON.stringify(body, null, 2), { status, headers: { 'Content-Type': 'application/json', ...HDR } });
+const html = (body, status = 200) => new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'", 'Referrer-Policy': 'no-referrer', ...HDR } });
 export const notFound = () => text('Not found', 404);
 
 const validSn = sn => /^[A-Z0-9]{6,32}$/i.test(sn || '');
@@ -65,6 +65,9 @@ async function keys(store, prefix, max = 1000) { try { return (await store.list(
 const iso = ms => new Date(ms).toISOString();
 const sha = s => createHash('sha256').update(s).digest('hex');
 const mask = sn => '…' + String(sn).slice(-6);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const dur = s => { s = Math.max(0, Math.round(s)); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; };
+const credits = (requests, ms) => Math.round((requests * 2 / 10000 + ms / 3600000 * 10) * 100) / 100;   // Netlify: 2 / 10k requests, 10 / GB-hour (1 GB functions)
 async function audit(store, sn, nowMs, action, detail = {}) {
   try { await store.setJSON('audit/' + sn + '/' + iso(nowMs) + '-' + randomInt(1e6), { at: iso(nowMs), action, ...detail }); } catch { /* */ }
 }
@@ -95,10 +98,17 @@ const VERIFY = { 0: 'password', 1: 'fingerprint', 2: 'card', 3: 'password', 4: '
 function clientIp(req, ctx) { return (ctx && ctx.ip) || req.headers.get('x-nf-client-connection-ip') || ''; }
 function overHttps(req, url) { return url.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https'; }
 const localMin = (ms, tz) => { const d = new Date(ms + tz * 60000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
-export const inHours = (dev, ms) => !!(dev.opHours && Number.isFinite(dev.opHours.open) && Number.isFinite(dev.opHours.close) &&
-  (m => m >= dev.opHours.open && m < dev.opHours.close)(localMin(ms, dev.tzOffsetMin)));
+export const localDate = (ms, tz) => new Date(ms + tz * 60000).toISOString().slice(0, 10);
+const dayStartMs = (d, tz) => Date.parse(d + 'T00:00:00Z') - tz * 60000;
+export const inHours = (dev, ms) => {
+  const h = dev.opHours; if (!h || !Number.isFinite(h.open) || !Number.isFinite(h.close)) return false;
+  const m = localMin(ms, dev.tzOffsetMin); return (m >= h.open && m < h.close) || m + 1440 < h.close;
+};
+/* calls fn(localDate, insideHours, seconds) for each minute between two instants (at most 8 days) */
+function spread(dev, fromMs, toMs, fn) {
+  for (let t = fromMs, n = 0; t < toMs && n < SLOT_DAYS * 1440; t += 60000, n++) fn(localDate(t, dev.tzOffsetMin), inHours(dev, t), Math.min(60, (toMs - t) / 1000));
+}
 
-/* heartbeat INFO: "firmware,users,fingerprints,records,deviceIp,..." — counts and versions only */
 export function parseInfo(info) {
   const p = String(info || '').split(',');
   if (p.length < 5) return null;
@@ -124,16 +134,20 @@ export function deviceOptions(sn) {
   ].join('\n') + '\n';
 }
 
-/* ATTLOG line: PIN \t YYYY-MM-DD HH:MM:SS \t status \t verify \t workcode ...
-   Every well-formed line is kept (old and clock-drifted punches too): the database decides what they may do. */
+/* ATTLOG line: PIN \t YYYY-MM-DD HH:MM:SS \t status \t verify ... Every well-formed line is kept. */
 export function parseAttlog(body, dev, nowMs) {
-  const out = { events: [], old: 0, future: 0, bad: 0, over: 0 };
+  const out = { events: [], old: 0, future: 0, bad: 0, over: 0, shape: null };
   const lines = String(body || '').split(/\r?\n/).filter(l => l.trim());
   lines.forEach((line, i) => {
     if (i >= MAX_EVENTS_PER_UPLOAD) { out.over++; return; }
     const f = line.split('\t').map(s => s.trim());
     const pin = f[0], time = f[1] || '';
-    if (!/^[A-Za-z0-9]{1,24}$/.test(pin || '') || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)) { out.bad++; return; }
+    if (!/^[A-Za-z0-9]{1,24}$/.test(pin || '') || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)) {
+      out.bad++;
+      // diagnosis without data: field names kept, every value and digit masked
+      if (!out.shape) out.shape = line.slice(0, 160).replace(/=[^\t ]*/g, '=…').replace(/\d/g, '9');
+      return;
+    }
     const utc = Date.parse(time.replace(' ', 'T') + 'Z') - dev.tzOffsetMin * 60000;
     if (!Number.isFinite(utc)) { out.bad++; return; }
     if (nowMs - utc > 72 * 3600000) out.old++;
@@ -144,8 +158,6 @@ export function parseAttlog(body, dev, nowMs) {
 }
 export const eventKey = (sn, e) => sha([sn, e.pin, e.time, e.status, e.verify].join('|')).slice(0, 40);
 
-/* The secret is created here and never leaves the receiver. Only its sha256 is written to the private function log,
-   for an admin to provision in the branch database (biometric_set_device_secret) before anything is accepted. */
 export async function deviceSecret(store, sn) {
   const cur = await getJSON(store, 'secrets/' + sn);
   if (cur && cur.secret) return cur.secret;
@@ -178,27 +190,67 @@ export async function forwardPunch(store, dev, key, e, fetchImpl, env = {}) {
 }
 const validForward = f => f === null || (f && typeof f === 'object' && /^https:\/\/[a-z0-9]{10,40}\.supabase\.co\/?$/.test(f.url || '') &&
   ((typeof f.anonKey === 'string' && f.anonKey.length > 20 && f.anonKey.length < 1000) || ANON_ENV.test(f.anonKeyEnv || '')));
-const validHours = h => h === null || (h && Number.isInteger(h.open) && Number.isInteger(h.close) && h.open >= 0 && h.close <= 1440 && h.open < h.close);
+const validHours = h => h === null || (h && Number.isInteger(h.open) && Number.isInteger(h.close) && h.open >= 0 && h.open < 1440 && h.close > h.open && h.close <= h.open + 1440);
 
-/* deliver one stored punch; updates the event and its pending marker */
+/* per-day reliability record (device-to-receiver measured from real requests; never filled in by the monitor) */
+function dayRec(st, d) {
+  st.days = st.days || {};
+  if (!st.days[d]) {
+    st.days[d] = { req: 0, ms: 0, hb: 0, hbIntSum: 0, hbIntN: 0, hbIntMax: 0, outages: 0, unexplained: 0, downS: 0, downOpS: 0,
+                   longestS: 0, recoveries: [], ipChanges: 0, rejected: {}, fwdOk: 0, fwdFail: 0, fwdLatMaxS: 0 };
+    for (const k of Object.keys(st.days).sort().slice(0, -DAYS_KEPT)) delete st.days[k];
+  }
+  return st.days[d];
+}
+const bumpOn = (st, k, n = 1) => { st.counts = st.counts || {}; st.counts[k] = (st.counts[k] || 0) + n; };
+
 async function deliver(store, dev, key, rec, fetchImpl, env, nowMs, st) {
   const hash = key.split('/').pop();
   const r = await rpc(store, dev, 'biometric_checkin', { p_event_key: hash, p_pin: rec.pin, p_punched_at: rec.utc }, fetchImpl, env);
   rec.attempts = (rec.attempts || 0) + 1; rec.lastAttemptAt = iso(nowMs);
+  const d = st ? dayRec(st, localDate(nowMs, dev.tzOffsetMin)) : null;
   if (r.ok) {
     rec.fwd = r.out; rec.fwdAt = iso(nowMs); delete rec.lastError;
     await store.setJSON(key, rec); await del(store, 'pending/' + dev.sn + '/' + hash);
-    if (st) { st.lastForwardOkAt = iso(nowMs); bumpOn(st, 'fwd_' + r.out.replace(/[^a-z_]/g, '')); }
+    if (st) {
+      st.lastForwardOkAt = iso(nowMs); bumpOn(st, 'fwd_' + r.out.replace(/[^a-z_]/g, ''));
+      d.fwdOk++; d.fwdLatMaxS = Math.max(d.fwdLatMaxS, Math.round((nowMs - Date.parse(rec.receivedAt)) / 1000));
+    }
     return true;
   }
   rec.lastError = r.why; await store.setJSON(key, rec);
-  if (st) { st.lastForwardFailAt = iso(nowMs); st.lastForwardError = r.why; bumpOn(st, 'fwd_failed'); }
+  if (st) { st.lastForwardFailAt = iso(nowMs); st.lastForwardError = r.why; bumpOn(st, 'fwd_failed'); d.fwdFail++; }
   return false;
 }
-const bumpOn = (st, k, n = 1) => { st.counts = st.counts || {}; st.counts[k] = (st.counts[k] || 0) + n; };
+
+/* ------------------------------------------------------------------ notifications (Telegram and / or webhook) */
+const TG_TOKEN = /^\d{5,15}:[A-Za-z0-9_-]{30,60}$/;
+async function telegram(env, fetchImpl, method, body) {
+  if (!TG_TOKEN.test(env.TELEGRAM_BOT_TOKEN || '')) return null;
+  try {
+    const r = await fetchImpl('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/' + method, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(6000) });
+    const out = await r.json().catch(() => null);
+    return out && out.ok ? out.result : null;
+  } catch { return null; }   // never log the error: the request URL contains the bot token
+}
+export async function notify(store, env, fetchImpl, msg) {
+  console.log('[alert] ' + msg.slice(0, 300));
+  let delivered = false;
+  const cfg = await getJSON(store, 'config/telegram');
+  const chat = env.TELEGRAM_CHAT_ID || (cfg && cfg.chatId);
+  if (chat && await telegram(env, fetchImpl, 'sendMessage', { chat_id: chat, text: msg.slice(0, 3900), disable_web_page_preview: true })) delivered = true;
+  if (/^https:\/\//.test(env.ALERT_WEBHOOK_URL || '')) {
+    try { const r = await fetchImpl(env.ALERT_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: msg }), signal: AbortSignal.timeout(6000) }); delivered = r.ok || delivered; }
+    catch { /* */ }
+  }
+  return delivered;
+}
+const who = dev => (dev.label || 'machine ' + mask(dev.sn)) + ' [' + (dev.tenant || '-') + ' / ' + (dev.branch || '-') + ']';
 
 /* ------------------------------------------------------------------ /iclock/* */
 export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()) {
+  const t0 = Date.now();
   const url = new URL(req.url);
   const sn = (url.searchParams.get('SN') || '').trim();
   const route = url.pathname.replace(/\/+$/, '').split('/').pop().toLowerCase();
@@ -207,39 +259,51 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
   if (!dev || !dev.enabled) { console.log('[iclock] unknown or disabled device refused'); return notFound(); }
 
   const st = (await getJSON(store, 'state/' + sn)) || {};
+  if (!st.recordingSince) st.recordingSince = iso(nowMs);
+  const day = dayRec(st, localDate(nowMs, dev.tzOffsetMin));
   const bump = (k, n = 1) => bumpOn(st, k, n);
-  const save = async () => { try { await store.setJSON('state/' + sn, st); } catch { /* status is best effort */ } };
+  const save = async () => { day.req++; day.ms += Date.now() - t0; try { await store.setJSON('state/' + sn, st); } catch { /* best effort */ } };
   const refuse = async (why, res = notFound()) => {
     st.refused = st.refused || {}; st.refused[why] = (st.refused[why] || 0) + 1;
+    day.rejected[why] = (day.rejected[why] || 0) + 1;
     st.lastRefused = { at: iso(nowMs), why, route };
-    if (why === 'ip_not_allowed' || why === 'ip_changed') st.lastRefusedIp = ip;     // private: lets an admin approve it remotely
+    if (why === 'ip_not_allowed') {
+      if (st.lastRefusedIp !== ip) { st.lastRefusedIp = ip; st.lastRefusedIpAt = iso(nowMs); }   // private: approved only after branch confirmation
+    }
     console.log('[iclock] refused ' + why + ' ' + route + ' …' + sn.slice(-6));
     await save(); return res;
   };
 
   if (dev.requireHttps && !overHttps(req, url)) return refuse('not_https');
-  if (dev.allowedIps.length) { if (!ipAllowed(ip, dev.allowedIps)) return refuse('ip_not_allowed'); }
-  else if (dev.ipPolicy === 'pin') return refuse('ip_not_allowed');
-  else if (dev.ipPolicy === 'learn') {
-    if (st.learnedIp && st.learnedIp !== ip) return refuse('ip_changed');
-    if (!st.learnedIp && ip) st.learnedIp = ip;
-  }
+  if (!ipAllowed(ip, dev.allowedIps || [])) return refuse('ip_not_allowed');
   const win = Math.floor(nowMs / 60000);
   st.rl = st.rl && st.rl.w === win ? { w: win, n: st.rl.n + 1 } : { w: win, n: 1 };
   if (st.rl.n > RATE_PER_MIN) return refuse('rate_limited', text('Too many requests', 429));
   if (Number(req.headers.get('content-length') || 0) > MAX_BODY) return refuse('too_large', text('Payload too large', 413));
 
-  // network and connectivity history (private)
+  // connectivity history: a gap longer than ONLINE_MAX_S is a disconnection; downtime = gap minus one heartbeat
   if (st.lastSeen) {
-    const gap = Math.round((nowMs - Date.parse(st.lastSeen)) / 1000);
-    if (gap > ONLINE_MAX_S) { st.gaps = [...(st.gaps || []), { at: iso(nowMs), s: gap }].slice(-50); bump('reconnects'); }
+    const last = Date.parse(st.lastSeen), gap = Math.round((nowMs - last) / 1000);
+    if (gap > ONLINE_MAX_S) {
+      const explained = st.lastRebootSentAt && Math.abs(Date.parse(st.lastRebootSentAt) - last) < 300000;
+      st.gaps = [...(st.gaps || []), { at: iso(nowMs), s: gap, explained: !!explained }].slice(-50); bump('reconnects');
+      spread(dev, last + HEARTBEAT_SECS * 1000, nowMs, (d, inside, s) => { const r = dayRec(st, d); r.downS += s; if (inside) r.downOpS += s; });
+      day.outages++; if (!explained) day.unexplained++;
+      day.longestS = Math.max(day.longestS, gap); day.recoveries = [...day.recoveries, gap].slice(-30);
+    }
   }
-  if (ip && st.lastIp !== ip) { st.ipHistory = [...(st.ipHistory || []), { ip, from: iso(nowMs) }].slice(-20); if (st.lastIp) bump('ip_changes'); st.lastIp = ip; }
+  if (ip && st.lastIp !== ip) {
+    st.ipHistory = [...(st.ipHistory || []), { ip, from: iso(nowMs) }].slice(-20);
+    if (st.lastIp) { bump('ip_changes'); day.ipChanges++; }
+    st.lastIp = ip;
+  }
   st.lastSeen = iso(nowMs); st.https = overHttps(req, url); st.lastRoute = route;
-  console.log('[iclock] ' + req.method + ' ' + route + ' table=' + (url.searchParams.get('table') || '-') + ' …' + sn.slice(-6));
+  if (st.effect && nowMs - Date.parse(st.effect.sentAt) > 15 * 60000) delete st.effect;
+  console.log('[iclock] ' + req.method + ' ' + route + ' table=' + (url.searchParams.get('table') || url.searchParams.get('tablename') || '-') + ' …' + sn.slice(-6));
 
   if (req.method === 'GET' && (route === 'cdata' || route === 'push')) {
     st.handshakeAt = st.lastSeen; bump('handshake');
+    if (st.effect && ['REBOOT', 'CHECK'].includes(st.effect.command)) await noteEffect(store, sn, st, nowMs, { handshakeAfterS: Math.round((nowMs - Date.parse(st.effect.sentAt)) / 1000) });
     const ua = req.headers.get('user-agent') || '';
     st.caps = { ...(st.caps || {}), pushver: (url.searchParams.get('pushver') || '').slice(0, 20) || null, userAgent: ua.slice(0, 80),
       authorizationHeader: req.headers.has('authorization'), cookie: req.headers.has('cookie'),
@@ -253,8 +317,13 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
       if (st.info && st.info.firmware && st.info.firmware !== info.firmware) st.fwHistory = [...(st.fwHistory || []), { from: st.info.firmware, to: info.firmware, at: iso(nowMs) }].slice(-10);
       st.info = info;
     }
-    st.lastHeartbeatAt = iso(nowMs); bump('heartbeat');
-    const line = await nextCommand(store, sn, nowMs);
+    if (st.lastHeartbeatAt) {
+      const int = Math.round((nowMs - Date.parse(st.lastHeartbeatAt)) / 1000);
+      day.hbIntSum += int; day.hbIntN++; day.hbIntMax = Math.max(day.hbIntMax, int);
+    }
+    st.lastHeartbeatAt = iso(nowMs); bump('heartbeat'); day.hb++;
+    await watchdog(store, env, st, nowMs);
+    const line = await nextCommand(store, dev, st, nowMs);
     await save(); return text(line || 'OK');
   }
   if (req.method === 'GET' && route === 'ping') { bump('ping'); await save(); return text('OK'); }
@@ -272,9 +341,10 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
   if (req.method === 'POST' && (route === 'cdata' || route === 'querydata')) {
     const body = await req.text();
     if (body.length > MAX_BODY) return refuse('too_large', text('Payload too large', 413));
-    const table = (url.searchParams.get('table') || route).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
-    if (table === 'ATTLOG') {
+    const table = (url.searchParams.get('table') || url.searchParams.get('tablename') || route).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
+    if (table === 'ATTLOG' || table === 'TRANSACTION') {
       const r = parseAttlog(body, dev, nowMs);
+      if (r.shape) console.log('[iclock] unparsed attendance line shape (' + route + '): ' + r.shape);
       let fresh = 0, dup = 0, other = 0;
       const fetchImpl = env.fetch || globalThis.fetch;
       try {
@@ -291,15 +361,19 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
           if (rec.fwd === 'pending' && dev.forward) await deliver(store, dev, key, rec, fetchImpl, env, nowMs, st);
         }
       } catch (err) {
-        // storage failed: do NOT acknowledge, the machine keeps the punches and resends them
         console.log('[iclock] store failed ' + (err && err.name)); bump('store_failed'); await save();
-        return text('Storage unavailable, retry', 503);
+        return text('Storage unavailable, retry', 503);    // not acknowledged: the machine keeps the punches and resends
       }
       bump('events_new', fresh); bump('events_duplicate', dup); bump('events_too_old', r.old);
       bump('events_future', r.future); bump('events_malformed', r.bad + r.over); bump('events_pin_not_allowed', other);
       if (fresh) st.lastEventAt = iso(nowMs);
+      if (st.effect && st.effect.command === 'ATTLOG_RESYNC') {
+        const e = st.effect.seen || { lines: 0, new: 0, duplicate: 0 };
+        st.effect.seen = { lines: e.lines + r.events.length + r.bad, new: e.new + fresh, duplicate: e.duplicate + dup };
+        await noteEffect(store, sn, st, nowMs, { upload: st.effect.seen, route }, true);
+      }
       await save();
-      return text('OK: ' + (fresh + dup + other + r.bad));        // durably accepted (delivery retried by the monitor)
+      return text('OK: ' + (fresh + dup + other + r.bad));
     }
     bump('dropped_' + table.toLowerCase()); await save();   // content discarded unread
     return text('OK');
@@ -307,34 +381,73 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
   bump('other'); await save(); return text('OK');
 }
 
+/* the monitor cannot report its own death: the machine's heartbeats check it every 10 minutes */
+async function watchdog(store, env, st, nowMs) {
+  if (env.MONITOR_ENABLED !== '1') return;
+  if (st.wdAt && nowMs - Date.parse(st.wdAt) < 600000) return;
+  st.wdAt = iso(nowMs);
+  const last = await getJSON(store, 'monitor/last-run'), wd = (await getJSON(store, 'monitor/watchdog')) || {};
+  const ageMin = last ? Math.round((nowMs - Date.parse(last.at)) / 60000) : null;
+  if ((ageMin === null || ageMin > 20) && (!wd.alertedAt || nowMs - Date.parse(wd.alertedAt) > 6 * 3600000)) {
+    wd.alertedAt = iso(nowMs);
+    wd.delivered = await notify(store, env, env.fetch || globalThis.fetch, 'MONITORING STOPPED: the scheduled health check has not run for ' +
+      (ageMin === null ? 'its first time yet' : ageMin + ' min') + '. Machines are still connecting; alerts may be missed until it recovers.');
+    await store.setJSON('monitor/watchdog', wd);
+  }
+}
+
 /* ------------------------------------------------------------------ remote commands */
 const cmdLine = c => c.command === 'ATTLOG_RESYNC' ? 'DATA QUERY ATTLOG StartTime=' + c.from + '\tEndTime=' + c.to : c.command;
-async function nextCommand(store, sn, nowMs) {
+async function nextCommand(store, dev, st, nowMs) {
+  const sn = dev.sn;
   const list = (await Promise.all((await keys(store, 'cmd/' + sn + '/', 200)).map(k => getJSON(store, k)))).filter(Boolean)
     .filter(c => c.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const c of list) {
     if (Date.parse(c.expiresAt) <= nowMs) { c.status = 'expired'; await store.setJSON('cmd/' + sn + '/' + c.id, c); await audit(store, sn, nowMs, 'command_expired', { id: c.id, command: c.command }); continue; }
+    if (c.notBefore && nowMs < Date.parse(c.notBefore)) continue;
+    if (c.command === 'REBOOT' && (!dev.opHours || inHours(dev, nowMs))) continue;          // never during branch hours
+    if (!(dev.allowCommands || []).includes(c.command)) continue;
     c.status = 'sent'; c.sentAt = iso(nowMs); await store.setJSON('cmd/' + sn + '/' + c.id, c);
+    st.effect = { id: c.id, command: c.command, sentAt: c.sentAt };
+    if (c.command === 'REBOOT') st.lastRebootSentAt = c.sentAt;
+    await audit(store, sn, nowMs, 'command_sent', { id: c.id, command: c.command });
     return 'C:' + c.id + ':' + cmdLine(c);
   }
   return null;
 }
-const INFO_KEYS = /^(~?DeviceName|FWVersion|FirmVer|PushVersion|UserCount|FPCount|TransactionCount|FaceCount|MaxAttLogCount|MaxUserCount|MaxFingerCount|~ZKFPVersion|IPAddress|MAC|NetMask|GATEIPAddress|DNS|Platform|~SerialNumber)$/i;
+async function noteEffect(store, sn, st, nowMs, effect, keep = false) {
+  const c = await getJSON(store, 'cmd/' + sn + '/' + st.effect.id);
+  if (c) {
+    c.effect = { ...(c.effect || {}), ...effect, at: iso(nowMs) };
+    c.verified = c.status === 'done' || c.command === 'REBOOT';   // a restart answers before it restarts, or not at all
+    await store.setJSON('cmd/' + sn + '/' + c.id, c);
+    await audit(store, sn, nowMs, 'command_effect', { id: c.id, command: c.command, effect: c.effect });
+  }
+  if (!keep) delete st.effect;
+}
+const INFO_KEYS = /^(~?DeviceName|FWVersion|FirmVer|PushVersion|UserCount|FPCount|TransactionCount|FaceCount|MaxAttLogCount|MaxUserCount|MaxFingerCount|~ZKFPVersion|IPAddress|MAC|NetMask|GATEIPAddress|DNS|Platform|~SerialNumber|~Platform|~OEMVendor)$/i;
 async function ackCommands(store, sn, body, nowMs, st) {
-  const lines = String(body).split(/\r?\n/);
   let cur = null;
-  for (const line of lines) {
-    const m = /^ID=(\d{1,10})&Return=(-?\d{1,6})&CMD=([A-Z ]{1,20})/i.exec(line.trim());
+  for (const raw of String(body).split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^ID=(\d{1,10})&Return=(-?\d{1,6})&CMD=([A-Z ]{1,20})/i.exec(line);
     if (m) {
       cur = await getJSON(store, 'cmd/' + sn + '/' + m[1]);
       if (!cur || cur.status !== 'sent') { cur = null; bumpOn(st, 'command_replies_ignored'); continue; }   // unknown, replayed or late
       cur.status = +m[2] === 0 ? 'done' : 'failed'; cur.returnCode = +m[2]; cur.ackAt = iso(nowMs);
+      if (cur.command === 'INFO') cur.verified = false;
       await store.setJSON('cmd/' + sn + '/' + cur.id, cur);
       await audit(store, sn, nowMs, 'command_' + cur.status, { id: cur.id, command: cur.command, returnCode: cur.returnCode });
       continue;
     }
-    const kv = /^([~A-Za-z]+)=(.{0,80})$/.exec(line.trim());
-    if (cur && cur.command === 'INFO' && kv && INFO_KEYS.test(kv[1])) { st.deviceInfo = { ...(st.deviceInfo || {}), [kv[1].replace('~', '')]: kv[2], at: iso(nowMs) }; }
+    // INFO answers come as key=value lines (also '&'-separated on some firmware); only whitelisted keys are kept
+    if (cur && cur.command === 'INFO') for (const part of line.split('&')) {
+      const kv = /^([~A-Za-z]+)=(.{0,80})$/.exec(part.trim());
+      if (kv && INFO_KEYS.test(kv[1])) {
+        st.deviceInfo = { ...(st.deviceInfo || {}), [kv[1].replace('~', '')]: kv[2], at: iso(nowMs) };
+        if (!cur.verified) { cur.verified = cur.status === 'done'; cur.effect = { infoReceived: true, at: iso(nowMs) }; await store.setJSON('cmd/' + sn + '/' + cur.id, cur); }
+      }
+    }
   }
 }
 
@@ -343,7 +456,9 @@ export function computeHealth(dev, st, pending, nowMs) {
   if (!dev.enabled) return { state: 'disabled', why: 'device disabled' };
   if (!st.lastSeen) return { state: 'offline', why: 'never connected' };
   const ago = Math.round((nowMs - Date.parse(st.lastSeen)) / 1000);
-  if (st.lastRefused && Date.parse(st.lastRefused.at) > Date.parse(st.lastSeen)) return { state: 'rejected', why: 'connected but rejected: ' + st.lastRefused.why };
+  if (st.lastRefused && Date.parse(st.lastRefused.at) > Date.parse(st.lastSeen))
+    return { state: 'rejected', why: st.lastRefused.why === 'ip_not_allowed' ? 'public IP changed: the machine connects from an address that is not approved'
+      : 'connected but rejected: ' + st.lastRefused.why };
   if (ago > OFFLINE_AFTER_S) return { state: 'offline', why: 'no contact for ' + Math.round(ago / 60) + ' min' };
   if (pending.count && pending.oldestAgeS > 600 && st.lastForwardFailAt && (!st.lastForwardOkAt || st.lastForwardFailAt > st.lastForwardOkAt))
     return { state: 'forwarding_failed', why: pending.count + ' punch(es) not accepted by the database: ' + (st.lastForwardError || 'error') };
@@ -359,88 +474,192 @@ async function pendingInfo(store, sn, nowMs) {
   for (const k of ks.slice(0, 50)) { const p = await getJSON(store, k); if (p && p.at) oldest = Math.min(oldest, Date.parse(p.at)); }
   return { count: ks.length, oldestAgeS: Math.round((nowMs - oldest) / 1000), keys: ks };
 }
-async function notify(env, fetchImpl, msg) {
-  console.log('[alert] ' + msg);
-  if (!/^https:\/\//.test(env.ALERT_WEBHOOK_URL || '')) return false;
-  try { const r = await fetchImpl(env.ALERT_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: msg }), signal: AbortSignal.timeout(6000) }); return r.ok; }
-  catch { return false; }
-}
 const SLOTS = SLOT_DAYS * 24 * 60 / MONITOR_EVERY_MIN;
 const slotOf = ms => Math.floor(ms / (MONITOR_EVERY_MIN * 60000));
+const DEVICE_UP = ['online', 'unstable', 'delayed', 'forwarding_failed'];   // machine reaches the receiver
 
-/* runs every 5 minutes (netlify/functions/monitor.mjs): retries pending punches, classifies every device, keeps the
-   history, raises deduplicated alerts with escalation and recovery notices, and reports the state to the branch database */
+/* every 5 minutes: retries pending punches, classifies every device, records per-day reliability, raises
+   deduplicated alerts with escalation and recovery notices, sends the daily summary, reports to the database */
 export async function runMonitor(store, env = {}, nowMs = Date.now()) {
+  const t0 = Date.now();
   const fetchImpl = env.fetch || globalThis.fetch;
   const summary = { at: iso(nowMs), devices: 0, retried: 0, delivered: 0, alerts: 0 };
+  const wd = await getJSON(store, 'monitor/watchdog');
+  if (wd && wd.alertedAt) { await notify(store, env, fetchImpl, 'MONITORING RESTORED: the scheduled health check is running again.'); await del(store, 'monitor/watchdog'); }
   for (const dev of (await listDevices(store)).filter(d => d.enabled)) {
     summary.devices++;
     const sn = dev.sn, st = (await getJSON(store, 'state/' + sn)) || {};
     let pend = await pendingInfo(store, sn, nowMs);
-    // 1. retry delivery with backoff (1, 2, 4 ... 60 min)
     if (dev.forward) for (const k of pend.keys.slice(0, 50)) {
       const ek = 'events/' + sn + '/' + k.split('/').pop(), rec = await getJSON(store, ek);
-      if (!rec) { await del(store, k); continue; }
-      if (rec.fwd !== 'pending') { await del(store, k); continue; }
+      if (!rec || rec.fwd !== 'pending') { await del(store, k); continue; }
       const wait = Math.min(60, 2 ** Math.max(0, (rec.attempts || 0) - 1)) * 60000;
       if (rec.lastAttemptAt && nowMs - Date.parse(rec.lastAttemptAt) < wait) continue;
       summary.retried++; if (await deliver(store, dev, ek, rec, fetchImpl, env, nowMs, st)) summary.delivered++;
     }
     if (summary.retried) { try { await store.setJSON('state/' + sn, st); } catch { /* */ } pend = await pendingInfo(store, sn, nowMs); }
-    // 2. classify and keep history
     const h = computeHealth(dev, st, pend, nowMs);
     const hr = (await getJSON(store, 'health/' + sn)) || { slots: {}, alert: null };
-    if (hr.state !== h.state) { hr.since = iso(nowMs); hr.transitions = [...(hr.transitions || []), { at: iso(nowMs), from: hr.state || null, to: h.state, why: h.why }].slice(-100); }
+    if (hr.state !== h.state) { hr.since = iso(nowMs); hr.transitions = [...(hr.transitions || []), { at: iso(nowMs), from: hr.state || null, to: h.state, why: h.why }].slice(-200); }
     hr.state = h.state; hr.why = h.why; hr.checkedAt = iso(nowMs); hr.pending = pend.count;
-    const s = slotOf(nowMs);
-    hr.slots[s] = h.state === 'online' || h.state === 'delayed' || h.state === 'unstable' ? 1 : 0;
-    hr.slots[s + ':h'] = inHours(dev, nowMs) ? 1 : 0;
+    const s = slotOf(nowMs), inside = inHours(dev, nowMs), up = DEVICE_UP.includes(h.state);
+    hr.slots[s] = up ? 1 : 0; hr.slots[s + ':h'] = inside ? 1 : 0;
     for (const k of Object.keys(hr.slots)) if (parseInt(k, 10) < s - SLOTS) delete hr.slots[k];
-    const inside = Object.keys(hr.slots).filter(k => !k.includes(':') && hr.slots[k + ':h']);
-    hr.uptimeOpHoursPct = inside.length ? Math.round(1000 * inside.filter(k => hr.slots[k]).length / inside.length) / 10 : null;
-    // 3. alerts: raise after 2 consecutive bad checks (10 min) inside branch hours, repeat after 1 h, then every 6 h; recovery notice
-    const bad = ALERT_BAD.includes(h.state) && (!dev.opHours || inHours(dev, nowMs));
+    const ins = Object.keys(hr.slots).filter(k => !k.includes(':') && hr.slots[k + ':h']);
+    hr.uptimeOpHoursPct = ins.length ? Math.round(1000 * ins.filter(k => hr.slots[k]).length / ins.length) / 10 : null;
+    // per-day monitor view (a slot without a run stays unknown; it is never counted as up)
+    const d = localDate(nowMs, dev.tzOffsetMin);
+    hr.days = hr.days || {};
+    const md = hr.days[d] = hr.days[d] || { runs: 0, up: 0, opRuns: 0, opUp: 0, probeOk: 0, probeFail: 0, pendingMax: 0 };
+    md.runs++; if (up) md.up++; if (inside) { md.opRuns++; if (up) md.opUp++; } md.pendingMax = Math.max(md.pendingMax, pend.count);
+    for (const k of Object.keys(hr.days).sort().slice(0, -DAYS_KEPT)) delete hr.days[k];
+
+    // alerts: critical 24 h a day, non-critical inside branch hours only; 2 consecutive bad checks; reminder 1 h, then 6 h
+    const alertState = h.state === 'delayed' && pend.oldestAgeS < PENDING_ALERT_S ? null : h.state;
+    const isBad = CRITICAL.includes(alertState) || NON_CRITICAL.includes(alertState);
+    const may = CRITICAL.includes(alertState) || !dev.opHours || inside;
     const a = hr.alert || { badChecks: 0 };
-    if (bad) {
+    if (isBad && may) {
       a.badChecks++;
       const since = a.sentAt ? nowMs - Date.parse(a.sentAt) : null;
-      const due = a.badChecks >= 2 && (!a.sentAt || (a.level === 1 && since >= 3600000) || (a.level >= 2 && since >= 6 * 3600000));
+      const due = a.badChecks >= 2 && (!a.sentAt || a.state !== alertState || (a.level === 1 && since >= 3600000) || (a.level >= 2 && since >= 6 * 3600000));
       if (due) {
-        a.level = (a.level || 0) + 1; a.sentAt = iso(nowMs); a.state = h.state; summary.alerts++;
-        a.delivered = await notify(env, fetchImpl, (a.level > 1 ? '[REMINDER ' + a.level + '] ' : '') + 'Fingerprint machine ' + (dev.label || mask(sn)) +
-          ' [' + (dev.tenant || '-') + ' / ' + (dev.branch || '-') + ']: ' + h.state.toUpperCase() + ' - ' + h.why + '. Manual check-in remains available.');
-        hr.alerts = [...(hr.alerts || []), { at: iso(nowMs), level: a.level, state: h.state, why: h.why, delivered: a.delivered }].slice(-100);
+        a.level = a.state === alertState ? (a.level || 0) + 1 : 1; a.sentAt = iso(nowMs); a.state = alertState; summary.alerts++;
+        if (a.level === 1 && !a.firstAt) a.firstAt = iso(nowMs);
+        const title = { offline: 'OFFLINE', rejected: st.lastRefused && st.lastRefused.why === 'ip_not_allowed' ? 'PUBLIC IP CHANGED' : 'REQUESTS REJECTED',
+                        forwarding_failed: 'DATABASE FORWARDING FAILED', delayed: 'ATTENDANCE PENDING' }[alertState];
+        const extra = title === 'PUBLIC IP CHANGED' ? ' Ask the branch contact to confirm the network (link from the admin), then it is approved remotely.' : '';
+        a.delivered = await notify(store, env, fetchImpl, (a.level > 1 ? '[REMINDER ' + a.level + '] ' : '') + title + ': fingerprint ' + who(dev) + ' - ' + h.why + '.' + extra + ' Manual check-in remains available.');
+        hr.alerts = [...(hr.alerts || []), { at: iso(nowMs), level: a.level, state: alertState, why: h.why, delivered: a.delivered }].slice(-100);
       }
-    } else if (!ALERT_BAD.includes(h.state)) {
+    } else if (!isBad) {
       if (a.sentAt) {
-        const msg = 'RECOVERED: fingerprint machine ' + (dev.label || mask(sn)) + ' [' + (dev.tenant || '-') + ' / ' + (dev.branch || '-') + '] is ' + h.state + ' again.';
-        const delivered = await notify(env, fetchImpl, msg);
+        const down = Math.round((nowMs - Date.parse(a.firstAt || a.sentAt)) / 1000);
+        const delivered = await notify(store, env, fetchImpl, 'RECOVERED: fingerprint ' + who(dev) + ' is ' + h.state + ' again (alert open ' + dur(down) + ').');
         hr.alerts = [...(hr.alerts || []), { at: iso(nowMs), level: 0, state: h.state, why: 'recovered', delivered }].slice(-100);
       }
-      a.badChecks = 0; delete a.sentAt; delete a.level; delete a.state;
+      a.badChecks = 0; delete a.sentAt; delete a.level; delete a.state; delete a.firstAt;
     }
     hr.alert = a;
-    // 4. report to the branch database (console indicator); never personal data or network details
-    if (dev.forward && h.state !== 'disabled') {
-      const r = await rpc(store, dev, 'biometric_report_health', { p_state: h.state === 'disabled' ? 'unknown' : h.state,
+    // accepted address change (inside the approved list): informational, once per change
+    const ipc = (st.counts && st.counts.ip_changes) || 0;
+    if (hr.ipChangesSeen === undefined) hr.ipChangesSeen = ipc;
+    if (ipc > hr.ipChangesSeen) {
+      hr.ipChangesSeen = ipc;
+      await notify(store, env, fetchImpl, 'NETWORK CHANGED: fingerprint ' + who(dev) + ' now connects from a different public address inside its approved range. No action needed unless this repeats.');
+    }
+    // daily summary of the previous local day, once
+    const y = localDate(nowMs - 86400000, dev.tzOffsetMin);
+    if (hr.summarySent !== y && st.days && st.days[y] && localMin(nowMs, dev.tzOffsetMin) >= 5) {
+      hr.summarySent = y;
+      const mon = (await getJSON(store, 'monitor/days')) || {};
+      await notify(store, env, fetchImpl, dailySummary(dev, st, hr, mon, y, nowMs).text);
+    }
+    if (dev.forward) {
+      const r = await rpc(store, dev, 'biometric_report_health', { p_state: h.state,
         p_detail: { why: h.why, pending: pend.count, heartbeat_s: st.lastSeen ? Math.round((nowMs - Date.parse(st.lastSeen)) / 1000) : null,
                     uptime_pct: hr.uptimeOpHoursPct, checked_at: iso(nowMs) } }, fetchImpl, env);
-      hr.reportedOk = r.ok;
+      hr.reportedOk = r.ok; if (r.ok) md.probeOk++; else md.probeFail++;
     }
     await store.setJSON('health/' + sn, hr);
   }
+  const prev = (await getJSON(store, 'monitor/last-run')) || {};
+  summary.ms = Date.now() - t0;
+  summary.recent = [...(prev.recent || []), iso(nowMs)].slice(-24);
   await store.setJSON('monitor/last-run', summary);
+  const days = (await getJSON(store, 'monitor/days')) || {}, d = localDate(nowMs, 330);
+  days[d] = { runs: ((days[d] || {}).runs || 0) + 1, ms: ((days[d] || {}).ms || 0) + summary.ms };
+  for (const k of Object.keys(days).sort().slice(0, -DAYS_KEPT)) delete days[k];
+  await store.setJSON('monitor/days', days);
+  if (/^https:\/\/hc-ping\.com\/[0-9a-f-]{36}$/.test(env.HEALTHCHECK_PING_URL || '')) { try { await fetchImpl(env.HEALTHCHECK_PING_URL, { signal: AbortSignal.timeout(5000) }); } catch { /* */ } }
   return summary;
 }
 
+/* daily endurance summary for one local date; heartbeat-based figures come from real requests only */
+export function dailySummary(dev, st, hr, mon, date, nowMs) {
+  const r = (st.days || {})[date] || dayRec({}, date), md = (hr.days || {})[date] || { runs: 0, up: 0, opRuns: 0, opUp: 0, probeOk: 0, probeFail: 0, pendingMax: 0 };
+  const start = Math.max(dayStartMs(date, dev.tzOffsetMin), st.recordingSince ? Date.parse(st.recordingSince) : 0);
+  const end = Math.min(dayStartMs(date, dev.tzOffsetMin) + 86400000, nowMs);
+  let total = 0, opTotal = 0, openDown = 0, openDownOp = 0;
+  spread(dev, start, end, (d, inside, s) => { total += s; if (inside) opTotal += s; });
+  // an outage still open at the end of the period counts as down (not yet in the record)
+  if (st.lastSeen && end - Date.parse(st.lastSeen) > ONLINE_MAX_S * 1000)
+    spread(dev, Math.max(start, Date.parse(st.lastSeen) + HEARTBEAT_SECS * 1000), end, (d, inside, s) => { openDown += s; if (inside) openDownOp += s; });
+  const down = r.downS + openDown, downOp = r.downOpS + openDownOp;
+  const pct = (a, b) => b > 0 ? (Math.round(1000 * (1 - a / b)) / 10) + '%' : 'n/a';
+  const expectedHb = Math.floor(total / HEARTBEAT_SECS), expectedChecks = Math.floor(total / (MONITOR_EVERY_MIN * 60));
+  const m = mon[date] || { runs: 0, ms: 0 };
+  const data = { date, monitoredS: Math.round(total), opHoursS: Math.round(opTotal), uptimePct: pct(down, total), opUptimePct: pct(downOp, opTotal),
+    heartbeats: r.hb, expectedHeartbeats: expectedHb, intervalExpectedS: HEARTBEAT_SECS, intervalAvgS: r.hbIntN ? Math.round(r.hbIntSum / r.hbIntN) : null,
+    intervalMaxS: r.hbIntMax, disconnections: r.outages, unexplained: r.unexplained, longestS: r.longestS, recoveriesS: r.recoveries,
+    openOutageS: Math.round(openDown), ipChanges: r.ipChanges, rejected: r.rejected, deliveriesOk: r.fwdOk, deliveriesFailed: r.fwdFail,
+    deliveryMaxS: r.fwdLatMaxS, probesOk: md.probeOk, probesFailed: md.probeFail, pendingMax: md.pendingMax,
+    monitorChecks: md.runs, expectedChecks, monitorUnknownChecks: Math.max(0, expectedChecks - md.runs),
+    cost: { requests: r.req, computeS: Math.round(r.ms / 1000), receiverCredits: credits(r.req, r.ms), monitorRuns: m.runs, monitorS: Math.round(m.ms / 1000), monitorCredits: credits(0, m.ms) } };
+  const rej = Object.entries(r.rejected).map(([k, v]) => k + ' ' + v).join(', ') || '0';
+  const lines = [
+    'DAILY RELIABILITY ' + date + ' - fingerprint ' + who(dev),
+    'Monitored: ' + dur(total) + (total < 86000 ? ' (partial day)' : '') + '; health checks ' + md.runs + '/' + expectedChecks + (data.monitorUnknownChecks ? ' (' + data.monitorUnknownChecks + ' missing, counted as unknown)' : ''),
+    'MACHINE -> RECEIVER: uptime ' + data.uptimePct + ', branch hours ' + data.opUptimePct + ' (down ' + dur(down) + ')',
+    '  heartbeats ' + r.hb + ' of ~' + expectedHb + ' expected; interval expected ' + HEARTBEAT_SECS + ' s, observed avg ' + (data.intervalAvgS ?? '-') + ' s, max ' + r.hbIntMax + ' s',
+    '  disconnections ' + r.outages + ' (unexplained ' + r.unexplained + '), longest ' + dur(r.longestS) + (r.recoveries.length ? ', recovered after ' + r.recoveries.map(dur).join(' / ') : '') + (openDown ? '; STILL DOWN ' + dur(openDown) : ''),
+    '  public IP changes ' + r.ipChanges + '; rejected requests ' + rej,
+    'RECEIVER -> DATABASE: deliveries ' + r.fwdOk + ' ok / ' + r.fwdFail + ' failed' + (r.fwdOk ? ' (slowest ' + dur(r.fwdLatMaxS) + ')' : '') + '; health probes ' + md.probeOk + ' ok / ' + md.probeFail + ' failed; pending max ' + md.pendingMax,
+    'COST (measured): receiver ' + r.req + ' requests, ' + data.cost.computeS + ' s compute = ' + data.cost.receiverCredits + ' credits; monitor ' + m.runs + ' runs, ' + data.cost.monitorS + ' s = ' + data.cost.monitorCredits + ' credits'
+  ];
+  return { text: lines.join('\n'), data };
+}
+
+/* ------------------------------------------------------------------ branch network confirmation (/confirm-network/<token>) */
+const page = (title, body, form = '', status = 200) => html('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(title) +
+  '</title><body style="font:16px system-ui,sans-serif;max-width:30rem;margin:2rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.3rem">' + esc(title) + '</h1>' + body + form + '</body>', status);
+export async function handleConfirm(req, ctx, store, env = {}, nowMs = Date.now()) {
+  const url = new URL(req.url);
+  const token = url.pathname.replace(/\/+$/, '').split('/').pop();
+  if (!/^[A-Za-z0-9_-]{32,64}$/.test(token)) return notFound();
+  const key = 'ipconf/' + sha(token), rec = await getJSON(store, key);
+  if (!rec || rec.status !== 'open' || Date.parse(rec.expiresAt) <= nowMs) return page('Link expired', '<p>This confirmation link is no longer valid. Please ask for a new one.</p>', '', 410);
+  const dev = await getDevice(store, rec.sn);
+  if (!dev) return notFound();
+  if (req.method === 'GET')
+    return page('Confirm the branch network', '<p>This confirms the internet connection of the fingerprint machine at <b>' + esc(dev.label || 'your branch') +
+      '</b>.</p><ol><li>Connect this phone to the <b>branch Wi-Fi</b> (the same network as the machine).</li><li>Turn <b>mobile data off</b>.</li><li>Press the button.</li></ol>',
+      '<form method="post"><button style="font-size:1.1rem;padding:.7rem 1.4rem">Confirm</button></form>');
+  if (req.method !== 'POST') return notFound();
+  const ip = clientIp(req, ctx);
+  rec.attempts = (rec.attempts || 0) + 1;
+  if (ip !== rec.ip) {
+    if (rec.attempts >= 5) rec.status = 'locked';
+    await store.setJSON(key, rec);
+    await audit(store, rec.sn, nowMs, 'ip_confirm_mismatch', { attempt: rec.attempts, observed: ip, expected: rec.ip });
+    return page('Not on the branch Wi-Fi', '<p>This phone is not connected through the same internet connection as the machine. Connect to the branch Wi-Fi, turn mobile data off and try again.</p>' +
+      (rec.status === 'locked' ? '<p>Too many attempts: please ask for a new link.</p>' : ''), rec.status === 'locked' ? '' : '<form method="post"><button style="font-size:1.1rem;padding:.7rem 1.4rem">Try again</button></form>');
+  }
+  rec.status = 'confirmed'; rec.confirmedAt = iso(nowMs); await store.setJSON(key, rec);
+  const st = (await getJSON(store, 'state/' + rec.sn)) || {};
+  st.ipConfirmed = { ip, at: iso(nowMs), via: 'branch_contact' };
+  await store.setJSON('state/' + rec.sn, st);
+  await audit(store, rec.sn, nowMs, 'ip_confirmed_by_branch', { ip });
+  let approved = false;
+  if (rec.autoApprove) { await approveIp(store, rec.sn, ip, rec.replace, nowMs, 'branch confirmation (pre-authorised by admin)'); approved = true; }
+  await notify(store, env, env.fetch || globalThis.fetch, 'BRANCH CONFIRMED NETWORK: fingerprint ' + who(dev) + '. ' +
+    (approved ? 'The new address is approved; the machine reconnects within about a minute.' : 'Approve it from the admin API to let the machine back in.'));
+  return page('Thank you', '<p>The branch network is confirmed.' + (approved ? ' The machine will reconnect within a minute or two.' : '') + ' You can close this page.</p>');
+}
+async function approveIp(store, sn, ip, replace, nowMs, via) {
+  const dev = await getDevice(store, sn);
+  const before = dev.allowedIps || [];
+  const rec = { ...dev, allowedIps: replace ? [ip] : [...new Set([...before, ip])].slice(-10), updatedAt: iso(nowMs) };
+  await store.setJSON('devices/' + sn, rec);
+  await audit(store, sn, nowMs, 'network_changed', { via, before, after: rec.allowedIps });
+  return rec.allowedIps;
+}
+
 /* ------------------------------------------------------------------ /status */
-function tokenOk(req, url, env) {
-  const want = String(env.RECEIVER_ADMIN_TOKEN || '');
-  if (want.length < 24) return false;
-  // header only: a token in the query string would be written to Netlify's request log
+function tokenOk(req, env, allowRead = false) {
   const got = String((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, ''));
-  const a = Buffer.from(sha(got)), b = Buffer.from(sha(want));
-  return timingSafeEqual(a, b);
+  const ok = want => { want = String(want || ''); return want.length >= 24 && timingSafeEqual(Buffer.from(sha(got)), Buffer.from(sha(want))); };
+  return ok(env.RECEIVER_ADMIN_TOKEN) || (allowRead && ok(env.RECEIVER_READONLY_TOKEN));   // header only, never the query string
 }
 async function recentEvents(store, d, max = 20) {
   const ks = (await keys(store, 'events/' + d.sn + '/', 300));
@@ -450,13 +669,12 @@ async function recentEvents(store, d, max = 20) {
 }
 
 export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()) {
-  const url = new URL(req.url);
-  const detail = tokenOk(req, url, env);
+  const detail = tokenOk(req, env);
   const out = [];
   const mon = await getJSON(store, 'monitor/last-run');
   const monAge = mon ? Math.round((nowMs - Date.parse(mon.at)) / 60000) : null;
   for (const d of await listDevices(store)) {
-    if (d.enabled && d.forward) await deviceSecret(store, d.sn);      // so its hash is in the log before the first punch
+    if (d.enabled && d.forward) await deviceSecret(store, d.sn);
     const st = (await getJSON(store, 'state/' + d.sn)) || {};
     const hr = (await getJSON(store, 'health/' + d.sn)) || {};
     const ago = st.lastSeen ? Math.round((nowMs - Date.parse(st.lastSeen)) / 1000) : null;
@@ -466,7 +684,8 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
     const c = st.counts || {};
     out.push([
       state + '   ' + (d.label || '') + '  [' + (d.tenant || '-') + ' / ' + (d.branch || '-') + ']',
-      '  Health:        ' + live.state.toUpperCase() + ' (' + live.why + ')' + (hr.uptimeOpHoursPct != null ? '   uptime in branch hours: ' + hr.uptimeOpHoursPct + '%' : ''),
+      '  Health:        ' + live.state.toUpperCase() + ' (' + (live.state === 'rejected' && !detail ? 'connected but rejected' : live.why) + ')' +
+        (hr.uptimeOpHoursPct != null ? '   uptime in branch hours: ' + hr.uptimeOpHoursPct + '%' : ''),
       '  Device:        ' + (detail ? d.sn : mask(d.sn)) + '  mode=' + d.mode,
       '  Last contact:  ' + (st.lastSeen ? st.lastSeen + ' (' + ago + ' s ago, ' + (st.lastRoute || '-') + ')' : '-'),
       '  Handshake:     ' + (st.handshakeAt || 'not yet'),
@@ -482,47 +701,100 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
                     '  Test users:    ' + (Object.entries(d.allowedPins || {}).map(([p, l]) => p + ' ' + l).join(', ') || 'none'),
                     '  Stored punches (newest first, device time):',
                     ...(await recentEvents(store, d).then(ev => ev.length ? ev : ['    none yet'])),
-                    '  Pinned IP:     ' + (d.allowedIps.join(', ') || st.learnedIp || '-') + ' (' + d.ipPolicy + ')' + (st.lastRefusedIp ? '   last refused from: ' + st.lastRefusedIp : ''),
+                    '  Allowed IPs:   ' + (d.allowedIps.join(', ') || '-') + (st.lastRefusedIp ? '   last refused from: ' + st.lastRefusedIp : ''),
                     '  Capabilities:  ' + JSON.stringify(st.caps || {}),
                     '  Device info:   ' + JSON.stringify(st.deviceInfo || {}),
                     '  Dropped:       ' + (Object.entries(c).filter(([k]) => k.startsWith('dropped_')).map(([k, v]) => k.slice(8) + '=' + v).join(', ') || 'none')] : [])
     ].join('\n'));
   }
+  const lastHour = mon && mon.recent ? mon.recent.filter(t => nowMs - Date.parse(t) <= 3600000).length : 0;
   const monLine = mon === null ? 'Monitoring:  NOT RUN YET' : monAge > 3 * MONITOR_EVERY_MIN ? 'Monitoring:  UNAVAILABLE (last run ' + monAge + ' min ago)'
-    : 'Monitoring:  OK (last run ' + monAge + ' min ago)';
+    : 'Monitoring:  OK (last run ' + monAge + ' min ago, ' + lastHour + ' runs in the last hour, ' + (mon.ms ?? '-') + ' ms)';
   return text('Cognitive Systems biometric receiver\nChecked ' + iso(nowMs) + '\n' + monLine + '\n\n' + (out.join('\n\n') || 'No devices registered.') + '\n' +
     (detail ? '' : '\nConnectivity only. Individual attendance records need the admin token (Authorization header).\n'));
 }
 
-/* ------------------------------------------------------------------ /admin/devices  (off until RECEIVER_ADMIN_TOKEN is set) */
+/* ------------------------------------------------------------------ /admin/*  (off until RECEIVER_ADMIN_TOKEN is set) */
 export async function handleAdmin(req, ctx, store, env = {}, nowMs = Date.now()) {
   const url = new URL(req.url);
-  if (!tokenOk(req, url, env)) return notFound();
-  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(3);       // ['', 'admin', 'devices', SN?, action?]
+  const path = url.pathname.replace(/\/+$/, '');
+  const fetchImpl = env.fetch || globalThis.fetch;
+  if (req.method === 'GET' && path === '/admin/fleet' && tokenOk(req, env, true)) return json(await fleet(store, nowMs));
+  if (!tokenOk(req, env)) return notFound();
+  const body = async () => { try { return await req.json(); } catch { return null; } };
+
+  if (path.startsWith('/admin/telegram/')) {
+    const action = path.split('/').pop();
+    if (!TG_TOKEN.test(env.TELEGRAM_BOT_TOKEN || '')) return json({ error: 'TELEGRAM_BOT_TOKEN is not set in the receiver environment' }, 409);
+    if (req.method === 'POST' && action === 'link-code') {
+      const me = await telegram(env, fetchImpl, 'getMe');
+      const code = 'link-' + randomInt(100000, 999999);
+      await store.setJSON('config/telegram-link', { code, expiresAt: iso(nowMs + 15 * 60000) });
+      return json({ bot: me && me.username ? '@' + me.username : null, code, instructions: 'Open the bot in Telegram, press Start, then send exactly: ' + code });
+    }
+    if (req.method === 'POST' && action === 'link') {
+      const l = await getJSON(store, 'config/telegram-link');
+      if (!l || Date.parse(l.expiresAt) <= nowMs) return json({ error: 'no valid link code; create one first' }, 409);
+      const ups = (await telegram(env, fetchImpl, 'getUpdates', { limit: 100, allowed_updates: ['message'] })) || [];
+      const hit = ups.map(u => u.message).filter(Boolean).reverse().find(m => m.chat && m.chat.type === 'private' && String(m.text || '').trim() === l.code);
+      if (!hit) return json({ error: 'code not received yet: send it to the bot and try again' }, 404);
+      await store.setJSON('config/telegram', { chatId: hit.chat.id, linkedAt: iso(nowMs) });
+      await del(store, 'config/telegram-link');
+      await audit(store, '_system', nowMs, 'telegram_linked');
+      const delivered = await notify(store, env, fetchImpl, 'TEST: Cognitive Systems fingerprint alerts are linked to this chat. You will receive offline, recovery, IP change, rejection, database, pending-attendance and monitoring alerts here, plus a daily reliability summary.');
+      return json({ ok: true, delivered });
+    }
+    if (req.method === 'POST' && action === 'test') {
+      const delivered = await notify(store, env, fetchImpl, 'TEST: Cognitive Systems fingerprint alerts are working (' + iso(nowMs) + ').');
+      await audit(store, '_system', nowMs, 'telegram_test', { delivered });
+      return json({ delivered });
+    }
+    return json({ error: 'not supported' }, 405);
+  }
+
+  const parts = path.split('/').slice(3);       // /admin/devices/SN/action
+  if (!path.startsWith('/admin/devices')) return json({ error: 'not supported' }, 405);
   const sn = parts[0] || '', action = parts[1] || '';
   if (req.method === 'GET' && !sn) return json(await listDevices(store));
   if (!validSn(sn)) return json({ error: 'bad serial' }, 400);
-  const body = async () => { try { return await req.json(); } catch { return null; } };
 
-  if (req.method === 'POST' && action === 'reset-ip') {
-    const st = (await getJSON(store, 'state/' + sn)) || {}; delete st.learnedIp;
-    await store.setJSON('state/' + sn, st); await audit(store, sn, nowMs, 'reset_ip'); return json({ ok: true });
+  if (req.method === 'POST' && action === 'ip-confirmation') {
+    // step 1 of a network change: a one-time link for an authorised branch contact on the branch Wi-Fi
+    const b = (await body()) || {}, st = (await getJSON(store, 'state/' + sn)) || {}, dev = await getDevice(store, sn);
+    if (!dev || ip4(st.lastRefusedIp) === null) return json({ error: 'no refused address recorded for this machine' }, 409);
+    const token = randomBytes(24).toString('base64url'), ttl = Math.min(Math.max(+b.ttlMin || 60, 5), 240);
+    await store.setJSON('ipconf/' + sha(token), { sn, ip: st.lastRefusedIp, createdAt: iso(nowMs), expiresAt: iso(nowMs + ttl * 60000),
+      autoApprove: b.autoApprove !== false, replace: b.replace === true, status: 'open', attempts: 0 });
+    await audit(store, sn, nowMs, 'ip_confirmation_created', { ip: st.lastRefusedIp, ttlMin: ttl, autoApprove: b.autoApprove !== false, replace: b.replace === true });
+    return json({ url: url.origin + '/confirm-network/' + token, expiresAt: iso(nowMs + ttl * 60000),
+      message: 'Send this link to the branch manager. They open it on a phone connected to the branch Wi-Fi (mobile data off) and press Confirm.' }, 201);
   }
-  if (req.method === 'POST' && action === 'approve-ip') {          // remote recovery after an ISP address change
+  if (req.method === 'POST' && action === 'approve-ip') {
+    // step 2 (if not pre-authorised): only an address the branch has confirmed in the last 24 h
     const b = await body(), st = (await getJSON(store, 'state/' + sn)) || {}, dev = await getDevice(store, sn);
-    if (!dev || !b || typeof b.ip !== 'string' || b.ip !== st.lastRefusedIp || ip4(b.ip) === null) return json({ error: 'ip must be the last refused IPv4 address' }, 400);
-    const rec = { ...dev, allowedIps: [...new Set([...(dev.allowedIps || []), b.ip])].slice(-10), updatedAt: iso(nowMs) };
-    if (b.replace === true) rec.allowedIps = [b.ip];
-    await store.setJSON('devices/' + sn, rec); await audit(store, sn, nowMs, 'approve_ip', { replace: b.replace === true });
-    return json({ ok: true, allowedIps: rec.allowedIps.length });
+    if (!dev || !b || typeof b.ip !== 'string' || ip4(b.ip) === null) return json({ error: 'ip must be an IPv4 address' }, 400);
+    if (!st.ipConfirmed || st.ipConfirmed.ip !== b.ip || nowMs - Date.parse(st.ipConfirmed.at) > 86400000)
+      return json({ error: 'branch confirmation required: create an ip-confirmation link first' }, 409);
+    const list = await approveIp(store, sn, b.ip, b.replace === true, nowMs, 'admin approval after branch confirmation');
+    return json({ ok: true, allowedIps: list.length });
+  }
+  if (req.method === 'POST' && action === 'note') {      // e.g. "power-cycle test 14:05" — explains a disconnection in the record
+    const b = await body(); if (!b || typeof b.text !== 'string' || !b.text.trim() || b.text.length > 200) return json({ error: 'text (1-200 chars)' }, 400);
+    await audit(store, sn, nowMs, 'note', { text: b.text.trim() }); return json({ ok: true });
+  }
+  if (req.method === 'GET' && action === 'daily') {
+    const dev = await getDevice(store, sn); if (!dev) return json({ error: 'unknown device' }, 404);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : localDate(nowMs, dev.tzOffsetMin);
+    const s = dailySummary(dev, (await getJSON(store, 'state/' + sn)) || {}, (await getJSON(store, 'health/' + sn)) || {}, (await getJSON(store, 'monitor/days')) || {}, date, nowMs);
+    return json(s);
   }
   if (req.method === 'GET' && action === 'health') {
     const st = (await getJSON(store, 'state/' + sn)) || {}, hr = (await getJSON(store, 'health/' + sn)) || {};
-    const au = (await Promise.all((await keys(store, 'audit/' + sn + '/', 500)).slice(-50).map(k => getJSON(store, k)))).filter(Boolean);
+    const au = (await Promise.all((await keys(store, 'audit/' + sn + '/', 1000)).sort().slice(-80).map(k => getJSON(store, k)))).filter(Boolean);
     return json({ state: hr.state, why: hr.why, since: hr.since, uptimeOpHoursPct: hr.uptimeOpHoursPct, pending: hr.pending,
       alerts: (hr.alerts || []).slice(-20), transitions: (hr.transitions || []).slice(-50), gaps: st.gaps || [], ipHistory: st.ipHistory || [],
-      fwHistory: st.fwHistory || [], lastRefused: st.lastRefused || null, lastRefusedIp: st.lastRefusedIp || null,
-      deviceInfo: st.deviceInfo || null, counts: st.counts || {}, audit: au });
+      fwHistory: st.fwHistory || [], lastRefused: st.lastRefused || null, lastRefusedIp: st.lastRefusedIp || null, ipConfirmed: st.ipConfirmed || null,
+      deviceInfo: st.deviceInfo || null, counts: st.counts || {}, audit: au, monitor: await getJSON(store, 'monitor/last-run') });
   }
   if (action === 'commands') {
     if (req.method === 'GET') return json((await Promise.all((await keys(store, 'cmd/' + sn + '/', 200)).map(k => getJSON(store, k)))).filter(Boolean));
@@ -530,13 +802,15 @@ export async function handleAdmin(req, ctx, store, env = {}, nowMs = Date.now())
     const b = await body(), dev = await getDevice(store, sn);
     if (!dev || !dev.enabled || !b || !COMMANDS.includes(b.command)) return json({ error: 'command must be one of ' + COMMANDS.join(', ') }, 400);
     if (!(dev.allowCommands || []).includes(b.command)) return json({ error: 'command not enabled for this machine (verify it on the demo machine, then add it to allowCommands)' }, 403);
-    if (b.command === 'REBOOT' && (!dev.opHours || inHours(dev, nowMs))) return json({ error: 'restart refused: inside branch hours or hours not configured' }, 409);
+    const delay = Math.min(Math.max(+b.notBeforeMin || 0, 0), 1440), notBefore = nowMs + delay * 60000;
+    if (b.command === 'REBOOT' && (!dev.opHours || inHours(dev, notBefore))) return json({ error: 'restart refused: inside branch hours or hours not configured' }, 409);
     const T = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
     if (b.command === 'ATTLOG_RESYNC' && (!T.test(b.from || '') || !T.test(b.to || '') || b.from >= b.to ||
         Date.parse(b.to.replace(' ', 'T') + 'Z') - Date.parse(b.from.replace(' ', 'T') + 'Z') > 7 * 86400000)) return json({ error: 'from / to: YYYY-MM-DD HH:MM:SS, at most 7 days' }, 400);
     const ttl = Math.min(Math.max(+b.ttlMin || 10, 1), 60);
-    const c = { id: randomInt(1, 2 ** 31 - 1), command: b.command, from: b.from, to: b.to, status: 'queued', createdAt: iso(nowMs), expiresAt: iso(nowMs + ttl * 60000) };
-    await store.setJSON('cmd/' + sn + '/' + c.id, c); await audit(store, sn, nowMs, 'command_queued', { id: c.id, command: c.command, ttlMin: ttl });
+    const c = { id: randomInt(1, 2 ** 31 - 1), command: b.command, from: b.from, to: b.to, status: 'queued', createdAt: iso(nowMs),
+      notBefore: delay ? iso(notBefore) : undefined, expiresAt: iso(notBefore + ttl * 60000) };
+    await store.setJSON('cmd/' + sn + '/' + c.id, c); await audit(store, sn, nowMs, 'command_queued', { id: c.id, command: c.command, ttlMin: ttl, notBefore: c.notBefore });
     return json(c, 201);
   }
   if (req.method === 'PUT' && !action) {
@@ -544,15 +818,31 @@ export async function handleAdmin(req, ctx, store, env = {}, nowMs = Date.now())
     const cur = (await getJSON(store, 'devices/' + sn)) || SEED_DEVICES.find(d => d.sn === sn) || {};
     const rec = { ...DEVICE_DEFAULTS, ...cur, sn };
     for (const k of EDITABLE) if (b[k] !== undefined) rec[k] = b[k];
-    if (typeof rec.enabled !== 'boolean' || !['test', 'live'].includes(rec.mode) || !['learn', 'pin', 'off'].includes(rec.ipPolicy) ||
-        !Array.isArray(rec.allowedIps) || rec.allowedIps.some(x => typeof x !== 'string' || x.length > 45) ||
+    if (typeof rec.enabled !== 'boolean' || !['test', 'live'].includes(rec.mode) || rec.ipPolicy !== 'pin' ||
+        !Array.isArray(rec.allowedIps) || rec.allowedIps.some(x => typeof x !== 'string' || x.length > 45 || (ip4(x.split('/')[0]) === null)) ||
         !rec.allowedPins || typeof rec.allowedPins !== 'object' || Array.isArray(rec.allowedPins) ||
         Object.entries(rec.allowedPins).some(([p, l]) => !/^[A-Za-z0-9]{1,24}$/.test(p) || typeof l !== 'string' || l.length > 40) ||
         !Array.isArray(rec.allowCommands) || rec.allowCommands.some(c => !COMMANDS.includes(c)) ||
         !validForward(rec.forward) || !validHours(rec.opHours)) return json({ error: 'invalid field' }, 400);
     rec.updatedAt = iso(nowMs);
-    await store.setJSON('devices/' + sn, rec); await audit(store, sn, nowMs, 'device_saved', { fields: Object.keys(b).filter(k => EDITABLE.includes(k)) });
+    await store.setJSON('devices/' + sn, rec);
+    await audit(store, sn, nowMs, 'device_saved', { fields: Object.keys(b).filter(k => EDITABLE.includes(k)) });
+    if (JSON.stringify(cur.allowedIps || []) !== JSON.stringify(rec.allowedIps)) await audit(store, sn, nowMs, 'network_changed', { via: 'admin registry edit', before: cur.allowedIps || [], after: rec.allowedIps });
     return json(rec);
   }
   return json({ error: 'not supported' }, 405);
+}
+
+/* fleet overview for the Command Centre: state and reliability only, no network details or attendance */
+async function fleet(store, nowMs) {
+  const out = [];
+  for (const d of await listDevices(store)) {
+    const st = (await getJSON(store, 'state/' + d.sn)) || {}, hr = (await getJSON(store, 'health/' + d.sn)) || {};
+    out.push({ device: mask(d.sn), label: d.label, tenant: d.tenant, branch: d.branch, enabled: d.enabled, mode: d.mode,
+      state: hr.state || null, since: hr.since || null, why: hr.state === 'rejected' ? 'connected but rejected' : hr.why || null,
+      lastContactS: st.lastSeen ? Math.round((nowMs - Date.parse(st.lastSeen)) / 1000) : null, uptimeOpHoursPct: hr.uptimeOpHoursPct ?? null,
+      pending: hr.pending || 0, lastAlert: (hr.alerts || []).slice(-1)[0] || null, firmware: (st.info && st.info.firmware) || null });
+  }
+  const mon = await getJSON(store, 'monitor/last-run');
+  return { checkedAt: iso(nowMs), monitorLastRun: mon ? mon.at : null, devices: out };
 }
