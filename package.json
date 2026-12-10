@@ -5,6 +5,7 @@
   "description": "Multi-tenant spa booking scheduler (static site + Supabase). One codebase, one folder per client under tenants/.",
   "type": "module",
   "engines": { "node": ">=18" },
+  "dependencies": { "@netlify/blobs": "^8.1.0" },
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:thalasso": "TENANT=thalasso node scripts/build.mjs",

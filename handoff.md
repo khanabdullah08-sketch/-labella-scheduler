@@ -70,6 +70,8 @@
 - Client: one room assignment at a time (`dvRoomSaving`); overlapping Unassigned cards sit side by side (`dvLanes`); ended cards shrink under a following booking (`dvEndedHeight`); smaller header KPI pills.
 - verify-today Area 18.
 
+**ZKTeco ADMS receiver — connectivity phase only (`demo` only, never merge to `main` as is):** `netlify/functions/adms.mjs` (Functions v2, routes `/iclock/*` + `/adms-status`). Pilot device K40 Pro SN `GED7262401464` at LaBella Defence Colony. Answers handshake / heartbeat / uploads, asks for attendance punches only, drops any upload content, 404 for other serials, for IPs outside `PINNED_IPS` / `ADMS_ALLOWED_IPS` (once set) and on the production deploy. Status lives in the deploy's own Netlify Blobs store (`@netlify/blobs`, the repo's first npm dependency); no database writes. No therapist attendance logic yet. verify-today Area 19.
+
 **WhatsApp therapist-group message (on `main`):** icon at the top-right of Room View cards (hidden once ended) and a `WhatsApp` button in the Edit drawer → `dvWhatsApp` copies `dvWaText(b)` and opens `web.whatsapp.com/send?text=…`; staff pick the centre's group and send. No guest name / phone in the message. No DB change.
 
 ---

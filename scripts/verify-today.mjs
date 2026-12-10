@@ -54,7 +54,8 @@ const AREAS = {
   15: 'Manager & Front-Desk Guide: docs page, in-app Guide button + print',
   16: 'Owner & Manager Dashboard: role gate, KPIs + splits, drill-down + Gemini, Pro lock',
   17: 'Per-branch Services & Pricing + payment line on Room View cards',
-  18: 'Hotfix: room release after End Therapy, assign lock, Unassigned lanes, compact KPIs'
+  18: 'Hotfix: room release after End Therapy, assign lock, Unassigned lanes, compact KPIs',
+  19: 'ZKTeco ADMS receiver (demo only): handshake, heartbeat, pilot-device lock, no biometrics'
 };
 const record = (name, ok, detail = '', note = '') => results.push({ tenant: curTenant, area: curArea, name, ok, detail, note });
 async function check(name, fn, onFailLoc = '', opts = {}) {
@@ -2249,8 +2250,45 @@ async function area18(t, S) {
   run(`Date = _Date18; dvLoad = _load18; applyBranchRooms(${JSON.stringify(b0)}, ${keep}, [])`);
 }
 
+/* ================================================================== AREA 19 — ADMS receiver (netlify function, no network) */
+async function area19(t) {
+  curArea = 19;
+  const { default: adms } = await import(path.join(ROOT, 'netlify/functions/adms.mjs'));
+  const mem = {}; const store = { get: async k => mem[k] ? JSON.parse(mem[k]) : null, setJSON: async (k, v) => { mem[k] = JSON.stringify(v); } };
+  const ctx = (o = {}) => ({ __store: store, ip: '203.0.113.7', deploy: { context: 'branch-deploy' }, ...o });
+  const call = async (p, o = {}, c) => { const r = await adms(new Request('https://demo.example' + p, o), ctx(c)); return [r.status, await r.text()]; };
+  const SN = 'GED7262401464';
+  await check('handshake returns device options: attendance only, no operation log / photos / fingerprints', async () => {
+    const [st, body] = await call('/iclock/cdata?SN=' + SN + '&options=all&pushver=2.4.1');
+    assert.equal(st, 200); assert.ok(body.startsWith('GET OPTION FROM: ' + SN), body);
+    assert.ok(body.includes('TransFlag=TransData AttLog\n') && body.includes('OPERLOGStamp=9999') && body.includes('ATTPHOTOStamp=9999'));
+    assert.ok(!/EnrollFP|FPImag|EnrollUser|OpLog|AttPhoto/.test(body.split('TransFlag=')[1].split('\n')[0].replace('AttLog', '')), 'extra data requested');
+  });
+  await check('heartbeat replies OK and records firmware; status page shows CONNECTED', async () => {
+    assert.deepEqual(await call('/iclock/getrequest?SN=' + SN + '&INFO=Ver%206.60%20Apr%202024,3,5,12,192.168.1.14,10,7,12,0,111'), [200, 'OK']);
+    const [, s] = await call('/adms-status');
+    assert.ok(s.startsWith('CONNECTED') && s.includes('Ver 6.60 Apr 2024') && s.includes('heartbeat=1') && s.includes('Over HTTPS:     yes'), s);
+  });
+  await check('uploads (incl. fingerprint templates) answered OK but nothing of the content is kept', async () => {
+    const body = 'FP PIN=1\tFID=6\tSize=1184\tValid=1\tTMP=SECRETTEMPLATEDATA\nUSER PIN=1\tName=Asha';
+    assert.deepEqual(await call('/iclock/cdata?SN=' + SN + '&table=OPERLOG', { method: 'POST', body }), [200, 'OK']);
+    assert.ok(!JSON.stringify(mem).includes('SECRET') && !JSON.stringify(mem).includes('Asha'), JSON.stringify(mem));
+  });
+  await check('other serials, a non-pinned IP, oversized bodies and the production deploy are refused', async () => {
+    assert.equal((await call('/iclock/getrequest?SN=OTHER123'))[0], 404);
+    assert.equal((await call('/iclock/getrequest?SN=' + SN, {}, { deploy: { context: 'production' } }))[0], 404);
+    assert.equal((await call('/adms-status', {}, { deploy: { context: 'production' } }))[0], 404);
+    assert.equal((await call('/iclock/cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: 'x'.repeat(70000) }))[0], 413);
+    process.env.ADMS_ALLOWED_IPS = '198.51.100.1';
+    assert.equal((await call('/iclock/getrequest?SN=' + SN))[0], 404, 'unpinned IP accepted');
+    assert.equal((await call('/iclock/getrequest?SN=' + SN, {}, { ip: '198.51.100.1' }))[0], 200);
+    delete process.env.ADMS_ALLOWED_IPS;
+    const [, s] = await call('/adms-status'); assert.ok(/Refused:\s+2 /.test(s), s);
+  });
+}
+
 /* ================================================================== run */
-const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16, area17, area18];
+const runners = [area1, area2, area3, area4, area5, area6, area7, area8, area9, area10, area11, area12, area13, area14, area15, area16, area17, area18, area19];
 for (const t of TENANTS) {
   curTenant = t;
   if (builds[t].err) { curArea = 0; record(`build ${t}`, false, builds[t].err); continue; }
@@ -2263,6 +2301,7 @@ for (const t of TENANTS) {
   try { S = makeSandbox(t); record(`load ${t} bundle in vm (no throw at load time)`, true); }
   catch (e) { record(`load ${t} bundle in vm`, false, e.stack.split('\n').slice(0, 3).join(' | ')); continue; }
   for (let i = 0; i < runners.length; i++) {
+    if (runners[i] === area19 && t !== TENANTS[0]) continue;   // tenant-independent
     try { await runners[i](t, S); } catch (e) { curArea = i + 1; record('area crashed', false, e.stack.split('\n').slice(0, 4).join(' | ')); }
     await sleep(5);
   }
@@ -2274,7 +2313,7 @@ const C = { g: '\x1b[32m', r: '\x1b[31m', y: '\x1b[33m', d: '\x1b[2m', x: '\x1b[
 const out = [];
 out.push('='.repeat(100), ' VERIFY-TODAY  —  functional verification (no network; Supabase mocked)', '='.repeat(100));
 let fail = 0, pass = 0, warns = 0;
-for (let a = 0; a <= 18; a++) {
+for (let a = 0; a <= 19; a++) {
   const rs = results.filter(r => r.area === a); if (!rs.length) continue;
   const aFail = rs.filter(r => !r.ok).length;
   out.push('', `${aFail ? C.r + '✗' : C.g + '✓'}${C.x} AREA ${a || '0'} — ${a ? AREAS[a] : 'build / load'}  ${C.d}(${rs.length - aFail}/${rs.length} pass)${C.x}`);
