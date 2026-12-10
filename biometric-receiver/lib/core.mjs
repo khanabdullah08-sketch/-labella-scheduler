@@ -6,6 +6,7 @@
  *   devices/<SN>          device registry record (written by the admin API; devices.seed.mjs is the fallback)
  *   state/<SN>            last contact, firmware, learned IP, counters, rate-limit window
  *   events/<SN>/<hash>    one test attendance punch (device user ID, time, status, verify mode); hash = dedupe key
+ *                         only for device user IDs listed in the device's allowedPins; other punches are counted, not stored
  *
  * Never stored: fingerprint templates, face / photo data, user names, operation-log content. Those tables are
  * never requested from the device (TransFlag = AttLog only) and are dropped unread if one arrives anyway. */
@@ -23,7 +24,8 @@ export const DEVICE_DEFAULTS = {
   tenant: null, branch: null, label: '',
   requireHttps: true,
   ipPolicy: 'learn',         // learn = pin the first public IP seen | pin = only allowedIps | off
-  allowedIps: [],
+  allowedIps: [],            // exact IPs or IPv4 CIDR blocks, e.g. '106.192.192.0/20' (mobile carriers rotate addresses)
+  allowedPins: {},           // device user ID -> label; punches from any other ID are not stored (empty = none stored)
   tzOffsetMin: 330,          // device clock offset from UTC (India = +5:30)
   maxEventAgeHours: 72,      // replay window: older punches are acknowledged but not stored
   maxFutureMin: 10
@@ -56,6 +58,18 @@ export async function listDevices(store) {
   } catch { /* seed only */ }
   return [...all.values()];
 }
+
+const ip4 = s => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s || ''); return m && m.slice(1).every(x => +x < 256) ? m.slice(1).reduce((a, x) => a * 256 + +x, 0) : null; };
+export function ipAllowed(ip, list) {
+  return list.some(e => {
+    if (!e.includes('/')) return e === ip;
+    const [base, bits] = e.split('/'), a = ip4(ip), b = ip4(base), n = +bits;
+    if (a === null || b === null || !(n >= 8 && n <= 32)) return false;
+    const size = 2 ** (32 - n); return Math.floor(a / size) === Math.floor(b / size);
+  });
+}
+const STATUS = { 0: 'check-in', 1: 'check-out', 2: 'break-out', 3: 'break-in', 4: 'overtime-in', 5: 'overtime-out' };
+const VERIFY = { 0: 'password', 1: 'fingerprint', 2: 'card', 3: 'password', 4: 'card', 15: 'face' };
 
 function clientIp(req, ctx) { return (ctx && ctx.ip) || req.headers.get('x-nf-client-connection-ip') || ''; }
 function overHttps(req, url) { return url.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https'; }
@@ -119,11 +133,12 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
   const save = async () => { try { await store.setJSON('state/' + sn, st); } catch { /* status is best effort */ } };
   const refuse = async (why, res = notFound()) => {
     st.refused = st.refused || {}; st.refused[why] = (st.refused[why] || 0) + 1; st.lastRefused = { at: iso(nowMs), why };
+    console.log('[iclock] refused ' + why + ' ' + route + ' ip=' + ip);    // function log only (private), not the status page
     await save(); return res;
   };
 
   if (dev.requireHttps && !overHttps(req, url)) return refuse('not_https');
-  if (dev.allowedIps.length) { if (!dev.allowedIps.includes(ip)) return refuse('ip_not_allowed'); }
+  if (dev.allowedIps.length) { if (!ipAllowed(ip, dev.allowedIps)) return refuse('ip_not_allowed'); }
   else if (dev.ipPolicy === 'pin') return refuse('ip_not_allowed');
   else if (dev.ipPolicy === 'learn') {
     if (st.learnedIp && st.learnedIp !== ip) return refuse('ip_changed');
@@ -162,17 +177,18 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
     const table = (url.searchParams.get('table') || route).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
     if (route === 'cdata' && table === 'ATTLOG') {
       const r = parseAttlog(body, dev, nowMs);
-      let fresh = 0, dup = 0;
+      let fresh = 0, dup = 0, other = 0;
       for (const e of r.events) {
+        if (!Object.prototype.hasOwnProperty.call(dev.allowedPins || {}, e.pin)) { other++; continue; }
         const key = 'events/' + sn + '/' + eventKey(sn, e);
         if (await getJSON(store, key)) { dup++; continue; }
         await store.setJSON(key, { ...e, sn, tenant: dev.tenant, branch: dev.branch, mode: dev.mode, receivedAt: iso(nowMs) });
         fresh++;
       }
       bump('events_new', fresh); bump('events_duplicate', dup); bump('events_too_old', r.old);
-      bump('events_future', r.future); bump('events_malformed', r.bad + r.over);
+      bump('events_future', r.future); bump('events_malformed', r.bad + r.over); bump('events_pin_not_allowed', other);
       st.lastEventAt = fresh ? iso(nowMs) : st.lastEventAt;
-      await save(); return text('OK: ' + (fresh + dup + r.old + r.future + r.bad));
+      await save(); return text('OK: ' + (fresh + dup + other + r.old + r.future + r.bad));
     }
     bump('dropped_' + table.toLowerCase()); await save();   // content discarded unread
     return text('OK');
@@ -187,6 +203,13 @@ function tokenOk(req, url, env) {
   const got = String((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token') || '');
   const a = Buffer.from(sha(got)), b = Buffer.from(sha(want));
   return timingSafeEqual(a, b);
+}
+async function recentEvents(store, d, max = 20) {
+  let keys = [];
+  try { keys = (await store.list({ prefix: 'events/' + d.sn + '/' })).blobs.map(b => b.key).slice(0, 300); } catch { return ['    (could not list)']; }
+  const ev = (await Promise.all(keys.map(k => getJSON(store, k)))).filter(Boolean).sort((a, b) => (b.utc || '').localeCompare(a.utc || '')).slice(0, max);
+  return ev.map(e => '    ' + e.time + '   ID ' + e.pin + ' ' + ((d.allowedPins || {})[e.pin] || '(not a test user)') + '   ' +
+    (STATUS[e.status] || 'status ' + e.status) + ', ' + (VERIFY[e.verify] || 'verify ' + e.verify));
 }
 const mask = sn => '…' + String(sn).slice(-6);
 
@@ -209,7 +232,10 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
       '  Firmware:      ' + ((st.info && st.info.firmware) || 'not reported yet') + '   push version: ' + ((st.caps && st.caps.pushver) || '-'),
       '  Heartbeats:    ' + (c.heartbeat || 0) + '   handshakes: ' + (c.handshake || 0),
       '  Test punches:  new ' + (c.events_new || 0) + ', duplicate ' + (c.events_duplicate || 0) + ', too old ' + (c.events_too_old || 0) +
-        ', future ' + (c.events_future || 0) + ', malformed ' + (c.events_malformed || 0),
+        ', future ' + (c.events_future || 0) + ', malformed ' + (c.events_malformed || 0) + ', not a test user ' + (c.events_pin_not_allowed || 0),
+      '  Test users:    ' + (Object.entries(d.allowedPins || {}).map(([p, l]) => p + ' ' + l).join(', ') || 'none (no punches stored)'),
+      '  Stored test punches (newest first, device time):',
+      ...(await recentEvents(store, d).then(ev => ev.length ? ev : ['    none yet'])),
       '  Refused:       ' + (Object.entries(st.refused || {}).map(([k, v]) => k + '=' + v).join(', ') || 'none'),
       ...(detail ? ['  Pinned IP:     ' + (d.allowedIps.join(', ') || st.learnedIp || '-') + ' (' + d.ipPolicy + ')',
                     '  Capabilities:  ' + JSON.stringify(st.caps || {}),
@@ -237,7 +263,9 @@ export async function handleAdmin(req, ctx, store, env = {}, nowMs = Date.now())
     const rec = { ...DEVICE_DEFAULTS, ...cur, sn };
     for (const k of EDITABLE) if (body[k] !== undefined) rec[k] = body[k];
     if (typeof rec.enabled !== 'boolean' || !['test', 'live'].includes(rec.mode) || !['learn', 'pin', 'off'].includes(rec.ipPolicy) ||
-        !Array.isArray(rec.allowedIps) || rec.allowedIps.some(x => typeof x !== 'string' || x.length > 45)) return json({ error: 'invalid field' }, 400);
+        !Array.isArray(rec.allowedIps) || rec.allowedIps.some(x => typeof x !== 'string' || x.length > 45) ||
+        !rec.allowedPins || typeof rec.allowedPins !== 'object' || Array.isArray(rec.allowedPins) ||
+        Object.entries(rec.allowedPins).some(([p, l]) => !/^[A-Za-z0-9]{1,24}$/.test(p) || typeof l !== 'string' || l.length > 40)) return json({ error: 'invalid field' }, 400);
     rec.updatedAt = iso(nowMs);
     await store.setJSON('devices/' + sn, rec); return json(rec);
   }

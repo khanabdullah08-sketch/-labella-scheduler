@@ -2259,7 +2259,7 @@ async function area19(t) {
     list: async ({ prefix }) => ({ blobs: [...mem.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })) }) };
   const SN = 'GED7262401464', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32) };
   const T0 = Date.parse('2026-12-10T07:00:00Z');                       // 12:30 IST
-  const call = async (fn, p, o = {}, ip = '203.0.113.7', now = T0) => { const r = await core[fn](new Request('https://rx.example' + p, o), { ip }, store, ENV, now); return [r.status, await r.text()]; };
+  const call = async (fn, p, o = {}, ip = '106.192.198.1', now = T0) => { const r = await core[fn](new Request('https://rx.example' + p, o), { ip }, store, ENV, now); return [r.status, await r.text()]; };
   const ic = (p, o, ip, now) => call('handleIclock', '/iclock/' + p, o, ip, now);
   await check('handshake: options ask for attendance punches only (no operation log, photos or fingerprints)', async () => {
     const [st, body] = await ic('cdata?SN=' + SN + '&options=all&pushver=2.4.1');
@@ -2268,32 +2268,35 @@ async function area19(t) {
   await check('heartbeat OK; public status says CONNECTED with the serial masked; detail needs the token', async () => {
     assert.deepEqual(await ic('getrequest?SN=' + SN + '&INFO=Ver%206.60,3,5,12,192.168.1.14,10'), [200, 'OK']);
     const [, pub] = await call('handleStatus', '/status');
-    assert.ok(pub.includes('CONNECTED') && pub.includes('…401464') && !pub.includes(SN) && !pub.includes('203.0.113.7') && pub.includes('Ver 6.60'), pub);
+    assert.ok(pub.includes('CONNECTED') && pub.includes('…401464') && !pub.includes(SN) && !pub.includes('106.192') && pub.includes('Ver 6.60'), pub);
     const [, det] = await call('handleStatus', '/status', { headers: { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN } });
-    assert.ok(det.includes(SN) && det.includes('203.0.113.7'), det);
+    assert.ok(det.includes(SN) && det.includes('106.192.192.0/20 (pin)'), det);
   });
-  await check('punches: stored once, duplicates / replays / old / future / malformed counted but not stored', async () => {
-    const att = ['1\t2026-12-10 12:25:00\t0\t1\t0', '2\t2026-12-10 12:26:00\t0\t1\t0', '1\t2026-12-01 09:00:00\t0\t1\t0', '1\t2026-12-10 13:30:00\t0\t1\t0', 'garbage'].join('\n');
+  await check('punches: only test users 9001 / 9002 stored, once; other IDs, replays, old, future, malformed counted not stored', async () => {
+    const att = ['9001\t2026-12-10 12:25:00\t0\t1\t0', '9002\t2026-12-10 12:26:00\t0\t1\t0', '9001\t2026-12-01 09:00:00\t0\t1\t0', '9001\t2026-12-10 13:30:00\t0\t1\t0', 'garbage', '1\t2026-12-10 12:27:00\t0\t1\t0'].join('\n');
     assert.equal((await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: att }))[0], 200);
     await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: att.split('\n')[0] });      // replayed punch
     const ev = [...mem.keys()].filter(k => k.startsWith('events/'));
     assert.equal(ev.length, 2, ev.join());
     const c = JSON.parse(mem.get('state/' + SN)).counts;
-    assert.deepEqual([c.events_new, c.events_duplicate, c.events_too_old, c.events_future, c.events_malformed], [2, 1, 1, 1, 1]);
+    assert.deepEqual([c.events_new, c.events_duplicate, c.events_too_old, c.events_future, c.events_malformed, c.events_pin_not_allowed], [2, 1, 1, 1, 1, 1]);
+    const [, pub] = await call('handleStatus', '/status');
+    assert.ok(pub.includes('2026-12-10 12:26:00   ID 9002 Abd   check-in, fingerprint') && pub.includes('ID 9001 ABTest') && !pub.includes('ID 1 '), pub);
   });
   await check('fingerprint templates, user records and photos are dropped unread', async () => {
     const body = 'FP PIN=1\tFID=6\tTMP=SECRETTEMPLATE\nUSER PIN=1\tName=Asha';
     for (const tb of ['OPERLOG', 'BIODATA', 'ATTPHOTO', 'USERINFO']) assert.deepEqual(await ic('cdata?SN=' + SN + '&table=' + tb, { method: 'POST', body }), [200, 'OK']);
     const all = [...mem.values()].join(); assert.ok(!all.includes('SECRET') && !all.includes('Asha'), all);
   });
-  await check('refused: unknown serial, other public IP, plain HTTP, oversize upload, more than 120 requests a minute', async () => {
+  await check('refused: unknown serial, IP outside the pinned block, plain HTTP, oversize upload, more than 120 requests a minute', async () => {
     assert.equal((await ic('getrequest?SN=OTHER12345'))[0], 404);
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '198.51.100.9'))[0], 404, 'IP pinning');
-    assert.equal((await core.handleIclock(new Request('http://rx.example/iclock/getrequest?SN=' + SN), { ip: '203.0.113.7' }, store, ENV, T0)).status, 404, 'HTTP');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.207.1'))[0], 200, 'rotated carrier IP inside the /20');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.208.1'))[0], 404, 'just outside the /20');
+    assert.equal((await core.handleIclock(new Request('http://rx.example/iclock/getrequest?SN=' + SN), { ip: '106.192.198.1' }, store, ENV, T0)).status, 404, 'HTTP');
     assert.equal((await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: 'x'.repeat(300000) }))[0], 413);
-    let last; for (let i = 0; i < 125; i++) last = (await ic('getrequest?SN=' + SN, {}, '203.0.113.7', T0 + 60000))[0];
+    let last; for (let i = 0; i < 125; i++) last = (await ic('getrequest?SN=' + SN, {}, '106.192.198.1', T0 + 60000))[0];
     assert.equal(last, 429);
-    const r = JSON.parse(mem.get('state/' + SN)).refused; assert.ok(r.ip_changed === 1 && r.not_https === 1 && r.rate_limited >= 5, JSON.stringify(r));
+    const r = JSON.parse(mem.get('state/' + SN)).refused; assert.ok(r.ip_not_allowed === 1 && r.not_https === 1 && r.rate_limited >= 5, JSON.stringify(r));
   });
   await check('admin API (token only) adds a 2nd machine at run time, disabled by default; reset-ip clears the pin', async () => {
     assert.equal((await call('handleAdmin', '/admin/devices'))[0], 404, 'no token');
@@ -2302,8 +2305,10 @@ async function area19(t) {
     assert.equal((await ic('getrequest?SN=CPTEST0001'))[0], 404, 'new machine answered before enabled');
     await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true }) });
     assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '192.0.2.50'))[0], 200);
-    await call('handleAdmin', '/admin/devices/' + SN + '/reset-ip', { method: 'POST', headers: auth });
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '198.51.100.9', T0 + 180000))[0], 200, 'reset-ip');
+    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '198.51.100.9'))[0], 404, 'learned IP pinned');
+    await call('handleAdmin', '/admin/devices/CPTEST0001/reset-ip', { method: 'POST', headers: auth });
+    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '198.51.100.9', T0 + 180000))[0], 200, 'reset-ip');
+    assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ allowedPins: ['9001'] }) }))[0], 400, 'allowedPins must be an object');
     assert.equal((await call('handleAdmin', '/admin/devices/X1', { method: 'PUT', headers: { authorization: 'Bearer wrong-token-wrong-token-wrong' }, body: '{}' }))[0], 404);
   });
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {

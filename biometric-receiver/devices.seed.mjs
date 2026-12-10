@@ -10,8 +10,9 @@ export const SEED_DEVICES = [
     enabled: true,
     mode: 'test',               // punches stay in this receiver; nothing reaches a scheduler database
     requireHttps: true,
-    ipPolicy: 'learn',          // the first public IP seen is pinned; a different IP is refused
-    allowedIps: [],
+    ipPolicy: 'pin',            // only allowedIps. Observed 10 Dec 2026: the machine was on a phone hotspot and its carrier
+    allowedIps: ['106.192.192.0/20'],   // rotated it across 106.192.192.1-106.192.207.1. Update when it moves to the salon Wi-Fi.
+    allowedPins: { '9001': 'ABTest', '9002': 'Abd' },   // synthetic test users only; any other device ID is not stored
     tzOffsetMin: 330
   }
 ];
