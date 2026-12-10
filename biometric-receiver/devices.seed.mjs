@@ -19,6 +19,10 @@ export const SEED_DEVICES = [
     //                     other subscribers of that carrier. Remove once the salon Wi-Fi has been stable for a few days.
     allowedIps: ['106.219.120.248', '106.192.192.0/20'],
     allowedPins: { '9001': 'ABTest', '9002': 'Abd' },   // synthetic test users only; any other device ID is not stored
+    // ISOLATED DEMO database only (Supabase org "Cognitive Demo", free plan, project aura-demo). Never a client database.
+    // The anon key is read from the DEMO_SUPABASE_ANON_KEY environment variable; the per-device secret is generated
+    // and kept by this receiver, and only its sha256 is provisioned in the demo database.
+    forward: { url: 'https://qryobcwajikgjwlwuyvp.supabase.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' },
     tzOffsetMin: 330
   }
 ];
