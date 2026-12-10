@@ -3,52 +3,43 @@
 Receives ZKTeco ADMS ("iClock" push) traffic from registered fingerprint machines. Deployed as its own Netlify
 project with base directory `biometric-receiver`; it shares no code, settings or credentials with the scheduler.
 
-Current phase: device connectivity and test punches only. Nothing is forwarded to any scheduler database.
+Current phase: pilot. One machine forwards test punches to the **isolated demo database** only. Operations guide:
+`docs/biometric/reliability-and-operations.md` (monitor, alerts, remote commands, network options, endurance test).
 
 | Path | Purpose |
 |---|---|
 | `/iclock/cdata`, `/iclock/getrequest`, `/iclock/registry`, `/iclock/push`, `/iclock/ping`, `/iclock/devicecmd` | device protocol |
-| `/status` | public: connectivity only (state, masked serial, counts). With the admin token (`Authorization: Bearer`, never in the URL): serial, test users, stored punches, pinned IPs, capabilities |
-| `/admin/devices[/SN]` | GET list, `PUT` add / change a device, `POST /admin/devices/SN/reset-ip` (only when `RECEIVER_ADMIN_TOKEN` is set) |
+| `/status` | public: connectivity only (state, health, masked serial, counts, monitor freshness). With the admin token (`Authorization: Bearer`, never in the URL): serial, test users, stored punches, network, capabilities |
+| `/admin/devices[/SN]` | GET list, `PUT` add / change a device (only when `RECEIVER_ADMIN_TOKEN` is set) |
+| `/admin/devices/SN/health` | uptime, transitions, alerts, gaps, network and firmware history, audit |
+| `/admin/devices/SN/reset-ip`, `/approve-ip` | re-learn the network, or approve the last refused address remotely |
+| `/admin/devices/SN/commands` | queue / list remote commands (opt-in per machine via `allowCommands`) |
+| scheduled `monitor` | every 5 min, inactive until `MONITOR_ENABLED=1`: retries pending deliveries, health states, alerts |
 
-Device protection: registered + enabled serial, HTTPS only, public-IP pinning (`learn`: first IP seen; `pin`: list of IPs or IPv4 CIDR),
-per-device and per-IP rate limits, 256 KB upload cap. Punch handling: replay window (default 72 h back, 10 min ahead),
-duplicates detected by hash of serial + user ID + time + status + verify mode. Fingerprint templates, photos, user
-records and operation logs are never requested and are dropped unread. Only device user IDs in `allowedPins` are stored.
+Environment (receiver project only): `RECEIVER_ADMIN_TOKEN` (≥ 24 chars), `ALERT_WEBHOOK_URL` (optional HTTPS
+webhook), `MONITOR_ENABLED`, and public anon keys of the target databases named `<NAME>_ANON_KEY`
+(e.g. `DEMO_SUPABASE_ANON_KEY`). Never a service-role key or any scheduler variable.
 
-## Device authentication: limits and the plan for more branches
+Durability: a punch is acknowledged to the machine only after it is stored; storage failure → 503 and the machine
+resends. Database delivery is retried by the monitor until accepted; the database applies the attendance rules and is
+idempotent by event key. Old and clock-drifted punches are stored too (counted), never silently dropped.
 
-What the ZKTeco ADMS push protocol gives us (K40 Pro, firmware 8.0.4.3, push 2.4.1):
+Device protection: registered + enabled serial, HTTPS only, public-IP rule (`learn`: first IP seen; `pin`: list of IPs
+or IPv4 CIDR), per-device and per-IP rate limits, 256 KB upload cap, dedupe key = hash of serial + user ID + time +
+status + verify mode. Fingerprint templates, photos, user records and operation logs are never requested and are
+dropped unread. In test mode only user IDs in `allowedPins` are stored.
 
-- The machine identifies itself only by the serial number in the URL (`?SN=`). The serial is printed on the unit and
-  shown in its menus, so it is an identifier, not a secret.
-- No per-request signature, shared secret or client certificate was offered in the handshake. The handshake
-  capabilities (headers, cookie / authorization presence, push version) are recorded and visible on the admin status page.
-- HTTPS protects the traffic in transit; it does not prove which machine is sending.
-
-So anyone who learns the serial and can send from an allowed network could submit fake punches. Controls in place:
-HTTPS only, registered + enabled serial, network pin, rate limits, replay window, deduplication, test-user allowlist,
-and a business-rule limit: a punch can only log a therapist **in** (logout stays manual in the console), so the worst
-case is a wrong "arrived" time that staff can see and correct.
-
-Current pilot setting (TEMPORARY): the carrier block `106.192.192.0/20` from a phone hotspot. It is shared with other
-subscribers of that carrier and must not be used for live operation.
-
-Proposed approach per branch, in order of preference:
-
-1. **Fixed public IP from the branch's ISP** (verified with the ISP or the router's WAN page, and confirmed by watching
-   the address the receiver sees over several days and router restarts) + serial + HTTPS. No extra hardware.
-2. **Branch without a fixed IP: a small on-site relay** (e.g. a Raspberry Pi-class box on the salon LAN). The machine
-   talks to the relay over the LAN only; the relay forwards to this receiver with a per-branch secret (HMAC-signed
-   requests), so authentication no longer depends on the network. One relay can serve several machines in a branch.
-3. Always: one registry record per machine (tenant, branch, network rule, allowed user IDs) via the admin API, so new
-   machines and branches are configuration, not code; alerts when a known machine reports from an unexpected network.
-
-Never: open port 4370 to the internet, or rely on the serial number alone.
+## Device authentication: limits
+The ADMS push protocol identifies a machine only by the serial in the URL; the K40 Pro's handshake offers no
+signature, shared secret, cookie or client certificate. The serial is an identifier, not a secret. HTTPS protects
+the traffic, not the sender. Controls: HTTPS, registered serial, network rule, rate limits, dedupe, a per-device secret
+between this receiver and the database, and the attendance rules. Options for branches without a fixed IP (connector,
+managed gateway, static IP) are compared in the operations guide. Never: open port 4370 to the internet, or rely on
+the serial number alone. The pilot's carrier block in `devices.seed.mjs` is a temporary hotspot rollback.
 
 Add a machine without a rebuild:
 
     curl -X PUT https://<receiver>/admin/devices/<SN> -H "Authorization: Bearer $RECEIVER_ADMIN_TOKEN" \
-      -d '{"label":"K40 Pro","tenant":"labella","branch":"cp","enabled":true,"mode":"test"}'
+      -d '{"label":"K40 Pro","tenant":"<tenant>","branch":"<code>","enabled":true,"mode":"test","opHours":{"open":600,"close":1320}}'
 
 Tests: `scripts/verify-today.mjs` area 19 (in-memory store, no network).
