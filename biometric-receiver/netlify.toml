@@ -1,0 +1,20 @@
+# Cognitive Systems biometric receiver: its own Netlify project (base directory = biometric-receiver).
+# Independent of the scheduler sites: no scheduler code, no database credentials, no other environment variables.
+# Optional env var: RECEIVER_ADMIN_TOKEN (24+ chars) switches on /admin/devices and the detailed /status view.
+[build]
+  command = "echo 'no build step'"
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex"
+    Strict-Transport-Security = "max-age=31536000"
+    X-Content-Type-Options = "nosniff"

@@ -1,0 +1,9 @@
+{
+  "name": "cognitive-biometric-receiver",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ZKTeco ADMS (iClock push) receiver for Cognitive Systems: device connectivity and test attendance punches.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "dependencies": { "@netlify/blobs": "^8.1.0" }
+}
