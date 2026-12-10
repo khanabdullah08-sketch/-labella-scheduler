@@ -2257,10 +2257,14 @@ async function area19(t) {
   const mem = new Map();
   const store = { get: async k => mem.has(k) ? JSON.parse(mem.get(k)) : null, setJSON: async (k, v) => { mem.set(k, JSON.stringify(v)); }, delete: async k => { mem.delete(k); },
     list: async ({ prefix }) => ({ blobs: [...mem.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })) }) };
-  const SN = 'GED7262401464', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32), DEMO_SUPABASE_ANON_KEY: 'test-anon-key', fetch: async () => new Response('"checked_in"') };   // never the network
+  const SN = 'PILOTTEST001', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32), DEMO_SUPABASE_ANON_KEY: 'test-anon-key', fetch: async () => new Response('"checked_in"') };   // never the network
   const T0 = Date.parse('2026-12-10T07:00:00Z');                       // 12:30 IST
-  const call = async (fn, p, o = {}, ip = '106.192.198.1', now = T0) => { const r = await core[fn](new Request('https://rx.example' + p, o), { ip }, store, ENV, now); return [r.status, await r.text()]; };
+  const call = async (fn, p, o = {}, ip = '198.51.100.10', now = T0) => { const r = await core[fn](new Request('https://rx.example' + p, o), { ip }, store, ENV, now); return [r.status, await r.text()]; };
   const ic = (p, o, ip, now) => call('handleIclock', '/iclock/' + p, o, ip, now);
+  const AUTH = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN };
+  // the pilot-like machine is created at run time, as in production (the committed seed is a disabled synthetic example)
+  await call('handleAdmin', '/admin/devices/' + SN, { method: 'PUT', headers: AUTH, body: JSON.stringify({ label: 'K40 Pro pilot', tenant: 'labella', branch: 'def', enabled: true,
+    allowedIps: ['198.51.100.0/24', '203.0.113.5'], allowedPins: { '9001': 'ABTest', '9002': 'Abd' }, forward: { url: 'https://abcdefghijklmnop.supabase.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' } }) });
   await check('handshake: options ask for attendance punches only (no operation log, photos or fingerprints)', async () => {
     const [st, body] = await ic('cdata?SN=' + SN + '&options=all&pushver=2.4.1');
     assert.equal(st, 200); assert.ok(body.startsWith('GET OPTION FROM: ' + SN) && body.includes('TransFlag=TransData AttLog\n') && body.includes('OPERLOGStamp=9999') && body.includes('ATTPHOTOStamp=9999'), body);
@@ -2268,9 +2272,9 @@ async function area19(t) {
   await check('heartbeat OK; public status says CONNECTED with the serial masked; detail needs the token', async () => {
     assert.deepEqual(await ic('getrequest?SN=' + SN + '&INFO=Ver%206.60,3,5,12,192.168.1.14,10'), [200, 'OK']);
     const [, pub] = await call('handleStatus', '/status');
-    assert.ok(pub.includes('CONNECTED') && pub.includes('…401464') && !pub.includes(SN) && !pub.includes('106.192') && pub.includes('Ver 6.60'), pub);
+    assert.ok(pub.includes('CONNECTED') && pub.includes('…EST001') && !pub.includes(SN) && !pub.includes('198.51.100') && pub.includes('Ver 6.60'), pub);
     const [, det] = await call('handleStatus', '/status', { headers: { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN } });
-    assert.ok(det.includes(SN) && det.includes('106.192.192.0/20 (pin)'), det);
+    assert.ok(det.includes(SN) && det.includes('Allowed IPs:   198.51.100.0/24'), det);
   });
   await check('punches: test mode stores only 9001 / 9002, once; old and clock-ahead punches are kept (never silently lost); other IDs and malformed counted', async () => {
     const att = ['9001\t2026-12-10 12:25:00\t0\t1\t0', '9002\t2026-12-10 12:26:00\t0\t1\t0', '9001\t2026-12-01 09:00:00\t0\t1\t0', '9001\t2026-12-10 13:30:00\t0\t1\t0', 'garbage', '1\t2026-12-10 12:27:00\t0\t1\t0'].join('\n');
@@ -2294,27 +2298,27 @@ async function area19(t) {
   });
   await check('refused: unknown serial, IP outside the pinned block, plain HTTP, oversize upload, more than 120 requests a minute', async () => {
     assert.equal((await ic('getrequest?SN=OTHER12345'))[0], 404);
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.207.1'))[0], 200, 'rotated carrier IP inside the /20');
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.208.1'))[0], 404, 'just outside the /20');
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.219.120.248'))[0], 200, 'salon Wi-Fi IPv4');
-    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.219.120.249'))[0], 404, 'salon neighbour address');
-    assert.equal((await core.handleIclock(new Request('http://rx.example/iclock/getrequest?SN=' + SN), { ip: '106.192.198.1' }, store, ENV, T0)).status, 404, 'HTTP');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '198.51.100.250'))[0], 200, 'rotated address inside the block');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '198.51.101.1'))[0], 404, 'just outside the block');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '203.0.113.5'))[0], 200, 'exact branch address');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '203.0.113.6'))[0], 404, 'neighbour address');
+    assert.equal((await core.handleIclock(new Request('http://rx.example/iclock/getrequest?SN=' + SN), { ip: '198.51.100.10' }, store, ENV, T0)).status, 404, 'HTTP');
     assert.equal((await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: 'x'.repeat(300000) }))[0], 413);
-    let last; for (let i = 0; i < 125; i++) last = (await ic('getrequest?SN=' + SN, {}, '106.192.198.1', T0 + 60000))[0];
+    let last; for (let i = 0; i < 125; i++) last = (await ic('getrequest?SN=' + SN, {}, '198.51.100.10', T0 + 60000))[0];
     assert.equal(last, 429);
     const r = JSON.parse(mem.get('state/' + SN)).refused; assert.ok(r.ip_not_allowed === 2 && r.not_https === 1 && r.rate_limited >= 5, JSON.stringify(r));
   });
-  await check('admin API (token only) adds a 2nd machine at run time, disabled by default; reset-ip clears the pin', async () => {
+  await check('admin API (token only) adds a 2nd machine at run time, disabled by default; a known serial from a new network is never trusted', async () => {
     assert.equal((await call('handleAdmin', '/admin/devices'))[0], 404, 'no token');
     const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN };
     assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ tenant: 'labella', branch: 'cp' }) }))[0], 200);
     assert.equal((await ic('getrequest?SN=CPTEST0001'))[0], 404, 'new machine answered before enabled');
     await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true }) });
-    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '192.0.2.50'))[0], 200);
-    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '198.51.100.9'))[0], 404, 'learned IP pinned');
-    await call('handleAdmin', '/admin/devices/CPTEST0001/reset-ip', { method: 'POST', headers: auth });
-    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '198.51.100.9', T0 + 180000))[0], 200, 'reset-ip');
-    assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ allowedPins: ['9001'] }) }))[0], 400, 'allowedPins must be an object');
+    assert.equal((await ic('getrequest?SN=CPTEST0001', {}, '192.0.2.50'))[0], 404, 'first address learned from the serial alone');
+    assert.equal(JSON.parse(mem.get('state/CPTEST0001')).lastRefusedIp, '192.0.2.50', 'refused address not kept for confirmation');
+    for (const bad of [{ ipPolicy: 'learn' }, { ipPolicy: 'off' }, { allowedIps: ['not-an-ip'] }, { allowedPins: ['9001'] }, { opHours: { open: 660, close: 2200 } }])
+      assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify(bad) }))[0], 400, JSON.stringify(bad));
+    assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ opHours: { open: 660, close: 1470 } }) }))[0], 200, 'hours past midnight');
     assert.equal((await call('handleAdmin', '/admin/devices/X1', { method: 'PUT', headers: { authorization: 'Bearer wrong-token-wrong-token-wrong' }, body: '{}' }))[0], 404);
   });
   await check('forwarding: fresh test punches go to the demo backend once; failures retry; older punches never sent', async () => {
@@ -2324,7 +2328,7 @@ async function area19(t) {
     const fakeFetch = async (url, o) => { if (/report_health/.test(url)) return new Response('"ok"'); if (down) throw new Error('offline'); if (refuse) return new Response('"unauthorized"', { status: 200 }); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
     const E2 = { ...ENV, fetch: fakeFetch };
     const up = (body, now = T0) => core.handleIclock(new Request('https://rx.example/iclock/cdata?SN=' + FS + '&table=ATTLOG', { method: 'POST', body }), { ip: '192.0.2.9' }, store, E2, now);
-    await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', allowedPins: { '9001': 'ABTest', '9002': 'Abd' } }) });
+    await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, allowedIps: ['192.0.2.0/24'], allowedPins: { '9001': 'ABTest', '9002': 'Abd' } }) });
     assert.equal((await up('9001\t2026-12-10 12:20:00\t0\t1\t0')).status, 200);
     assert.equal(sent.length, 0, 'sent while forwarding was off');
     assert.equal((await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ forward: { url: 'http://evil.example', anonKey: 'x'.repeat(40) } }) }))[0], 400, 'non-Supabase URL accepted');
@@ -2377,11 +2381,11 @@ async function area19(t) {
     const f = async (url, o) => { if (/hooks\.example/.test(url)) { msgs.push(JSON.parse(o.body).text); return new Response('ok'); }
       if (/report_health/.test(url)) { reports.push(JSON.parse(o.body)); return new Response('"ok"'); } return new Response('"checked_in"'); };
     const E3 = { ...ENV, fetch: f, ALERT_WEBHOOK_URL: 'https://hooks.example/x' };
-    await call('handleAdmin', '/admin/devices/' + AS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', opHours: { open: 600, close: 1320 },
+    await call('handleAdmin', '/admin/devices/' + AS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, allowedIps: ['192.0.2.0/24'], opHours: { open: 600, close: 1320 },
       forward: { url: 'https://abcdefghijklmnop.supabase.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' } }) });
     await core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + AS), { ip: '192.0.2.1' }, store, E3, T0);   // 12:30 IST
     const run = m => core.runMonitor(store, E3, T0 + m * 60000);
-    const only = () => msgs.filter(x => x.includes('…TTEST1'));
+    const only = () => msgs.filter(x => x.includes('…TTEST1') && !x.startsWith('DAILY') && !x.startsWith('NETWORK'));
     await run(5); assert.equal(only().length, 0, 'alert while online');
     await run(10); await run(15); assert.equal(only().length, 1, 'first alert after 2 bad checks');
     assert.ok(/OFFLINE/.test(only()[0]) && /Manual check-in remains available/.test(only()[0]), only()[0]);
@@ -2405,7 +2409,7 @@ async function area19(t) {
     const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN, 'content-type': 'application/json' }, CS = 'CMDTEST001';
     const post = (b, now = T0) => core.handleAdmin(new Request('https://rx.example/admin/devices/' + CS + '/commands', { method: 'POST', headers: auth, body: JSON.stringify(b) }), {}, store, ENV, now);
     const hb = (now = T0) => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + CS), { ip: '192.0.2.2' }, store, ENV, now).then(r => r.text());
-    await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', opHours: { open: 600, close: 1320 } }) });
+    await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, allowedIps: ['192.0.2.0/24'], opHours: { open: 600, close: 1320 } }) });
     assert.equal((await post({ command: 'INFO' })).status, 403, 'command accepted before it was enabled for the machine');
     assert.equal((await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ allowCommands: ['UPGRADE'] }) }))[0], 400, 'unsafe command enabled');
     await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ allowCommands: ['INFO', 'CHECK', 'REBOOT', 'ATTLOG_RESYNC'] }) });
@@ -2436,18 +2440,104 @@ async function area19(t) {
     const h = JSON.parse((await call('handleAdmin', '/admin/devices/' + CS + '/health', { headers: auth }))[1]);
     assert.ok(h.audit.filter(a => a.action === 'command_queued').length === 4 && h.audit.some(a => a.action === 'command_expired'), JSON.stringify(h.audit.map(a => a.action)));
   });
-  await check('IP change: refused but remembered privately; admin approves the new address remotely, no visit; public page never shows it', async () => {
-    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN, 'content-type': 'application/json' }, IS = 'IPTEST0001';
-    await call('handleAdmin', '/admin/devices/' + IS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'pin', allowedIps: ['198.51.100.1'] }) });
-    const g = ip => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + IS), { ip }, store, ENV, T0).then(r => r.status);
+  await check('IP change: refused, remembered privately, approved only after a branch contact confirms from the branch network; audited; no redeploy', async () => {
+    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN, 'content-type': 'application/json' }, IS = 'IPTEST0001', msgs = [];
+    const E4 = { ...ENV, TELEGRAM_BOT_TOKEN: '123456:' + 'A'.repeat(35), TELEGRAM_CHAT_ID: '42', fetch: async (u, o) => { if (/api\.telegram\.org/.test(u)) msgs.push(JSON.parse(o.body).text); return new Response('{"ok":true,"result":{}}'); } };
+    await call('handleAdmin', '/admin/devices/' + IS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, label: 'IP test', allowedIps: ['198.51.100.1'] }) });
+    const g = (ip, now = T0) => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + IS), { ip }, store, E4, now).then(r => r.status);
+    const adm = (p, b, m = 'POST') => core.handleAdmin(new Request('https://rx.example/admin/devices/' + IS + p, { method: m, headers: auth, body: b === undefined ? undefined : JSON.stringify(b) }), {}, store, E4, T0);
     assert.equal(await g('198.51.100.1'), 200);
-    assert.equal(await g('203.0.113.77'), 404, 'new ISP address accepted without approval');
+    assert.equal(await g('203.0.113.77'), 404, 'new ISP address accepted on the serial alone');
     const [, pub] = await call('handleStatus', '/status');
-    assert.ok(!pub.includes('203.0.113.77') && !pub.includes('198.51.100.1'), 'IP on the public page');
-    const ap = ip => core.handleAdmin(new Request('https://rx.example/admin/devices/' + IS + '/approve-ip', { method: 'POST', headers: auth, body: JSON.stringify({ ip, replace: true }) }), {}, store, ENV, T0);
-    assert.equal((await ap('203.0.113.99')).status, 400, 'any address can be approved');
-    assert.equal((await ap('203.0.113.77')).status, 200);
-    assert.equal(await g('203.0.113.77'), 200); assert.equal(await g('198.51.100.1'), 404, 'old address kept after replace');
+    assert.ok(!pub.includes('203.0.113.77') && !pub.includes('198.51.100.1') && !/public IP changed/.test(pub), 'IP or change detail on the public page');
+    assert.equal((await adm('/approve-ip', { ip: '203.0.113.77', replace: true })).status, 409, 'approved without branch confirmation');
+    const link = await (await adm('/ip-confirmation', { replace: true })).json();
+    const token = link.url.split('/').pop();
+    assert.ok(link.url.startsWith('https://rx.example/confirm-network/') && token.length >= 32 && !JSON.stringify([...mem.keys()]).includes(token), 'token stored in clear');
+    const conf = (m, ip) => core.handleConfirm(new Request(link.url, { method: m }), { ip }, store, E4, T0 + 60000);
+    const pg = await conf('GET', '203.0.113.77'); const pgt = await pg.text();
+    assert.ok(pg.status === 200 && /branch Wi-Fi/.test(pgt) && /method="post"/.test(pgt) && !pgt.includes('203.0.113'), pgt);
+    assert.equal(await g('203.0.113.77'), 404, 'link preview (GET) approved the address');
+    const mis = await (await conf('POST', '203.0.113.99')).text();
+    assert.ok(/Not on the branch Wi-Fi/.test(mis), mis); assert.equal(await g('203.0.113.77'), 404, 'mobile-data confirmation accepted');
+    const ok = await (await conf('POST', '203.0.113.77')).text();
+    assert.ok(/Thank you/.test(ok), ok);
+    assert.equal(await g('203.0.113.77', T0 + 120000), 200, 'confirmed address not approved'); assert.equal(await g('198.51.100.1', T0 + 120000), 404, 'old address kept after replace');
+    assert.equal((await conf('POST', '203.0.113.77')).status, 410, 'one-time link reused');
+    assert.ok(msgs.some(m => /BRANCH CONFIRMED NETWORK/.test(m)) && !msgs.join().includes('203.0.113'), msgs.join(' | '));
+    const h = await (await adm('/health', undefined, 'GET')).json();
+    const acts = h.audit.map(a => a.action);
+    assert.ok(['ip_confirmation_created', 'ip_confirm_mismatch', 'ip_confirmed_by_branch', 'network_changed'].every(x => acts.includes(x)), acts.join());
+    // second flow: branch confirms, admin approves explicitly (no pre-authorisation); five wrong attempts lock the link
+    assert.equal(await g('192.0.2.200', T0 + 180000), 404);
+    const l2 = await (await adm('/ip-confirmation', { autoApprove: false })).json();
+    await core.handleConfirm(new Request(l2.url, { method: 'POST' }), { ip: '192.0.2.200' }, store, E4, T0 + 200000);
+    assert.equal(await g('192.0.2.200', T0 + 240000), 404, 'approved without the admin step');
+    assert.equal((await adm('/approve-ip', { ip: '192.0.2.200' })).status, 200);
+    assert.equal(await g('192.0.2.200', T0 + 300000), 200);
+    assert.equal(await g('192.0.2.201', T0 + 310000), 404);
+    const l3 = await (await adm('/ip-confirmation', {})).json();
+    for (let i = 0; i < 5; i++) await core.handleConfirm(new Request(l3.url, { method: 'POST' }), { ip: '198.51.100.99' }, store, E4, T0 + 320000);
+    assert.equal((await core.handleConfirm(new Request(l3.url, { method: 'POST' }), { ip: '192.0.2.201' }, store, E4, T0 + 330000)).status, 410, 'link not locked after 5 wrong attempts');
+  });
+  await check('Telegram: link by one-time code, test message, alerts carry no staff, secret or network details; token never logged', async () => {
+    const tg = [], sent = [];
+    const TOK = '123456:' + 'B'.repeat(35);
+    const f = async (u, o) => { tg.push(u); const b = o && o.body ? JSON.parse(o.body) : {};
+      if (u.endsWith('/getMe')) return new Response('{"ok":true,"result":{"username":"cs_alerts_bot"}}');
+      if (u.endsWith('/getUpdates')) return new Response(JSON.stringify({ ok: true, result: [{ message: { chat: { id: 7, type: 'private' }, text: 'hello' } }, { message: { chat: { id: 99, type: 'private' }, text: CODE } }] }));
+      if (u.endsWith('/sendMessage')) { sent.push(b); return new Response('{"ok":true,"result":{}}'); }
+      return new Response('{"ok":false}'); };
+    let CODE = '';
+    const E5 = { ...ENV, TELEGRAM_BOT_TOKEN: TOK, fetch: f };
+    const post = p => core.handleAdmin(new Request('https://rx.example/admin/telegram/' + p, { method: 'POST', headers: AUTH }), {}, store, E5, T0);
+    assert.equal((await core.handleAdmin(new Request('https://rx.example/admin/telegram/test', { method: 'POST' }), {}, store, E5, T0)).status, 404, 'no token');
+    assert.equal((await core.handleAdmin(new Request('https://rx.example/admin/telegram/test', { method: 'POST', headers: AUTH }), {}, store, ENV, T0)).status, 409, 'no bot token configured');
+    const lc = await (await post('link-code')).json(); CODE = lc.code;
+    assert.ok(/^link-\d{6}$/.test(CODE) && lc.bot === '@cs_alerts_bot', JSON.stringify(lc));
+    const ln = await (await post('link')).json();
+    assert.ok(ln.ok && ln.delivered && sent[0].chat_id === 99 && /TEST/.test(sent[0].text), JSON.stringify([ln, sent]));
+    assert.equal(JSON.parse(mem.get('config/telegram')).chatId, 99);
+    assert.ok(tg.every(u => u.startsWith('https://api.telegram.org/bot' + TOK + '/')) && !JSON.stringify([...mem.values()]).includes(TOK), 'token stored or sent elsewhere');
+    assert.ok((await (await post('test')).json()).delivered && sent.length === 2);
+    const allText = sent.map(x => x.text).join(' ');
+    assert.ok(!/ABTest|Abd|9001|secret|\d+\.\d+\.\d+\.\d+/.test(allText), allText);
+  });
+  await check('watchdog: monitor silent > 20 min is reported once via a machine heartbeat; restored notice when it runs again', async () => {
+    const out = [], E6 = { ...ENV, MONITOR_ENABLED: '1', TELEGRAM_BOT_TOKEN: '123456:' + 'C'.repeat(35), TELEGRAM_CHAT_ID: '5',
+      fetch: async (u, o) => { if (/sendMessage/.test(u)) out.push(JSON.parse(o.body).text); return new Response('{"ok":true,"result":{}}'); } };
+    const W = 'WDTEST0001';
+    await call('handleAdmin', '/admin/devices/' + W, { method: 'PUT', headers: AUTH, body: JSON.stringify({ enabled: true, allowedIps: ['192.0.2.0/24'] }) });
+    const hb = now => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + W), { ip: '192.0.2.3' }, store, E6, now);
+    await store.setJSON('monitor/last-run', { at: new Date(T0 - 10 * 60000).toISOString() });
+    await hb(T0); assert.equal(out.length, 0, 'alert while the monitor is fresh');
+    await hb(T0 + 15 * 60000); assert.equal(out.length, 1, 'stale monitor not reported'); assert.ok(/MONITORING STOPPED/.test(out[0]), out[0]);
+    await hb(T0 + 26 * 60000); await hb(T0 + 40 * 60000); assert.equal(out.length, 1, 'repeated within 6 h');
+    await core.runMonitor(store, E6, T0 + 45 * 60000);
+    assert.ok(out.some(x => /MONITORING RESTORED/.test(x)), out.join(' | '));
+  });
+  await check('daily reliability summary: heartbeats, intervals, outages (one explained by a restart), op-hours uptime, delivery, cost; missing checks are unknown, not up', async () => {
+    const D = 'DAYTEST001', E7 = { ...ENV, fetch: async u => new Response(/report_health/.test(u) ? '"ok"' : '"checked_in"') };
+    await call('handleAdmin', '/admin/devices/' + D, { method: 'PUT', headers: AUTH, body: JSON.stringify({ enabled: true, label: 'Day test', allowedIps: ['192.0.2.0/24'], opHours: { open: 660, close: 1470 },
+      allowCommands: ['REBOOT'], forward: { url: 'https://abcdefghijklmnop.supabase.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' } }) });
+    const day0 = Date.parse('2026-12-11T00:00:00Z') - 330 * 60000;            // 11 Dec 00:00 IST
+    const hb = t => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + D), { ip: '192.0.2.4' }, store, E7, day0 + t * 1000);
+    for (let t = 0; t < 86400; t += 60) {
+      if (t > 12 * 3600 && t < 12 * 3600 + 600) continue;                       // 12:00-12:10: 10-minute outage inside branch hours
+      if (t > 3 * 3600 && t < 3 * 3600 + 300) continue;                         // 03:00-03:05: 5-minute outage at night (after a restart)
+      if (t === 3 * 3600) { await store.setJSON('state/' + D, { ...JSON.parse(mem.get('state/' + D)), lastRebootSentAt: new Date(day0 + t * 1000).toISOString() }); }
+      await hb(t);
+      if (t % 300 === 0 && t >= 6 * 3600) await core.runMonitor(store, E7, day0 + t * 1000 + 1000);     // monitor only from 06:00
+    }
+    const s = JSON.parse((await call('handleAdmin', '/admin/devices/' + D + '/daily?date=2026-12-11', { headers: AUTH }, '1.1.1.1', day0 + 86400000 + 1000))[1]);
+    const d = s.data;
+    assert.equal(d.disconnections, 2); assert.equal(d.unexplained, 1, 'restart-related outage counted as unexplained');
+    assert.ok(d.longestS === 600 && d.intervalExpectedS === 60 && d.intervalAvgS === 61 && d.intervalMaxS === 600 && d.heartbeats === 1427, JSON.stringify(d));
+    assert.equal(d.uptimePct, '99.1%', 'down 540 + 240 s of 86,400'); assert.equal(d.opUptimePct, '98.9%', 'down 540 s of 48,600 (11:00-00:30)');
+    assert.ok(d.monitorChecks < d.expectedChecks && d.monitorUnknownChecks >= 70, 'missing monitor checks counted as up: ' + d.monitorChecks + '/' + d.expectedChecks);
+    assert.ok(d.probesOk > 100 && d.cost.requests > 1400 && typeof d.cost.receiverCredits === 'number', JSON.stringify(d.cost));
+    assert.ok(/DAILY RELIABILITY 2026-12-11/.test(s.text) && /MACHINE -> RECEIVER/.test(s.text) && /RECEIVER -> DATABASE/.test(s.text) && /missing, counted as unknown/.test(s.text), s.text);
+    assert.ok(core.inHours({ opHours: { open: 660, close: 1470 }, tzOffsetMin: 330 }, Date.parse('2026-12-11T18:45:00Z')) && !core.inHours({ opHours: { open: 660, close: 1470 }, tzOffsetMin: 330 }, Date.parse('2026-12-11T19:15:00Z')), '00:15 IST inside / 00:45 IST outside');
   });
   await check('live roster is a per-client switch (off for La Bella and Thalasso); biometric migration off by default, no seed data', () => {
     for (const t of ['labella', 'thalasso']) assert.ok(!/liveRoster"\s*:\s*true/.test(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8')), t);
@@ -2468,12 +2558,14 @@ async function area19(t) {
       assert.ok(fs.existsSync(path.join(ROOT, f)), f + ' missing');
     assert.ok(/grant execute on function public\.biometric_checkin[^;]+to anon;/.test(sql) && /revoke all on public\.biometric_settings/.test(sql), 'grants');
     const seed = fs.readFileSync(path.join(ROOT, 'biometric-receiver/devices.seed.mjs'), 'utf8');
-    assert.ok(!/fkfedcxoircwrmjuxrsv|fkklmjntbvrvbxhhficy/.test(seed), 'receiver points at a production database');
-    assert.ok(/forward: \{ url: 'https:\/\/qryobcwajikgjwlwuyvp\.supabase\.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' \}/.test(seed), 'pilot must forward to the isolated demo only');
+    assert.ok(!/GED\d|supabase\.co|fkfedcxoircwrmjuxrsv|fkklmjntbvrvbxhhficy|qryobcwajikgjwlwuyvp/.test(seed) && !/enabled:\s*true/.test(seed), 'committed seed must be a disabled synthetic example');
+    const ips = seed.match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g) || [];
+    assert.ok(ips.every(x => /^(192\.0\.2|198\.51\.100|203\.0\.113)\./.test(x)), 'real network address in the seed: ' + ips);
+    assert.ok(fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8').includes('docs/private/'), 'private notes not ignored');
   });
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {
     const dir = path.join(ROOT, 'biometric-receiver');
-    const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'netlify/functions/monitor.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
+    const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'netlify/functions/monitor.mjs', 'netlify/functions/confirm.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
     for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/@supabase|(?<!DEMO_)SUPABASE_|service_role|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }   // forwards only to a configured demo URL
     assert.ok(!fs.existsSync(path.join(ROOT, 'netlify/functions/adms.mjs')), 'old receiver still inside the scheduler site');
   });

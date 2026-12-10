@@ -15,3 +15,6 @@ client_inputs/*.pdf
 
 # Local session scratchpad (napkin skill)
 .claude/napkin.md
+
+# Private operational notes (real device identifiers, branch network details): never committed
+docs/private/
