@@ -41,13 +41,43 @@ function thLiveWatch() {
     thLive = { key, ch };
 }
 
+/* Fingerprint machine status chip (same switch as the live roster). Reads only the branch's machine state written by the
+   receiver's monitor (no serials, network details or attendance). Never blocks anything: manual check-in/out always works. */
+const TH_BIO = {
+    online:            ['Fingerprint: Online', 'bg-green-100 text-green-800', ''],
+    unstable:          ['Fingerprint: Synchronizing', 'bg-amber-100 text-amber-800', 'Connection unstable.'],
+    delayed:           ['Fingerprint: Synchronizing', 'bg-amber-100 text-amber-800', 'Scans are being delivered.'],
+    offline:           ['Fingerprint: Offline', 'bg-red-100 text-red-800', 'The machine is not connected.'],
+    rejected:          ['Fingerprint: Errors', 'bg-red-100 text-red-800', 'The machine is connected but refused.'],
+    forwarding_failed: ['Fingerprint: Errors', 'bg-red-100 text-red-800', 'Scans are not reaching the roster.'],
+    unknown:           ['Fingerprint: Status unknown', 'bg-sand-100 text-sand-800', 'Machine monitoring is not reporting.']
+};
+async function thBioChip() {
+    const el = document.getElementById('thBio');
+    if (!el) return;
+    if (!FEATURES.liveRoster || !V2 || DV.branch === 'all') { el.classList.add('hidden'); return; }
+    try {
+        const bid = await expResolveBranchUuid(DV.branch);
+        const { data, error } = bid ? await sb.from('biometric_device_health').select('state,reported_at').eq('branch_id', bid) : { data: null };
+        if (error || !data || !data.length) { el.classList.add('hidden'); return; }
+        const rank = ['online', 'delayed', 'unstable', 'unknown', 'offline', 'rejected', 'forwarding_failed'];
+        const worst = data.map(r => (Date.now() - Date.parse(r.reported_at) > 15 * 60000) ? 'unknown' : r.state)
+            .sort((a, b) => rank.indexOf(b) - rank.indexOf(a))[0];
+        const [label, cls, why] = TH_BIO[worst] || TH_BIO.unknown;
+        const note = worst === 'online' ? '' : ' Manual check-in and check-out remain available.';
+        el.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold ' + cls;
+        el.innerText = label;
+        el.title = (why + note).trim() || 'Fingerprint check-in is working.';
+    } catch (e) { el.classList.add('hidden'); }
+}
+
 function thInit() {
     document.getElementById('tLoc').innerHTML =
         LOCATIONS.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
     document.getElementById('tLoc').onchange = thLoadDir;
     document.getElementById('tArr').value = pad2(Math.floor(RULES.openMin / 60)) + ':' + pad2(RULES.openMin % 60);
     setInterval(() => {
-        if (!document.getElementById('dvModal').classList.contains('hidden')) thRenderGrid();
+        if (!document.getElementById('dvModal').classList.contains('hidden')) { thRenderGrid(); thBioChip(); }
     }, 60000);
 }
 
@@ -67,7 +97,7 @@ async function thLoad() {
     const box = document.getElementById('thGrid');
     const cnt = document.getElementById('thCount');
 
-    thLiveWatch();
+    thLiveWatch(); thBioChip();
     if (DV.branch === 'all') {
         TH.roster = [];
         cnt.innerText = '';

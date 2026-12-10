@@ -2255,7 +2255,7 @@ async function area19(t) {
   curArea = 19;
   const core = await import(path.join(ROOT, 'biometric-receiver/lib/core.mjs'));
   const mem = new Map();
-  const store = { get: async k => mem.has(k) ? JSON.parse(mem.get(k)) : null, setJSON: async (k, v) => { mem.set(k, JSON.stringify(v)); },
+  const store = { get: async k => mem.has(k) ? JSON.parse(mem.get(k)) : null, setJSON: async (k, v) => { mem.set(k, JSON.stringify(v)); }, delete: async k => { mem.delete(k); },
     list: async ({ prefix }) => ({ blobs: [...mem.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })) }) };
   const SN = 'GED7262401464', ENV = { RECEIVER_ADMIN_TOKEN: 'x'.repeat(32), DEMO_SUPABASE_ANON_KEY: 'test-anon-key', fetch: async () => new Response('"checked_in"') };   // never the network
   const T0 = Date.parse('2026-12-10T07:00:00Z');                       // 12:30 IST
@@ -2272,16 +2272,16 @@ async function area19(t) {
     const [, det] = await call('handleStatus', '/status', { headers: { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN } });
     assert.ok(det.includes(SN) && det.includes('106.192.192.0/20 (pin)'), det);
   });
-  await check('punches: only test users 9001 / 9002 stored, once; other IDs, replays, old, future, malformed counted not stored', async () => {
+  await check('punches: test mode stores only 9001 / 9002, once; old and clock-ahead punches are kept (never silently lost); other IDs and malformed counted', async () => {
     const att = ['9001\t2026-12-10 12:25:00\t0\t1\t0', '9002\t2026-12-10 12:26:00\t0\t1\t0', '9001\t2026-12-01 09:00:00\t0\t1\t0', '9001\t2026-12-10 13:30:00\t0\t1\t0', 'garbage', '1\t2026-12-10 12:27:00\t0\t1\t0'].join('\n');
     assert.equal((await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: att }))[0], 200);
     await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: att.split('\n')[0] });      // replayed punch
     const ev = [...mem.keys()].filter(k => k.startsWith('events/'));
-    assert.equal(ev.length, 2, ev.join());
+    assert.equal(ev.length, 4, ev.join());
     const c = JSON.parse(mem.get('state/' + SN)).counts;
-    assert.deepEqual([c.events_new, c.events_duplicate, c.events_too_old, c.events_future, c.events_malformed, c.events_pin_not_allowed], [2, 1, 1, 1, 1, 1]);
+    assert.deepEqual([c.events_new, c.events_duplicate, c.events_too_old, c.events_future, c.events_malformed, c.events_pin_not_allowed], [4, 1, 1, 1, 1, 1]);
     const [, pub] = await call('handleStatus', '/status');
-    assert.ok(pub.includes('new 2') && !pub.includes('9001') && !pub.includes('ABTest') && !pub.includes('12:26:00'), 'public page shows records: ' + pub);
+    assert.ok(pub.includes('new 4') && !pub.includes('9001') && !pub.includes('ABTest') && !pub.includes('12:26:00'), 'public page shows records: ' + pub);
     const [, det] = await call('handleStatus', '/status', { headers: { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN } });
     assert.ok(det.includes('2026-12-10 12:26:00   ID 9002 Abd   check-in, fingerprint') && det.includes('ID 9001 ABTest') && !det.includes('ID 1 '), det);
     const [, viaQuery] = await call('handleStatus', '/status?token=' + ENV.RECEIVER_ADMIN_TOKEN);
@@ -2321,7 +2321,7 @@ async function area19(t) {
     const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN }, FS = 'FWDTEST01';
     const sent = []; let down = false;
     let refuse = false;
-    const fakeFetch = async (url, o) => { if (down) throw new Error('offline'); if (refuse) return new Response('"unauthorized"', { status: 200 }); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
+    const fakeFetch = async (url, o) => { if (/report_health/.test(url)) return new Response('"ok"'); if (down) throw new Error('offline'); if (refuse) return new Response('"unauthorized"', { status: 200 }); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
     const E2 = { ...ENV, fetch: fakeFetch };
     const up = (body, now = T0) => core.handleIclock(new Request('https://rx.example/iclock/cdata?SN=' + FS + '&table=ATTLOG', { method: 'POST', body }), { ip: '192.0.2.9' }, store, E2, now);
     await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', allowedPins: { '9001': 'ABTest', '9002': 'Abd' } }) });
@@ -2341,22 +2341,121 @@ async function area19(t) {
     await up('9001\t2026-12-10 12:28:00\t0\t1\t0');
     assert.equal(sent.length, 2, 'duplicate re-forwarded');
     down = true;
-    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 503, 'device must retry when the backend is down');
+    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 200, 'stored durably = acknowledged even while the database is down');
+    const pk = [...mem.keys()].filter(k => k.startsWith('pending/' + FS + '/'));
+    assert.equal(pk.length, 1, 'punch must stay pending for the monitor');
     down = false; refuse = true;
-    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 503, 'secret not provisioned yet: keep pending, device retries');
+    await core.runMonitor(store, E2, T0 + 60000);
+    assert.equal([...mem.keys()].filter(k => k.startsWith('pending/' + FS + '/')).length, 1, 'secret not provisioned yet: must stay pending');
     refuse = false;
-    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 200);
-    assert.equal(sent.length, 3, 'retry did not forward the pending punch exactly once');
+    await core.runMonitor(store, E2, T0 + 90000);
+    assert.equal(sent.length, 2, 'retried before its backoff');
+    await core.runMonitor(store, E2, T0 + 10 * 60000);
+    assert.equal(sent.length, 3, 'monitor did not deliver the pending punch exactly once');
+    assert.equal([...mem.keys()].filter(k => k.startsWith('pending/' + FS + '/')).length, 0, 'pending marker left behind');
+    await up('9002\t2026-12-10 12:29:00\t0\t1\t0', T0 + 11 * 60000);
+    assert.equal(sent.length, 3, 'a delivered punch was sent again');
     const [, det] = await call('handleStatus', '/status', { headers: auth });
     assert.ok(det.includes('-> checked_in') && !det.includes(b.p_secret), 'secret shown or result missing');
     const [, pub] = await call('handleStatus', '/status');
     const fw = pub.split('\n').filter(l => l.includes('Forwarding:'));
     assert.ok(!pub.includes(b.p_secret) && fw.some(l => l.includes('on (checked_in=3, failed=2)')), fw.join(' | '));
   });
+  await check('monitor: online / unstable / offline / rejected / forwarding failed / delayed; thresholds from the 60-70 s heartbeat', () => {
+    const d = { enabled: true }, T = T0, ago = s => new Date(T - s * 1000).toISOString(), none = { count: 0, oldestAgeS: 0 };
+    assert.equal(core.computeHealth(d, { lastSeen: ago(65) }, none, T).state, 'online');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(200) }, none, T).state, 'unstable');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(30), gaps: [{ at: ago(1200), s: 400 }, { at: ago(600), s: 300 }] }, none, T).state, 'unstable');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(400) }, none, T).state, 'offline');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(400), lastRefused: { at: ago(20), why: 'ip_not_allowed' } }, none, T).state, 'rejected');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(30) }, { count: 2, oldestAgeS: 30 }, T).state, 'delayed');
+    assert.equal(core.computeHealth(d, { lastSeen: ago(30), lastForwardFailAt: ago(10), lastForwardError: 'http_503' }, { count: 2, oldestAgeS: 900 }, T).state, 'forwarding_failed');
+    assert.equal(core.computeHealth({ enabled: false }, {}, none, T).state, 'disabled');
+  });
+  await check('alerts: raised after 10 min inside branch hours only, deduplicated, escalated (1 h, then 6 h), recovery notice; health reported to the branch database', async () => {
+    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN }, AS = 'ALERTTEST1', msgs = [], reports = [];
+    const f = async (url, o) => { if (/hooks\.example/.test(url)) { msgs.push(JSON.parse(o.body).text); return new Response('ok'); }
+      if (/report_health/.test(url)) { reports.push(JSON.parse(o.body)); return new Response('"ok"'); } return new Response('"checked_in"'); };
+    const E3 = { ...ENV, fetch: f, ALERT_WEBHOOK_URL: 'https://hooks.example/x' };
+    await call('handleAdmin', '/admin/devices/' + AS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', opHours: { open: 600, close: 1320 },
+      forward: { url: 'https://abcdefghijklmnop.supabase.co', anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' } }) });
+    await core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + AS), { ip: '192.0.2.1' }, store, E3, T0);   // 12:30 IST
+    const run = m => core.runMonitor(store, E3, T0 + m * 60000);
+    const only = () => msgs.filter(x => x.includes('…TTEST1'));
+    await run(5); assert.equal(only().length, 0, 'alert while online');
+    await run(10); await run(15); assert.equal(only().length, 1, 'first alert after 2 bad checks');
+    assert.ok(/OFFLINE/.test(only()[0]) && /Manual check-in remains available/.test(only()[0]), only()[0]);
+    await run(20); await run(40); assert.equal(only().length, 1, 'duplicate alert');
+    await run(80); assert.equal(only().length, 2, 'no reminder after 1 h'); assert.ok(/REMINDER 2/.test(only()[1]));
+    await run(200); assert.equal(only().length, 2, 'reminder too soon');
+    await core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + AS), { ip: '192.0.2.1' }, store, E3, T0 + 300 * 60000);
+    await run(301); assert.equal(only().length, 3); assert.ok(/RECOVERED/.test(only()[2]), only()[2]);
+    const lastR = reports.filter(r => r.p_sn === AS).pop();
+    assert.ok(lastR && lastR.p_state === 'online' && !JSON.stringify(lastR.p_detail).includes('192.0.2'), JSON.stringify(lastR));
+    await run(720); await run(725); await run(730);                                  // 00:30-00:40 IST: outside branch hours
+    assert.equal(only().length, 3, 'night-time alert');
+    const h = JSON.parse((await call('handleAdmin', '/admin/devices/' + AS + '/health', { headers: auth }))[1]);
+    assert.ok(h.alerts.length === 3 && h.transitions.length >= 2 && typeof h.uptimeOpHoursPct === 'number', JSON.stringify(h).slice(0, 300));
+    const [, pub] = await call('handleStatus', '/status', {}, '1.1.1.1', T0 + 731 * 60000);
+    assert.ok(/Monitoring:  OK/.test(pub), pub.slice(0, 200));
+    const [, late] = await call('handleStatus', '/status', {}, '1.1.1.1', T0 + 780 * 60000);
+    assert.ok(/Monitoring:  UNAVAILABLE/.test(late), 'stale monitor not flagged');
+  });
+  await check('remote commands: token only, allow-list, opt-in per machine, expire, delivered once, replayed or unknown replies ignored, restart refused in branch hours, audited', async () => {
+    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN, 'content-type': 'application/json' }, CS = 'CMDTEST001';
+    const post = (b, now = T0) => core.handleAdmin(new Request('https://rx.example/admin/devices/' + CS + '/commands', { method: 'POST', headers: auth, body: JSON.stringify(b) }), {}, store, ENV, now);
+    const hb = (now = T0) => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + CS), { ip: '192.0.2.2' }, store, ENV, now).then(r => r.text());
+    await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', opHours: { open: 600, close: 1320 } }) });
+    assert.equal((await post({ command: 'INFO' })).status, 403, 'command accepted before it was enabled for the machine');
+    assert.equal((await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ allowCommands: ['UPGRADE'] }) }))[0], 400, 'unsafe command enabled');
+    await call('handleAdmin', '/admin/devices/' + CS, { method: 'PUT', headers: auth, body: JSON.stringify({ allowCommands: ['INFO', 'CHECK', 'REBOOT', 'ATTLOG_RESYNC'] }) });
+    assert.equal((await core.handleAdmin(new Request('https://rx.example/admin/devices/' + CS + '/commands', { method: 'POST', body: '{"command":"INFO"}' }), {}, store, ENV, T0)).status, 404, 'no token');
+    for (const bad of ['CLEAR DATA', 'UPGRADE', 'ENROLL_FP', 'DATA DELETE ATTLOG']) assert.equal((await post({ command: bad })).status, 400, bad);
+    assert.equal((await post({ command: 'REBOOT' })).status, 409, 'restart accepted at 12:30 inside branch hours');
+    const c1 = await (await post({ command: 'INFO', ttlMin: 5 })).json();
+    assert.equal(await hb(), 'C:' + c1.id + ':INFO', 'command not delivered');
+    assert.equal(await hb(T0 + 60000), 'OK', 'command delivered twice');
+    const reply = 'ID=' + c1.id + '&Return=0&CMD=INFO\n~DeviceName=K40 Pro\nFWVersion=Ver 8.0.4.3\nUserCount=2\nSecretTemplate=XYZ';
+    await core.handleIclock(new Request('https://rx.example/iclock/devicecmd?SN=' + CS, { method: 'POST', body: reply }), { ip: '192.0.2.2' }, store, ENV, T0 + 61000);
+    const cmds = JSON.parse((await call('handleAdmin', '/admin/devices/' + CS + '/commands', { headers: auth }))[1]);
+    assert.ok(cmds.find(c => c.id === c1.id).status === 'done', JSON.stringify(cmds));
+    await core.handleIclock(new Request('https://rx.example/iclock/devicecmd?SN=' + CS, { method: 'POST', body: 'ID=' + c1.id + '&Return=-1&CMD=INFO' }), { ip: '192.0.2.2' }, store, ENV, T0 + 62000);
+    await core.handleIclock(new Request('https://rx.example/iclock/devicecmd?SN=' + CS, { method: 'POST', body: 'ID=999&Return=0&CMD=REBOOT' }), { ip: '192.0.2.2' }, store, ENV, T0 + 62000);
+    const st = JSON.parse(mem.get('state/' + CS));
+    assert.ok(JSON.parse((await call('handleAdmin', '/admin/devices/' + CS + '/commands', { headers: auth }))[1]).find(c => c.id === c1.id).status === 'done', 'replayed reply changed the result');
+    assert.ok(st.counts.command_replies_ignored === 2 && st.deviceInfo.DeviceName === 'K40 Pro' && !JSON.stringify(st).includes('XYZ'), JSON.stringify(st.deviceInfo));
+    const c2 = await (await post({ command: 'CHECK', ttlMin: 1 })).json();
+    assert.equal(await hb(T0 + 5 * 60000), 'OK', 'expired command delivered');
+    assert.equal(JSON.parse((await call('handleAdmin', '/admin/devices/' + CS + '/commands', { headers: auth }))[1]).find(c => c.id === c2.id).status, 'expired');
+    const night = Date.parse('2026-12-10T18:00:00Z');                                   // 23:30 IST
+    const c3 = await (await post({ command: 'REBOOT' }, night)).json();
+    assert.equal(await hb(night), 'C:' + c3.id + ':REBOOT');
+    assert.equal((await post({ command: 'ATTLOG_RESYNC', from: '2026-12-01 00:00:00', to: '2026-12-10 00:00:00' })).status, 400, 'more than 7 days');
+    const c4 = await (await post({ command: 'ATTLOG_RESYNC', from: '2026-12-10 00:00:00', to: '2026-12-10 23:59:59' }, night)).json();
+    assert.equal(await hb(night + 60000), 'C:' + c4.id + ':DATA QUERY ATTLOG StartTime=2026-12-10 00:00:00\tEndTime=2026-12-10 23:59:59');
+    const h = JSON.parse((await call('handleAdmin', '/admin/devices/' + CS + '/health', { headers: auth }))[1]);
+    assert.ok(h.audit.filter(a => a.action === 'command_queued').length === 4 && h.audit.some(a => a.action === 'command_expired'), JSON.stringify(h.audit.map(a => a.action)));
+  });
+  await check('IP change: refused but remembered privately; admin approves the new address remotely, no visit; public page never shows it', async () => {
+    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN, 'content-type': 'application/json' }, IS = 'IPTEST0001';
+    await call('handleAdmin', '/admin/devices/' + IS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'pin', allowedIps: ['198.51.100.1'] }) });
+    const g = ip => core.handleIclock(new Request('https://rx.example/iclock/getrequest?SN=' + IS), { ip }, store, ENV, T0).then(r => r.status);
+    assert.equal(await g('198.51.100.1'), 200);
+    assert.equal(await g('203.0.113.77'), 404, 'new ISP address accepted without approval');
+    const [, pub] = await call('handleStatus', '/status');
+    assert.ok(!pub.includes('203.0.113.77') && !pub.includes('198.51.100.1'), 'IP on the public page');
+    const ap = ip => core.handleAdmin(new Request('https://rx.example/admin/devices/' + IS + '/approve-ip', { method: 'POST', headers: auth, body: JSON.stringify({ ip, replace: true }) }), {}, store, ENV, T0);
+    assert.equal((await ap('203.0.113.99')).status, 400, 'any address can be approved');
+    assert.equal((await ap('203.0.113.77')).status, 200);
+    assert.equal(await g('203.0.113.77'), 200); assert.equal(await g('198.51.100.1'), 404, 'old address kept after replace');
+  });
   await check('live roster is a per-client switch (off for La Bella and Thalasso); biometric migration off by default, no seed data', () => {
     for (const t of ['labella', 'thalasso']) assert.ok(!/liveRoster"\s*:\s*true/.test(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8')), t);
     const r = fs.readFileSync(path.join(ROOT, 'src/js/roster.js'), 'utf8');
     assert.ok(/if \(!FEATURES\.liveRoster \|\| !V2/.test(r), 'watcher not gated by the switch');
+    assert.ok(/if \(!FEATURES\.liveRoster \|\| !V2 \|\| DV\.branch === 'all'\) \{ el\.classList\.add\('hidden'\)/.test(r) && /Manual check-in and check-out remain available/.test(r), 'fingerprint chip not gated or no manual fallback note');
+    assert.ok(!/disabled\s*=|\.disabled = true/.test(r.slice(r.indexOf('async function thBioChip'), r.indexOf('function thInit'))), 'chip must never disable branch operations');
+    assert.ok(/select\('state,reported_at'\)/.test(r), 'chip must read only state and time');
     const sql = fs.readFileSync(path.join(ROOT, 'supabase/demo/biometric_checkin.sql'), 'utf8');
     const bioMig = fs.readdirSync(path.join(ROOT, 'supabase/migrations')).filter(f => /biometric/.test(f));
     assert.deepEqual(bioMig, ['20261211000100_biometric_attendance.sql'], 'only the versioned production migration; the demo file must never be a migration');
@@ -2374,7 +2473,7 @@ async function area19(t) {
   });
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {
     const dir = path.join(ROOT, 'biometric-receiver');
-    const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
+    const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'netlify/functions/monitor.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
     for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/@supabase|(?<!DEMO_)SUPABASE_|service_role|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }   // forwards only to a configured demo URL
     assert.ok(!fs.existsSync(path.join(ROOT, 'netlify/functions/adms.mjs')), 'old receiver still inside the scheduler site');
   });
