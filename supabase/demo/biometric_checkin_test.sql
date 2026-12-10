@@ -3,7 +3,7 @@
 -- Integration test for biometric_checkin(). Everything runs in one block that
 -- ends with an exception, so ALL changes are rolled back (the pairing secret,
 -- punches and roster rows included).
---   Pass:  ERROR  ALL 14 BIOMETRIC CHECKS PASSED (all changes rolled back)
+--   Pass:  ERROR  ALL 16 BIOMETRIC CHECKS PASSED (all changes rolled back)
 --   Fail:  ERROR  FAIL <n>: <what>
 -- ======================================================================
 do $$
@@ -92,6 +92,24 @@ begin
   if public.biometric_checkin(SN, S, 'k-off-00000000000001', '9002', t_now) <> 'disabled'
      or (select arrival_min from public.therapist_days where therapist_id = v_b and date = today) is not null then
     raise exception 'FAIL 13: disabled branch still checked in'; end if; k := k + 1;
+
+  update public.biometric_settings set enabled = true, enabled_at = t_now - interval '2 days'
+   where branch_id = (select branch_id from public.biometric_devices where device_sn = SN);
+  -- 15 a second scan under 25 minutes after login changes nothing
+  update public.therapist_days set arrival_min = m_now - 24, shift_end_min = null where id = v_day.id;
+  r := public.biometric_checkin(SN, S, 'k-24min-00000000001', '9001', t_now);
+  select * into v_day2 from public.therapist_days where id = v_day.id;
+  if r <> 'already_in' or v_day2.shift_end_min is not null or v_day2.arrival_min <> m_now - 24 then
+    raise exception 'FAIL 15: scan 24 min after login gave %', r; end if; k := k + 1;
+
+  -- 16 a second scan 25+ minutes after login logs out at the scan minute; arrival and rotation kept
+  update public.therapist_days set arrival_min = m_now - 25 where id = v_day.id;
+  r := public.biometric_checkin(SN, S, 'k-25min-00000000001', '9001', t_now);
+  select * into v_day2 from public.therapist_days where id = v_day.id;
+  if r <> 'checked_out' or v_day2.shift_end_min <> m_now or v_day2.arrival_min <> m_now - 25 or v_day2.seq <> v_day.seq then
+    raise exception 'FAIL 16: scan 25 min after login gave % end %', r, v_day2.shift_end_min; end if;
+  if public.biometric_checkin(SN, S, 'k-25min-again-00001', '9001', t_now + interval '1 minute') <> 'logged_out' then
+    raise exception 'FAIL 16: scan after logout reopened'; end if; k := k + 1;
 
   -- 14 browsers (anon / signed-in) cannot read or write the biometric tables
   function_ok := false;
