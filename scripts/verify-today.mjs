@@ -2317,10 +2317,51 @@ async function area19(t) {
     assert.equal((await call('handleAdmin', '/admin/devices/CPTEST0001', { method: 'PUT', headers: auth, body: JSON.stringify({ allowedPins: ['9001'] }) }))[0], 400, 'allowedPins must be an object');
     assert.equal((await call('handleAdmin', '/admin/devices/X1', { method: 'PUT', headers: { authorization: 'Bearer wrong-token-wrong-token-wrong' }, body: '{}' }))[0], 404);
   });
+  await check('forwarding: fresh test punches go to the demo backend once; failures retry; older punches never sent', async () => {
+    const auth = { authorization: 'Bearer ' + ENV.RECEIVER_ADMIN_TOKEN }, FS = 'FWDTEST01';
+    const sent = []; let down = false;
+    const fakeFetch = async (url, o) => { if (down) throw new Error('offline'); sent.push([url, JSON.parse(o.body), o.headers]); return new Response('"checked_in"', { status: 200 }); };
+    const E2 = { ...ENV, fetch: fakeFetch };
+    const up = (body, now = T0) => core.handleIclock(new Request('https://rx.example/iclock/cdata?SN=' + FS + '&table=ATTLOG', { method: 'POST', body }), { ip: '192.0.2.9' }, store, E2, now);
+    await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ enabled: true, ipPolicy: 'off', allowedPins: { '9001': 'ABTest', '9002': 'Abd' } }) });
+    assert.equal((await up('9001\t2026-12-10 12:20:00\t0\t1\t0')).status, 200);
+    assert.equal(sent.length, 0, 'sent while forwarding was off');
+    assert.equal((await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ forward: { url: 'http://evil.example', anonKey: 'x'.repeat(40) } }) }))[0], 400, 'non-Supabase URL accepted');
+    await call('handleAdmin', '/admin/devices/' + FS, { method: 'PUT', headers: auth, body: JSON.stringify({ forward: { url: 'https://abcdefghijklmnop.supabase.co', anonKey: 'anon.' + 'k'.repeat(40) } }) });
+    await up('9001\t2026-12-10 12:20:00\t0\t1\t0');                                         // old punch resent by the device
+    assert.equal(sent.length, 0, 'a punch stored before forwarding was enabled got forwarded');
+    const r1 = await up('9001\t2026-12-10 12:28:00\t0\t1\t0\n9002\t2026-12-10 12:28:30\t0\t1\t0\n5555\t2026-12-10 12:28:40\t0\t1\t0');
+    assert.equal(r1.status, 200);
+    assert.equal(sent.length, 2, 'only 9001 and 9002, once each');
+    const [u, b, h] = sent[0];
+    assert.ok(u === 'https://abcdefghijklmnop.supabase.co/rest/v1/rpc/biometric_checkin' && h.apikey.startsWith('anon.'), u);
+    assert.ok(b.p_sn === FS && b.p_pin === '9001' && b.p_punched_at === '2026-12-10T06:58:00.000Z' && /^[0-9a-f]{64}$/.test(b.p_secret) && b.p_event_key === core.eventKey(FS, { pin: '9001', time: '2026-12-10 12:28:00', status: '0', verify: '1' }), JSON.stringify(b));
+    assert.equal(sent[1][1].p_secret, b.p_secret, 'secret must be stable per device');
+    await up('9001\t2026-12-10 12:28:00\t0\t1\t0');
+    assert.equal(sent.length, 2, 'duplicate re-forwarded');
+    down = true;
+    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 503, 'device must retry when the backend is down');
+    down = false;
+    assert.equal((await up('9002\t2026-12-10 12:29:00\t0\t1\t0')).status, 200);
+    assert.equal(sent.length, 3, 'retry did not forward the pending punch exactly once');
+    const [, det] = await call('handleStatus', '/status', { headers: auth });
+    assert.ok(det.includes('-> checked_in') && !det.includes(b.p_secret), 'secret shown or result missing');
+    const [, pub] = await call('handleStatus', '/status');
+    const fw = pub.split('\n').filter(l => l.includes('Forwarding:'));
+    assert.ok(!pub.includes(b.p_secret) && fw.some(l => l.includes('on (checked_in=3, failed=1)')), fw.join(' | '));
+  });
+  await check('live roster is a per-client switch: off for La Bella and Thalasso, on only for the Aura demo', () => {
+    for (const t of ['labella', 'thalasso']) assert.ok(!/liveRoster"\s*:\s*true/.test(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8')), t);
+    const r = fs.readFileSync(path.join(ROOT, 'src/js/roster.js'), 'utf8');
+    assert.ok(/if \(!FEATURES\.liveRoster \|\| !V2/.test(r), 'watcher not gated by the switch');
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase/demo/biometric_checkin.sql'), 'utf8');
+    assert.ok(!fs.readdirSync(path.join(ROOT, 'supabase/migrations')).some(f => /biometric/.test(f)), 'biometric SQL must not be a migration');
+    assert.ok(/grant execute on function public\.biometric_checkin[^;]+to anon;/.test(sql) && /revoke all on public\.biometric_settings/.test(sql), 'grants');
+  });
   await check('receiver is self-contained: no scheduler code, no Supabase, own netlify.toml', () => {
     const dir = path.join(ROOT, 'biometric-receiver');
     const files = ['lib/core.mjs', 'devices.seed.mjs', 'netlify/functions/iclock.mjs', 'netlify/functions/status.mjs', 'netlify/functions/admin.mjs', 'lib/netlify-store.mjs', 'netlify.toml'];
-    for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/supabase|SUPABASE|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }
+    for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); assert.ok(!/@supabase|SUPABASE_|service_role|\.\.\/\.\.\/\.\.\/|src\/js/.test(s), f); }   // forwards only to a configured demo URL
     assert.ok(!fs.existsSync(path.join(ROOT, 'netlify/functions/adms.mjs')), 'old receiver still inside the scheduler site');
   });
 }

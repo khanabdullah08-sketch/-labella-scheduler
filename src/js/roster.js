@@ -21,6 +21,26 @@ function thReason(code) {
     })[code] || ('unexpected result: ' + code);
 }
 
+/* Live roster (tenant.json features.liveRoster, off by default): Supabase Realtime pushes therapist_days changes for
+   the open branch, e.g. a fingerprint check-in, and the console reloads by itself. RLS still decides what is sent. */
+let thLive = null, thLiveTimer = null;
+function thLiveWatch() {
+    if (!FEATURES.liveRoster || !V2 || typeof sb.channel !== 'function') return;
+    const key = DV.branch === 'all' ? '' : DV.branch;
+    if (thLive && thLive.key === key) return;
+    if (thLive) { sb.removeChannel(thLive.ch); thLive = null; }
+    if (!key) return;
+    const ch = sb.channel('roster-' + key)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'therapist_days', filter: 'loc_id=eq.' + key }, () => {
+            clearTimeout(thLiveTimer);
+            thLiveTimer = setTimeout(() => {
+                if (!document.getElementById('dvModal').classList.contains('hidden')) dvLoad();
+            }, 300);
+        })
+        .subscribe();
+    thLive = { key, ch };
+}
+
 function thInit() {
     document.getElementById('tLoc').innerHTML =
         LOCATIONS.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
@@ -47,6 +67,7 @@ async function thLoad() {
     const box = document.getElementById('thGrid');
     const cnt = document.getElementById('thCount');
 
+    thLiveWatch();
     if (DV.branch === 'all') {
         TH.roster = [];
         cnt.innerText = '';
