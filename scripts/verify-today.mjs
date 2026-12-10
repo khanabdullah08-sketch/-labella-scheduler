@@ -2353,12 +2353,20 @@ async function area19(t) {
     const fw = pub.split('\n').filter(l => l.includes('Forwarding:'));
     assert.ok(!pub.includes(b.p_secret) && fw.some(l => l.includes('on (checked_in=3, failed=2)')), fw.join(' | '));
   });
-  await check('live roster is a per-client switch: off for La Bella and Thalasso, on only for the Aura demo', () => {
+  await check('live roster is a per-client switch (off for La Bella and Thalasso); biometric migration off by default, no seed data', () => {
     for (const t of ['labella', 'thalasso']) assert.ok(!/liveRoster"\s*:\s*true/.test(fs.readFileSync(path.join(ROOT, 'tenants', t, 'tenant.json'), 'utf8')), t);
     const r = fs.readFileSync(path.join(ROOT, 'src/js/roster.js'), 'utf8');
     assert.ok(/if \(!FEATURES\.liveRoster \|\| !V2/.test(r), 'watcher not gated by the switch');
     const sql = fs.readFileSync(path.join(ROOT, 'supabase/demo/biometric_checkin.sql'), 'utf8');
-    assert.ok(!fs.readdirSync(path.join(ROOT, 'supabase/migrations')).some(f => /biometric/.test(f)), 'biometric SQL must not be a migration');
+    const bioMig = fs.readdirSync(path.join(ROOT, 'supabase/migrations')).filter(f => /biometric/.test(f));
+    assert.deepEqual(bioMig, ['20261211000100_biometric_attendance.sql'], 'only the versioned production migration; the demo file must never be a migration');
+    const mig = fs.readFileSync(path.join(ROOT, 'supabase/migrations', bioMig[0]), 'utf8');
+    assert.ok(/enabled\s+boolean not null default false/.test(mig), 'branch switch must be off by default');
+    assert.ok(/c_logout_after constant int := 10;/.test(mig) && /c_late_limit\s+constant interval := interval '15 minutes'/.test(mig), 'approved 10-minute rule / late limit changed');
+    assert.ok(!/GED\d|values\s*\(\s*'[A-Za-z0-9]{8,}'|biometric_register_device\s*\(\s*'/.test(mig), 'migration must not contain devices, serials or seed data');
+    assert.ok(/to service_role;/.test(mig) && !/biometric_register_device[^;]+to (anon|authenticated)/.test(mig), 'device registration is platform-admin only');
+    for (const f of ['supabase/rollback/20261211000100_biometric_attendance_down.sql', 'supabase/tests/biometric_attendance_test.sql'])
+      assert.ok(fs.existsSync(path.join(ROOT, f)), f + ' missing');
     assert.ok(/grant execute on function public\.biometric_checkin[^;]+to anon;/.test(sql) && /revoke all on public\.biometric_settings/.test(sql), 'grants');
     const seed = fs.readFileSync(path.join(ROOT, 'biometric-receiver/devices.seed.mjs'), 'utf8');
     assert.ok(!/fkfedcxoircwrmjuxrsv|fkklmjntbvrvbxhhficy/.test(seed), 'receiver points at a production database');
