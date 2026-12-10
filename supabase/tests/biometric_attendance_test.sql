@@ -35,20 +35,23 @@ begin
   if public.biometric_checkin(SN, S, 'k01-unknown-0000001', '1', t_now) <> 'unauthorized' then raise exception 'FAIL 1: unknown device accepted'; end if;
   if public.biometric_register_device(SN, 'zz-bio-test', 'tb1', 'Test machine') <> 'registered' then raise exception 'FAIL 1: register'; end if;
   if public.biometric_register_device(SN, 'no-such-tenant', 'tb1') <> 'no_branch' then raise exception 'FAIL 1: register needs the right tenant'; end if;
-  if public.biometric_checkin(SN, S, 'k01-unprov-0000001', '1', t_now) <> 'unauthorized'
+  r := public.biometric_checkin(SN, S, 'k01-unprov-0000001', '1', t_now);
+  if r <> 'unauthorized'
      or (select secret_hash from public.biometric_devices where device_sn = SN) is not null then raise exception 'FAIL 1: unprovisioned device paired itself'; end if;
   k := k + 1;
 
   -- 2 weak or wrong secret refused; provisioning by hash only
   if public.biometric_set_device_secret(SN, 'not-a-hash') <> 'bad_hash' then raise exception 'FAIL 2: bad hash accepted'; end if;
   if public.biometric_set_device_secret(SN, encode(extensions.digest(S, 'sha256'), 'hex')) <> 'set' then raise exception 'FAIL 2: provision'; end if;
-  if public.biometric_checkin(SN, 'short', 'k02-weak-00000001', '1', t_now) <> 'unauthorized'
+  r := public.biometric_checkin(SN, 'short', 'k02-weak-00000001', '1', t_now);
+  if r <> 'unauthorized'
      or public.biometric_checkin(SN, repeat('d4', 32), 'k02-wrong-0000001', '1', t_now) <> 'unauthorized' then raise exception 'FAIL 2: weak/wrong secret'; end if;
   k := k + 1;
 
   -- 3 disabled by default: punch stored for audit, nobody activated
   perform public.biometric_link('tb1', '1', a, 'zz-bio-test');
-  if public.biometric_checkin(SN, S, 'k03-disabled-00001', '1', t_now) <> 'disabled'
+  r := public.biometric_checkin(SN, S, 'k03-disabled-00001', '1', t_now);
+  if r <> 'disabled'
      or exists (select 1 from public.therapist_days where therapist_id = a and date = today) then raise exception 'FAIL 3: disabled branch changed the roster'; end if;
   k := k + 1;
 
@@ -89,7 +92,8 @@ begin
   k := k + 1;
 
   -- 10 after logout a scan changes nothing (only a manager's Reopen reactivates)
-  if public.biometric_checkin(SN, S, 'k10-afterout-0001', '1', t_now) <> 'logged_out'
+  r := public.biometric_checkin(SN, S, 'k10-afterout-0001', '1', t_now);
+  if r <> 'logged_out'
      or (select shift_end_min from public.therapist_days where id = day.id) is null then raise exception 'FAIL 10: scan after logout reactivated'; end if;
   k := k + 1;
 
@@ -101,7 +105,8 @@ begin
 
   -- 12 a punch that arrives more than 15 minutes late is held for review, nothing changes
   perform public.biometric_link('tb1', '2', b, 'zz-bio-test');
-  if public.biometric_checkin(SN, S, 'k12-late-00000001', '2', t_now - interval '20 minutes') <> 'held_late'
+  r := public.biometric_checkin(SN, S, 'k12-late-00000001', '2', t_now - interval '20 minutes');
+  if r <> 'held_late'
      or exists (select 1 from public.therapist_days where therapist_id = b and date = today) then raise exception 'FAIL 12: late punch changed the roster'; end if;
   k := k + 1;
 
@@ -113,7 +118,8 @@ begin
   -- 14 a manual change wins over an older punch (manual login while the machine was offline)
   perform public.biometric_link('tb1', '3', c, 'zz-bio-test');
   insert into public.therapist_days (tenant_id, loc_id, therapist_id, date, arrival_min) values (v_tid, 'tb1', c, today, m_now);  -- manual login now
-  if public.biometric_checkin(SN, S, 'k14-c-older-000001', '3', t_now - interval '3 minutes') <> 'superseded'
+  r := public.biometric_checkin(SN, S, 'k14-c-older-000001', '3', t_now - interval '3 minutes');
+  if r <> 'superseded'
      or (select arrival_min from public.therapist_days where therapist_id = c and date = today) <> m_now then raise exception 'FAIL 14: older punch overrode a manual login'; end if;
   k := k + 1;
 
@@ -130,14 +136,16 @@ begin
   -- 16 a rolled-over blank roster row (arrival empty) is filled by the scan
   perform public.biometric_link('tb1', '5', e, 'zz-bio-test');
   insert into public.therapist_days (tenant_id, loc_id, therapist_id, date, arrival_min) values (v_tid, 'tb1', e, today, null);  -- rollover
-  if public.biometric_checkin(SN, S, 'k16-rollover-00001', '5', t_now) <> 'checked_in'
+  r := public.biometric_checkin(SN, S, 'k16-rollover-00001', '5', t_now);
+  if r <> 'checked_in'
      or (select arrival_min from public.therapist_days where therapist_id = e and date = today) <> m_now then raise exception 'FAIL 16: blank row not filled'; end if;
   k := k + 1;
 
   -- 17 mapping deactivation and reassignment
   if public.biometric_unlink('tb1', '5', 'zz-bio-test') <> 'unlinked' then raise exception 'FAIL 17: unlink'; end if;
   if public.biometric_checkin(SN, S, 'k17-unlinked-00001', '5', t_now) <> 'unmapped' then raise exception 'FAIL 17: deactivated mapping still used'; end if;
-  if public.biometric_link('tb1', '6', a, 'zz-bio-test') <> 'linked'
+  r := public.biometric_link('tb1', '6', a, 'zz-bio-test');
+  if r <> 'linked'
      or (select count(*) from public.biometric_links where branch_id = v_br and therapist_id = a and active) <> 1
      or (select device_pin from public.biometric_links where branch_id = v_br and therapist_id = a and active) <> '6' then raise exception 'FAIL 17: relink'; end if;
   if public.biometric_link('tb1', '9', gen_random_uuid(), 'zz-bio-test') <> 'not_a_therapist' then raise exception 'FAIL 17: foreign therapist linked'; end if;
