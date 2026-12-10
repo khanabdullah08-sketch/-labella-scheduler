@@ -7,10 +7,13 @@
 -- Idempotent: safe to re-run.
 --
 -- Rules (agreed 10 Dec 2026):
+--  * the receiver authenticates with a per-device secret whose sha256 is provisioned here in advance
+--    (no pairing on first contact)
 --  * a scan only logs a therapist IN (sets today's arrival_min = scan minute);
 --    rotation then follows the existing arrival_min / seq rules unchanged
---  * logout stays manual (End Shift); a scan after End Shift changes nothing
---    (re-login stays the console's manual Reopen)
+--  * logout stays manual (End Shift); a scan after End Shift changes nothing. This follows the console's
+--    existing manual rule: after End Shift only a manager's "Reopen shift" makes a therapist available
+--    again (it clears shift_end_min and keeps the original arrival / rotation position)
 --  * repeated scans never move the arrival time or rotation position
 --  * scans from another day, or from before the branch was enabled, change nothing
 --  * on-leave therapists are not touched; no late-arrival rules
@@ -29,8 +32,8 @@ create table if not exists public.biometric_settings (
 create table if not exists public.biometric_devices (
   device_sn   text primary key check (device_sn ~ '^[A-Za-z0-9]{6,32}$'),
   branch_id   uuid not null references public.branches(id) on delete cascade,
-  secret_hash text,                                         -- null = waiting to pair with the receiver (first contact)
-  paired_at   timestamptz
+  secret_hash text check (secret_hash ~ '^[0-9a-f]{64}$'), -- sha256 of the receiver's per-device secret, provisioned
+  paired_at   timestamptz                                   -- by an admin in advance; null = every request refused
 );
 
 create table if not exists public.biometric_links (
@@ -80,13 +83,9 @@ begin
   if p_secret is null or length(p_secret) < 32 then return 'unauthorized'; end if;
   v_hash := encode(extensions.digest(p_secret, 'sha256'), 'hex');
 
-  select * into v_dev from public.biometric_devices where device_sn = p_sn for update;
-  if not found then return 'unauthorized'; end if;
-  if v_dev.secret_hash is null then                       -- first contact pairs the receiver's secret
-    update public.biometric_devices set secret_hash = v_hash, paired_at = now() where device_sn = p_sn;
-  elsif v_dev.secret_hash <> v_hash then
-    return 'unauthorized';
-  end if;
+  select * into v_dev from public.biometric_devices where device_sn = p_sn;
+  -- no trust on first use: the hash must have been provisioned in advance
+  if not found or v_dev.secret_hash is null or v_dev.secret_hash <> v_hash then return 'unauthorized'; end if;
 
   if p_event_key is null or length(p_event_key) not between 16 and 64 or p_punched_at is null
      or p_pin !~ '^[A-Za-z0-9]{1,24}$' then return 'bad_request'; end if;

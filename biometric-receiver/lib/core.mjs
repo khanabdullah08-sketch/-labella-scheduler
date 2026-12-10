@@ -30,7 +30,7 @@ export const DEVICE_DEFAULTS = {
   tzOffsetMin: 330,          // device clock offset from UTC (India = +5:30)
   maxEventAgeHours: 72,      // replay window: older punches are acknowledged but not stored
   maxFutureMin: 10,
-  forward: null              // { url, anonKey } of a DEMO backend with biometric_checkin(); null = punches stay here
+  forward: null              // { url, anonKeyEnv: 'DEMO_SUPABASE_ANON_KEY' } of a DEMO backend with biometric_checkin(); null = punches stay here
 };
 const EDITABLE = Object.keys(DEVICE_DEFAULTS);
 
@@ -123,29 +123,35 @@ export const eventKey = (sn, e) => sha([sn, e.pin, e.time, e.status, e.verify].j
 
 /* Forward one fresh punch to the backend's biometric_checkin(). Returns its result code, or null on failure
    (the device is then told to retry, and the retry re-forwards because the stored event is still pending). */
-async function deviceSecret(store, sn) {
+/* The secret is created here and never leaves the receiver. Only its sha256 is written to the private function log,
+   for an admin to provision in the backend (biometric_devices.secret_hash) before anything is accepted. */
+export async function deviceSecret(store, sn) {
   const cur = await getJSON(store, 'secrets/' + sn);
   if (cur && cur.secret) return cur.secret;
   const secret = randomBytes(32).toString('hex');
   await store.setJSON('secrets/' + sn, { secret, createdAt: new Date().toISOString() });
+  console.log('[secret] new forwarding secret for …' + String(sn).slice(-6) + ' sha256=' + sha(secret));
   return secret;
 }
-export async function forwardPunch(store, dev, key, e, fetchImpl) {
+export async function forwardPunch(store, dev, key, e, fetchImpl, env = {}) {
   const f = dev.forward;
+  const anonKey = f.anonKey || (f.anonKeyEnv === 'DEMO_SUPABASE_ANON_KEY' ? env.DEMO_SUPABASE_ANON_KEY : '');
+  if (!anonKey) { console.log('[forward] no anon key configured'); return null; }
   try {
     const res = await fetchImpl(f.url.replace(/\/+$/, '') + '/rest/v1/rpc/biometric_checkin', {
       method: 'POST',
-      headers: { apikey: f.anonKey, Authorization: 'Bearer ' + f.anonKey, 'Content-Type': 'application/json' },
+      headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ p_sn: dev.sn, p_secret: await deviceSecret(store, dev.sn), p_event_key: key, p_pin: e.pin, p_punched_at: e.utc }),
       signal: AbortSignal.timeout(6000)
     });
     if (!res.ok) { console.log('[forward] HTTP ' + res.status); return null; }
     const out = await res.json();
+    if (out === 'unauthorized') { console.log('[forward] backend refused the device secret (hash not provisioned?)'); return null; }
     return typeof out === 'string' ? out.slice(0, 30) : null;
   } catch (err) { console.log('[forward] failed ' + (err && err.name)); return null; }
 }
 const validForward = f => f === null || (f && typeof f === 'object' && /^https:\/\/[a-z0-9]{10,40}\.supabase\.co\/?$/.test(f.url || '') &&
-  typeof f.anonKey === 'string' && f.anonKey.length > 20 && f.anonKey.length < 1000);
+  ((typeof f.anonKey === 'string' && f.anonKey.length > 20 && f.anonKey.length < 1000) || f.anonKeyEnv === 'DEMO_SUPABASE_ANON_KEY'));
 
 /* ------------------------------------------------------------------ /iclock/* */
 export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()) {
@@ -218,7 +224,7 @@ export async function handleIclock(req, ctx, store, env = {}, nowMs = Date.now()
         }
         // only punches stored while forwarding is on are ever sent (older test punches have fwd = null)
         if (dev.forward && rec.fwd === 'pending') {
-          const out = await forwardPunch(store, dev, hash, e, fetchImpl);
+          const out = await forwardPunch(store, dev, hash, e, fetchImpl, env);
           if (out) { rec.fwd = out; rec.fwdAt = iso(nowMs); await store.setJSON(key, rec); bump('fwd_' + out.replace(/[^a-z_]/g, '')); }
           else { fwdFailed++; bump('fwd_failed'); }
         }
@@ -259,6 +265,7 @@ export async function handleStatus(req, ctx, store, env = {}, nowMs = Date.now()
   const detail = tokenOk(req, url, env);
   const out = [];
   for (const d of await listDevices(store)) {
+    if (d.enabled && d.forward) await deviceSecret(store, d.sn);      // so its hash is in the log before the first punch
     const st = (await getJSON(store, 'state/' + d.sn)) || {};
     const ago = st.lastSeen ? Math.round((nowMs - Date.parse(st.lastSeen)) / 1000) : null;
     const state = !d.enabled ? 'DISABLED' : ago === null ? 'NOT CONNECTED YET'
