@@ -117,10 +117,10 @@ begin
       v_res := 'checked_in';
     elsif v_day.on_leave then v_res := 'on_leave';
     elsif v_day.shift_end_min is not null then v_res := 'logged_out';       -- manual Reopen only
-    elsif v_day.arrival_min is not null and v_min - v_day.arrival_min < 25 then
+    elsif v_day.arrival_min is not null and v_min - v_day.arrival_min < 10 then
       v_res := 'already_in';                                                 -- keep time and rotation
     elsif v_day.arrival_min is not null then
-      -- a scan 25+ minutes after login ends the shift at the scan minute, like End Shift
+      -- a scan 10+ minutes after login ends the shift at the scan minute, like End Shift
       update public.therapist_days set shift_end_min = v_min where id = v_day.id;
       v_res := 'checked_out';
     else
