@@ -11,10 +11,13 @@ export const SEED_DEVICES = [
     mode: 'test',               // punches stay in this receiver; nothing reaches a scheduler database
     requireHttps: true,
     ipPolicy: 'pin',            // only allowedIps
-    // TEMPORARY PILOT CONFIGURATION ONLY. Mobile carrier block observed 10 Dec 2026 while the machine was on a phone
-    // hotspot (rotated across 106.192.192.1-106.192.207.1). Shared with other subscribers of that carrier, so it is NOT
-    // a production control. Replace before any live use; see README "Device authentication".
-    allowedIps: ['106.192.192.0/20'],
+    // TEMPORARY PILOT TEST POLICY ONLY (not a production control; see README "Device authentication"):
+    //  - 106.219.120.248  La Bella Defence Colony Wi-Fi public IPv4, observed 10 Dec 2026 18:12 IST from the salon LAN
+    //                     (192.168.1.0/24). NOT verified as static: if the ISP changes it, the machine is refused as
+    //                     ip_not_allowed and the new address appears in the iclock function log.
+    //  - 106.192.192.0/20 ROLLBACK: the iPhone hotspot's mobile carrier block (rotated 106.192.192.1-.207.1). Shared with
+    //                     other subscribers of that carrier. Remove once the salon Wi-Fi has been stable for a few days.
+    allowedIps: ['106.219.120.248', '106.192.192.0/20'],
     allowedPins: { '9001': 'ABTest', '9002': 'Abd' },   // synthetic test users only; any other device ID is not stored
     tzOffsetMin: 330
   }

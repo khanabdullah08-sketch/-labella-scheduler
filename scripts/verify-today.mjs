@@ -2296,11 +2296,13 @@ async function area19(t) {
     assert.equal((await ic('getrequest?SN=OTHER12345'))[0], 404);
     assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.207.1'))[0], 200, 'rotated carrier IP inside the /20');
     assert.equal((await ic('getrequest?SN=' + SN, {}, '106.192.208.1'))[0], 404, 'just outside the /20');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.219.120.248'))[0], 200, 'salon Wi-Fi IPv4');
+    assert.equal((await ic('getrequest?SN=' + SN, {}, '106.219.120.249'))[0], 404, 'salon neighbour address');
     assert.equal((await core.handleIclock(new Request('http://rx.example/iclock/getrequest?SN=' + SN), { ip: '106.192.198.1' }, store, ENV, T0)).status, 404, 'HTTP');
     assert.equal((await ic('cdata?SN=' + SN + '&table=ATTLOG', { method: 'POST', body: 'x'.repeat(300000) }))[0], 413);
     let last; for (let i = 0; i < 125; i++) last = (await ic('getrequest?SN=' + SN, {}, '106.192.198.1', T0 + 60000))[0];
     assert.equal(last, 429);
-    const r = JSON.parse(mem.get('state/' + SN)).refused; assert.ok(r.ip_not_allowed === 1 && r.not_https === 1 && r.rate_limited >= 5, JSON.stringify(r));
+    const r = JSON.parse(mem.get('state/' + SN)).refused; assert.ok(r.ip_not_allowed === 2 && r.not_https === 1 && r.rate_limited >= 5, JSON.stringify(r));
   });
   await check('admin API (token only) adds a 2nd machine at run time, disabled by default; reset-ip clears the pin', async () => {
     assert.equal((await call('handleAdmin', '/admin/devices'))[0], 404, 'no token');
