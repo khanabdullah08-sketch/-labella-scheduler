@@ -6,7 +6,7 @@ for the machine to work. Adding a machine is configuration only — no code chan
 ## Before the visit (Cognitive Systems admin)
 1. Note the machine's serial number (sticker on the back, or Menu > System Info > Device Info).
 2. Register it in the receiver: `PUT /admin/devices/<SN>` with tenant, branch, label, branch hours (`opHours`),
-   `enabled: true`, `mode: 'test'`, `ipPolicy: 'learn'` (pins the first network it connects from).
+   `enabled: true`, `mode: 'test'`, no `allowedIps` yet (the branch network is approved during the visit, step 7).
 3. Register it in the branch's database: `biometric_register_device(<SN>, <tenant>, <branch code>, <label>)`, then
    provision the receiver-generated secret hash with `biometric_set_device_secret` (the hash appears in the
    receiver's private function log). Leave the branch switch **off**.
@@ -21,8 +21,10 @@ for the machine to work. Adding a machine is configuration only — no code chan
 5. **COMM > Cloud Server Setting**: Server mode **ADMS**, Enable Domain Name **ON**, Server Address
    `cognitiveadms.netlify.app`, Enable Proxy **OFF**, HTTPS **ON**. Save.
 6. Restart the machine (Menu > System > Restart or power off / on).
-7. Within 2 minutes a small cloud / link icon appears on the home screen. The admin confirms "CONNECTED" on
-   https://cognitiveadms.netlify.app/status.
+7. The machine now tries to connect and is held back until the branch network is confirmed. The admin sends a
+   one-time link; open it **on a phone on the branch Wi-Fi with mobile data off** and press Confirm (the receiver
+   checks that the phone and the machine use the same internet connection). Within 2 minutes a small cloud / link
+   icon appears on the machine and the admin sees "CONNECTED" on https://cognitiveadms.netlify.app/status.
 8. Enrol each therapist on the keypad (User Mgt > New User): user ID = the number the admin gives you, fingerprint
    twice. **Do not enrol managers.** Fingerprints never leave the machine.
 9. Test: a test user scans once → "checked in" on the console within ~15 s. Scan again after 10 minutes → logged out.
@@ -35,5 +37,5 @@ for the machine to work. Adding a machine is configuration only — no code chan
 
 ## If it does not connect
 - No cloud icon, nothing on the status page: DNS is the usual cause — repeat step 4 and restart.
-- Status page says "rejected": the branch's internet address changed; the admin approves it remotely.
+- Status page says "rejected": the branch's internet address changed; the admin sends a new confirmation link (same as step 7).
 - Anything else: the console keeps working; staff use manual check-in / check-out.
